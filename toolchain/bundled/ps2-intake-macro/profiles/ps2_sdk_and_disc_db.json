@@ -1,0 +1,116 @@
+{
+  "disc_id_database": {
+    "SLUS-20318": {
+      "title": "King's Field 4",
+      "regional_name": "King's Field: The Ancient City (NTSC-U)",
+      "year": 2001,
+      "developer": "FromSoftware",
+      "publisher": "Agetec",
+      "engine": "FromSoftware KF4 Engine"
+    },
+    "SLES-50920": {
+      "title": "King's Field 4",
+      "regional_name": "King's Field IV (PAL)",
+      "year": 2002,
+      "developer": "FromSoftware",
+      "publisher": "Metro3D",
+      "engine": "FromSoftware KF4 Engine"
+    },
+    "SLPS-25056": {
+      "title": "King's Field 4",
+      "regional_name": "King's Field IV (NTSC-J)",
+      "year": 2001,
+      "developer": "FromSoftware",
+      "publisher": "FromSoftware",
+      "engine": "FromSoftware KF4 Engine"
+    },
+    "SLPS-25217": {
+      "title": "Shadow Tower Abyss",
+      "regional_name": "Shadow Tower Abyss (NTSC-J)",
+      "year": 2003,
+      "developer": "FromSoftware",
+      "publisher": "FromSoftware",
+      "engine": "FromSoftware KF4 Engine"
+    },
+    "SLUS-20015": {
+      "title": "Eternal Ring",
+      "regional_name": "Eternal Ring (NTSC-U)",
+      "year": 2000,
+      "developer": "FromSoftware",
+      "publisher": "Agetec",
+      "engine": "FromSoftware Early PS2 RPG Engine"
+    },
+    "SLUS-20905": {
+      "title": "Echo Night Beyond",
+      "regional_name": "Echo Night: Beyond (NTSC-U)",
+      "year": 2004,
+      "developer": "FromSoftware",
+      "publisher": "Agetec",
+      "engine": "FromSoftware PS2 First-Person Adventure Engine"
+    },
+    "SLUS-21007": {
+      "title": "Kuon",
+      "regional_name": "Kuon (NTSC-U)",
+      "year": 2004,
+      "developer": "FromSoftware",
+      "publisher": "Agetec",
+      "engine": "FromSoftware PS2 Survival Horror Engine"
+    }
+  },
+  "quarantine_sdk_prefixes": {
+    "sony_ee_sdk": [
+      "scePad",
+      "sceCd",
+      "sceSif",
+      "sceDma",
+      "sceGs",
+      "sceVif",
+      "sceVu0",
+      "sceMpeg",
+      "sceIpu",
+      "sceSd",
+      "sceMc",
+      "scePrintf",
+      "FlushCache",
+      "EnableIntc",
+      "DisableIntc",
+      "AddIntcHandler",
+      "AddDmacHandler"
+    ],
+    "middleware_and_crt": [
+      "cri",
+      "adxt_",
+      "adxm_",
+      "mwPly",
+      "Rw",
+      "Rp",
+      "Rt",
+      "_start",
+      "malloc",
+      "free",
+      "memcpy",
+      "memset",
+      "printf",
+      "sprintf"
+    ]
+  },
+  "mips_r5900_conventions": {
+    "default_ghidra_language": "MIPS:LE:64:64-32addr",
+    "emotion_engine_extension_language": "MIPS:LE:64:R5900",
+    "arg_registers": ["$a0", "$a1", "$a2", "$a3", "$t0", "$t1", "$t2", "$t3"],
+    "float_arg_registers": ["$f12", "$f13", "$f14", "$f15"],
+    "return_registers": ["$v0", "$v1", "$f0"],
+    "global_pointer_register": "$gp",
+    "Hardware_MMIO_Ranges": {
+      "Timers": "0x10000000..0x10001FFF",
+      "IPU": "0x10002000..0x10002FFF",
+      "GIF": "0x10003000..0x10003FFF",
+      "VIF0_VIF1": "0x10003800..0x10003FFF",
+      "DMAC": "0x10008000..0x1000EFFF",
+      "INTC": "0x1000F000..0x1000F5FF",
+      "GS_Privileged": "0x12000000..0x12001FFF",
+      "VU0_Code_Mem": "0x11000000..0x11007FFF",
+      "VU1_Code_Mem": "0x11008000..0x1100FFFF"
+    }
+  }
+}

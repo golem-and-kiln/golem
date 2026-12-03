@@ -1,0 +1,430 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DecompObserver.Views.PortWorkspaceView">
+  <Grid RowDefinitions="Auto,Auto,*">
+
+    <!-- Row 0: Port Summary Header -->
+    <Border Grid.Row="0"
+            Background="#13151D"
+            BorderBrush="#252834"
+            BorderThickness="1"
+            CornerRadius="8"
+            Padding="14,10"
+            Margin="0,0,0,10">
+      <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto">
+        <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Border x:Name="HeaderBadgeBorder" Background="#1D4ED8" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+            <TextBlock x:Name="HeaderBadgeText"
+                       Text="PC PORT"
+                       FontSize="9.5"
+                       FontWeight="ExtraBold"
+                       Foreground="#FFFFFF"
+                       LetterSpacing="0.5" />
+          </Border>
+          <TextBlock x:Name="HeaderTitleText"
+                     Text="Select a game"
+                     FontSize="15"
+                     FontWeight="Bold"
+                     Foreground="#F8FAFC"
+                     VerticalAlignment="Center" />
+          <Border x:Name="PortPctBadgeBorder"
+                  Background="#161821"
+                  BorderBrush="#38BDF8"
+                  BorderThickness="1"
+                  CornerRadius="5"
+                  Padding="8,2"
+                  VerticalAlignment="Center">
+            <TextBlock x:Name="PortPctBadgeText"
+                       Text="0.0% PORT"
+                       FontSize="10.5"
+                       FontWeight="Bold"
+                       Foreground="#38BDF8" />
+          </Border>
+        </StackPanel>
+
+        <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <TextBlock x:Name="AutoSaveStatusText"
+                     Text=""
+                     FontSize="11"
+                     FontWeight="SemiBold"
+                     Foreground="#6EE7B7"
+                     VerticalAlignment="Center" />
+          <Button x:Name="LaunchPortBtn"
+                  Classes="primaryPillBtn"
+                  Background="#065F46"
+                  BorderBrush="#10B981"
+                  Foreground="#6EE7B7"
+                  Content="Launch Port"
+                  Click="OnLaunchPortClicked" />
+        </StackPanel>
+
+        <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnDefinitions="*,Auto" Margin="0,8,0,4">
+          <TextBlock x:Name="WiringSummaryLabel"
+                     Grid.Column="0"
+                     Text="PC PORT CODEBASE WIRING"
+                     FontSize="10"
+                     FontWeight="Bold"
+                     Foreground="#94A3B8"
+                     LetterSpacing="0.4" />
+          <TextBlock x:Name="WiringSummaryValue"
+                     Grid.Column="1"
+                     Text="0.0% (0 of 12 hooks wired)"
+                     FontSize="11"
+                     FontWeight="Bold"
+                     Foreground="#38BDF8" />
+        </Grid>
+
+        <Grid x:Name="WiringBarHost" Grid.Row="2" Grid.ColumnSpan="2" Margin="0,2,0,0" />
+      </Grid>
+    </Border>
+
+    <!-- Row 1: Hybrid Pre-Port Banner / PC Deploy Controls -->
+    <StackPanel Grid.Row="1" Spacing="8" Margin="0,0,0,10">
+      <Border x:Name="PcDeployPanel"
+              Background="#0D1914"
+              BorderBrush="#16A34A"
+              BorderThickness="1"
+              CornerRadius="8"
+              Padding="14,11"
+              IsVisible="False">
+        <StackPanel Spacing="9">
+          <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,12,0">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="PC GAME DEPLOYMENT &amp; CLEAN RELEASE"
+                           FontSize="10.5"
+                           FontWeight="Bold"
+                           LetterSpacing="0.5"
+                           Foreground="#86EFAC"
+                           VerticalAlignment="Center" />
+                <Border x:Name="PcDeployStatusBadgeBorder"
+                        Background="#161821"
+                        BorderBrush="#2C303D"
+                        BorderThickness="1"
+                        CornerRadius="4"
+                        Padding="7,1.5">
+                  <TextBlock x:Name="PcDeployStatusBadgeText"
+                             Text="VANILLA"
+                             FontSize="9.5"
+                             FontWeight="Bold"
+                             Foreground="#CBD5E1" />
+                </Border>
+              </StackPanel>
+              <TextBlock x:Name="PcInstallDirText"
+                         Text=""
+                         FontFamily="Cascadia Mono, Consolas, monospace"
+                         FontSize="11"
+                         Foreground="#94A3B8"
+                         TextTrimming="CharacterEllipsis" />
+              <TextBlock x:Name="PcStageSummaryText"
+                         Text=""
+                         FontSize="11.5"
+                         Foreground="#E2E8F0"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+              <Button x:Name="PcDeployBtn"
+                      Classes="primaryPillBtn"
+                      Background="#14532D"
+                      BorderBrush="#22C55E"
+                      Foreground="#DCFCE7"
+                      Content="Deploy to Game"
+                      Click="OnPcDeployClicked" />
+              <Button x:Name="PcRestoreVanillaBtn"
+                      Classes="secondaryPillBtn"
+                      BorderBrush="#D97706"
+                      Foreground="#FCD34D"
+                      Content="Restore Vanilla"
+                      Click="OnPcRestoreVanillaClicked" />
+              <Button x:Name="PcExportReleaseBtn"
+                      Classes="secondaryPillBtn"
+                      BorderBrush="#2563EB"
+                      Foreground="#93C5FD"
+                      Content="Export Clean Release (.zip)"
+                      Click="OnPcExportReleaseClicked" />
+              <Button x:Name="PcLaunchVanillaBtn"
+                      Classes="secondaryPillBtn"
+                      Content="Launch Game"
+                      Click="OnPcLaunchVanillaClicked" />
+            </StackPanel>
+          </Grid>
+
+          <TextBlock x:Name="PcDeployActionStatusText"
+                     IsVisible="False"
+                     Text=""
+                     FontSize="11.5"
+                     Foreground="#6EE7B7"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="HybridPrepBanner"
+              Background="#121826"
+              BorderBrush="#253652"
+              BorderThickness="1"
+              CornerRadius="7"
+              Padding="12,8"
+              IsVisible="False">
+        <StackPanel Spacing="3">
+          <TextBlock x:Name="HybridPrepTitle"
+                     Text="HYBRID RECOMP &amp; BRIDGE PREP"
+                     FontSize="10.5"
+                     FontWeight="Bold"
+                     Foreground="#93C5FD" />
+          <TextBlock x:Name="HybridPrepDetail"
+                     Text=""
+                     FontSize="11.5"
+                     Foreground="#CBD5E1"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+
+    <!-- Row 2: 4 Universal Baseline Tabs -->
+    <TabControl x:Name="MainTabs" Grid.Row="2" Padding="0,6,0,0">
+
+      <!-- Tab 1: Codebase Wiring (%) -->
+      <TabItem Header="Wiring (%)">
+        <Grid RowDefinitions="Auto,*" Margin="0,6,0,0">
+          <WrapPanel x:Name="CategoryPctWrap" Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8" />
+          <Border Grid.Row="1"
+                  Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="7"
+                  Padding="10,8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="WiringRowsPanel" Spacing="0" />
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </TabItem>
+
+      <!-- Tab 2: Display & Graphics -->
+      <TabItem Header="Display &amp; Graphics">
+        <Border Background="#13151D"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="7"
+                Padding="14,12"
+                Margin="0,6,0,0">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid ColumnDefinitions="*,24,*" RowDefinitions="Auto">
+              <!-- Left Column: Window & Display -->
+              <StackPanel Grid.Column="0" Spacing="10">
+                <TextBlock Text="WINDOW &amp; DISPLAY" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
+
+                <Grid ColumnDefinitions="145,*">
+                  <TextBlock Grid.Column="0" Text="Render resolution" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <ComboBox x:Name="RenderResCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnRenderResChanged" />
+                </Grid>
+
+                <Grid x:Name="CustomResPanel" ColumnDefinitions="145,*,Auto,*" IsVisible="False">
+                  <TextBlock Grid.Column="0" Text="Custom (W × H)" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" />
+                  <TextBox x:Name="CustomWidthBox" Grid.Column="1" Watermark="Width" FontSize="12" TextChanged="OnCustomResTextChanged" />
+                  <TextBlock Grid.Column="2" Text="×" Foreground="#64748B" FontSize="12" Margin="8,0" VerticalAlignment="Center" />
+                  <TextBox x:Name="CustomHeightBox" Grid.Column="3" Watermark="Height" FontSize="12" TextChanged="OnCustomResTextChanged" />
+                </Grid>
+
+                <Grid x:Name="GraphicsApiPanel" ColumnDefinitions="145,*" IsVisible="False">
+                  <TextBlock Grid.Column="0" Text="Graphics API (RT64)" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <ComboBox x:Name="GraphicsApiCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboAutoSave" />
+                </Grid>
+
+                <Grid ColumnDefinitions="145,*">
+                  <TextBlock Grid.Column="0" Text="Display mode" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <ComboBox x:Name="DisplayModeCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboAutoSave" />
+                </Grid>
+
+                <CheckBox x:Name="WidescreenCheck"
+                          Content="Widescreen (16:9)"
+                          Foreground="#E2E8F0"
+                          IsCheckedChanged="OnWidescreenToggled" />
+
+                <CheckBox x:Name="VsyncCheck"
+                          Content="VSync (no tearing)"
+                          Foreground="#E2E8F0"
+                          IsCheckedChanged="OnToggleAutoSave" />
+              </StackPanel>
+
+              <!-- Right Column: Rendering & Audio -->
+              <StackPanel Grid.Column="2" Spacing="10">
+                <TextBlock Text="RENDERING &amp; AUDIO" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
+
+                <Grid ColumnDefinitions="145,*">
+                  <TextBlock Grid.Column="0" Text="Frame rate" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <ComboBox x:Name="FpsCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboAutoSave" />
+                </Grid>
+
+                <Grid ColumnDefinitions="145,*">
+                  <TextBlock Grid.Column="0" Text="Anti-aliasing (MSAA)" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <ComboBox x:Name="MsaaCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboAutoSave" />
+                </Grid>
+
+                <Grid ColumnDefinitions="145,*">
+                  <TextBlock Grid.Column="0" Text="Scaling filter" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <ComboBox x:Name="ScalingCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboAutoSave" />
+                </Grid>
+
+                <Grid ColumnDefinitions="145,*,56">
+                  <TextBlock Grid.Column="0" Text="Sharpen" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <Slider x:Name="SharpenSlider" Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="OnSliderLabelUpdate" />
+                  <TextBlock x:Name="SharpenValueText" Grid.Column="2" Text="0.00" Foreground="#93C5FD" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+
+                <Border Height="1" Background="#252834" Margin="0,4,0,2" />
+                <TextBlock Text="AUDIO" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
+
+                <Grid ColumnDefinitions="145,*,56">
+                  <TextBlock Grid.Column="0" Text="Master volume" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <Slider x:Name="VolumeSlider" Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnSliderLabelUpdate" />
+                  <TextBlock x:Name="VolumeValueText" Grid.Column="2" Text="100%" Foreground="#93C5FD" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+
+                <CheckBox x:Name="MuteCheck"
+                          Content="Mute audio"
+                          Foreground="#E2E8F0"
+                          IsCheckedChanged="OnToggleAutoSave" />
+              </StackPanel>
+            </Grid>
+          </ScrollViewer>
+        </Border>
+      </TabItem>
+
+      <!-- Tab 3: Controls & Pad -->
+      <TabItem Header="Controls &amp; Pad">
+        <Border Background="#13151D"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="7"
+                Padding="14,12"
+                Margin="0,6,0,0">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid ColumnDefinitions="*,24,*" RowDefinitions="Auto">
+              <!-- Left Column: Gamepad & Input -->
+              <StackPanel Grid.Column="0" Spacing="10">
+                <TextBlock Text="GAMEPAD &amp; INPUT" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
+
+                <Grid ColumnDefinitions="145,*">
+                  <TextBlock Grid.Column="0" Text="Controller API" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <ComboBox x:Name="InputApiCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboAutoSave" />
+                </Grid>
+
+                <CheckBox x:Name="RumbleCheck"
+                          Content="Controller vibration (rumble)"
+                          Foreground="#E2E8F0"
+                          IsCheckedChanged="OnToggleAutoSave" />
+
+                <Grid ColumnDefinitions="145,*,56">
+                  <TextBlock Grid.Column="0" Text="Stick deadzone" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
+                  <Slider x:Name="DeadzoneSlider" Grid.Column="1" Minimum="0" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnSliderLabelUpdate" />
+                  <TextBlock x:Name="DeadzoneValueText" Grid.Column="2" Text="15%" Foreground="#93C5FD" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+
+                <StackPanel x:Name="N64ControlsPanel" IsVisible="False" Spacing="6" Margin="0,4,0,0">
+                  <TextBlock Text="N64 CONTROLLER PROFILE: DEFAULT" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
+                  <CheckBox x:Name="SwapZAndLCheck"
+                            Content="Swap Z and L (N64 buttons)"
+                            Foreground="#E2E8F0"
+                            IsCheckedChanged="OnN64ControlToggleChanged" />
+                  <CheckBox x:Name="SwapLeftStickDpadCheck"
+                            Content="Swap Left Stick and D-Pad (Xbox inputs)"
+                            Foreground="#E2E8F0"
+                            IsCheckedChanged="OnN64ControlToggleChanged" />
+                </StackPanel>
+
+                <Border Background="#0D1017" BorderBrush="#252834" BorderThickness="1" CornerRadius="6" Padding="11,9" Margin="0,6,0,0">
+                  <TextBlock x:Name="ControlsHintText"
+                             Text="PS2 controller inputs map 1:1 to Xbox and standard PC gamepads automatically. Press F1 in-game for the quick menu, F5/F9 for quick save/load, and F8 to toggle fast-forward."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             TextWrapping="Wrap" />
+                </Border>
+              </StackPanel>
+
+              <!-- Right Column: Platform <-> Xbox / Gamepad Mapping -->
+              <StackPanel Grid.Column="2" Spacing="8">
+                <TextBlock x:Name="PadMappingTitleText" Text="STANDARD PS2 ↔ XBOX / GAMEPAD MAPPING" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
+
+                <Border Background="#0D1017" BorderBrush="#252834" BorderThickness="1" CornerRadius="6" Padding="12,8">
+                  <StackPanel x:Name="PadMappingRowsPanel" Spacing="0" />
+                </Border>
+              </StackPanel>
+            </Grid>
+          </ScrollViewer>
+        </Border>
+      </TabItem>
+
+      <!-- Tab 4: Saves & 8 MB Memory Card -->
+      <TabItem Header="Saves &amp; Memory Card">
+        <Border Background="#13151D"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="7"
+                Padding="14,12"
+                Margin="0,6,0,0">
+          <Grid RowDefinitions="Auto,Auto,Auto,*">
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+              <StackPanel Grid.Column="0" Spacing="4">
+                <TextBlock x:Name="McSummaryTitle" Text="8 MB Folder Memory Card (userdata/memcard)" FontSize="12" FontWeight="Bold" Foreground="#F8FAFC" />
+                <TextBlock x:Name="McSummaryDetail" Text="0.0% allocated (0 / 8,000 KB)" FontSize="11" Foreground="#94A3B8" />
+              </StackPanel>
+              <Button x:Name="OpenMcFolderBtn"
+                      Grid.Column="1"
+                      Classes="secondaryPillBtn"
+                      BorderBrush="#2563EB"
+                      Foreground="#93C5FD"
+                      Content="Open Memcard Folder"
+                      Click="OnOpenMemcardClicked" />
+            </Grid>
+
+            <Grid x:Name="McBarHost" Grid.Row="1" Margin="0,0,0,10" />
+
+            <!-- Quick Save / Quick Load (1 Slot) Card -->
+            <Border Grid.Row="2"
+                    Background="#0D1017"
+                    BorderBrush="#252834"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,8"
+                    Margin="0,0,0,10">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                  <TextBlock Text="Quick Save / Quick Load (1 Slot)" FontSize="11.5" FontWeight="Bold" Foreground="#F8FAFC" />
+                  <TextBlock x:Name="QuickSaveStatusText" Text="Slot 1: Empty" FontSize="11" Foreground="#94A3B8" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <Border Background="#161B26" BorderBrush="#2A3244" BorderThickness="1" CornerRadius="5" Padding="8,4">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <Border Background="#1D4ED8" CornerRadius="3" Padding="5,1">
+                        <TextBlock Text="F5" FontSize="10" FontWeight="Bold" Foreground="#FFFFFF" />
+                      </Border>
+                      <TextBlock Text="Quick Save" FontSize="11" Foreground="#CBD5E1" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Border>
+                  <Border Background="#161B26" BorderBrush="#2A3244" BorderThickness="1" CornerRadius="5" Padding="8,4">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                      <Border Background="#065F46" CornerRadius="3" Padding="5,1">
+                        <TextBlock Text="F9" FontSize="10" FontWeight="Bold" Foreground="#6EE7B7" />
+                      </Border>
+                      <TextBlock Text="Quick Load" FontSize="11" Foreground="#CBD5E1" VerticalAlignment="Center" />
+                    </StackPanel>
+                  </Border>
+                </StackPanel>
+              </Grid>
+            </Border>
+
+            <Border Grid.Row="3" Background="#0D1017" BorderBrush="#252834" BorderThickness="1" CornerRadius="6" Padding="10,8">
+              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="McEntriesPanel" Spacing="4" />
+              </ScrollViewer>
+            </Border>
+          </Grid>
+        </Border>
+      </TabItem>
+
+    </TabControl>
+
+  </Grid>
+</UserControl>

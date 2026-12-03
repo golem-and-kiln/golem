@@ -1,0 +1,138 @@
+{
+  "schema_version": 4,
+  "codex_root": "R:/AI Coding/Decompilation/PC Games/codex",
+  "library_db": "R:/AI Coding/Decompilation/PC Games/codex/000_catalog/codex_library.db",
+  "ps1_codex_root": "R:/AI Coding/Decompilation/PlayStation 1/codex",
+  "ps1_codex_db": "R:/AI Coding/Decompilation/PlayStation 1/codex/000_catalog/ps1_codex.db",
+  "ps1_shelf_registry": "R:/AI Coding/Decompilation/PlayStation 1/codex/000_catalog/002_PS1_SHELF_REGISTRY.json",
+  "ps1_query_cli": "R:/AI Coding/Decompilation/PlayStation 1/utilities/PS1_Codex/ps1_codex.py",
+  "backups_dir": "R:/AI Coding/Decompilation/PC Games/codex/backups",
+  "query_cli": "R:/AI Coding/Decompilation/PC Games/utilities/scripts/codex/codex_query.py",
+  "builder_cli": "R:/AI Coding/Decompilation/PC Games/utilities/scripts/codex/codex_builder.py",
+  "shelves": {
+    "000": {
+      "folder": "000_catalog",
+      "title": "Universal Taxonomy, Master Library DB, Profiles & Harvest Protocol",
+      "files": [
+        "000_catalog/000_DEWEY_TAXONOMY_AND_BLUEPRINT.md",
+        "000_catalog/001_ANTI_COMPACTION_HARVEST_PROTOCOL.md",
+        "000_catalog/002_MASTER_SHELF_REGISTRY.json",
+        "000_catalog/codex_library.db"
+      ]
+    },
+    "100": {
+      "folder": "100_era_foundations",
+      "title": "Hardware, Compiler & OS Era Engineering Paradigms",
+      "files": [
+        "100_era_foundations/110_era_2000_2006_ps2_ee_r5900_vu_gs_iop.md",
+        "100_era_foundations/120_era_2001_2006_winxp_x86_dx8_dx9_msvc71.md",
+        "100_era_foundations/130_era_2007_2014_win32_dx9_sm30_deferred_bullet_msvc10.md"
+      ]
+    },
+    "200": {
+      "folder": "200_scripting_vms",
+      "title": "Embedded Game Scripting Languages & Bytecode VMs",
+      "sub_shelves": {
+        "210_lua_40": [
+          "200_scripting_vms/210_lua_40/210_LUA40_COMPLETE_LANGUAGE_SPEC.md",
+          "200_scripting_vms/210_lua_40/211_LUA40_CPP_BINDING_AND_MARSHALLING.md",
+          "200_scripting_vms/210_lua_40/212_LUA40_2004_ERA_GAME_IDIOMS.md"
+        ]
+      }
+    },
+    "300": {
+      "folder": "300_engines",
+      "title": "Engine Family Encyclopedias & Binary Format Specs",
+      "sub_shelves": {
+        "310_cryengine_1": [
+          "300_engines/310_cryengine_1/310_CRYENGINE1_SUBSYSTEM_AND_LIFECYCLE_ATLAS.md",
+          "300_engines/310_cryengine_1/311_CRYENGINE1_CPP_TO_LUA_API_BIBLE.md",
+          "300_engines/310_cryengine_1/312_CRYENGINE1_ENTITY_PHYSICS_VEHICLE_WEAPON_SPEC.md",
+          "300_engines/310_cryengine_1/313_CRYENGINE1_SAVE_STREAM_AND_CHECKPOINT_SPEC.md",
+          "300_engines/310_cryengine_1/314_CRYENGINE1_AI_BEHAVIOR_GOALPIPE_ANIM_SPEC.md"
+        ],
+        "320_argon_engine": [
+          "300_engines/320_argon_engine/320_ARGON_ENGINE_ARCHITECTURE_AND_SINGLETONS.md",
+          "300_engines/320_argon_engine/321_ARGON_DX9_SHADOW_CASCADES_AND_SHADERS.md",
+          "300_engines/320_argon_engine/322_ARGON_BULLET_PHYSICS_AND_WORLD_FORMATS.md"
+        ],
+        "340_fromsoftware_kf4": [
+          "300_engines/340_fromsoftware_kf4/340_FROMSOFTWARE_PS2_KF4_ENGINE_AND_ARCHIVE_SPEC.md",
+          "300_engines/340_fromsoftware_kf4/341_FROMSOFTWARE_PS2_NATIVE_PORT_LESSONS.md"
+        ]
+      }
+    },
+    "400": {
+      "folder": "400_game_indexes",
+      "title": "Per-Game Ground-Truth SQLite/FTS5 Indexes, Atlases & Vanilla Literature Books",
+      "games": {
+        "far_cry": {
+          "shelf_id": "410_far_cry",
+          "profile": "000_catalog/profiles/far_cry.json",
+          "db": "400_game_indexes/410_far_cry/far_cry_codex.db",
+          "atlases": [
+            "400_game_indexes/410_far_cry/410_FAR_CRY_MASTER_INDEX.md",
+            "400_game_indexes/410_far_cry/411_CLASS_REGISTRY_AND_ENTITY_CATALOG.md",
+            "400_game_indexes/410_far_cry/412_CAMPAIGN_CHECKPOINTS_AND_VEHICLES_ATLAS.md"
+          ],
+          "books": [
+            "400_game_indexes/410_far_cry/books/413_BOOK_PLAYER_STATE_AND_CAMERA.md",
+            "400_game_indexes/410_far_cry/books/414_BOOK_WEAPONS_AMMO_AND_PICKUPS.md",
+            "400_game_indexes/410_far_cry/books/415_BOOK_VEHICLES_SEATS_AND_TURRETS.md",
+            "400_game_indexes/410_far_cry/books/416_BOOK_AI_SIGNALS_BEHAVIORS_AND_GOALPIPES.md",
+            "400_game_indexes/410_far_cry/books/417_BOOK_HUD_VLAYERS_AND_INPUT_MAPS.md",
+            "400_game_indexes/410_far_cry/books/418_BOOK_CAMPAIGN_LEVELS_AND_SAVE_ARCHITECTURE.md"
+          ],
+          "local_500_books": [
+            "R:/AI Coding/Jank Mods/Far Cry/utilities/codex/500_FAR_CRY_JANK_MOD_LEDGER.md",
+            "R:/AI Coding/Jank Mods/Far Cry/utilities/codex/510_BOOK_INVENTORY_PHONE_BANDAGE.md"
+          ]
+        },
+        "chernobyl_commando": {
+          "shelf_id": "420_chernobyl_commando",
+          "profile": "000_catalog/profiles/chernobyl_commando.json",
+          "db": "400_game_indexes/420_chernobyl_commando/chernobyl_commando_codex.db",
+          "atlases": [
+            "400_game_indexes/420_chernobyl_commando/420_CHERNOBYL_COMMANDO_MASTER_INDEX.md",
+            "400_game_indexes/420_chernobyl_commando/421_SINGLETONS_AND_SUBSYSTEMS_ATLAS.md"
+          ],
+          "books": [
+            "400_game_indexes/420_chernobyl_commando/books/423_BOOK_PLAYER_CAMERA_AND_WEAPONS.md",
+            "400_game_indexes/420_chernobyl_commando/books/424_BOOK_ESCENE_RENDERER_AND_POSTPROCESS.md",
+            "400_game_indexes/420_chernobyl_commando/books/425_BOOK_AI_BOTS_WAYNET_AND_HELICOPTERS.md",
+            "400_game_indexes/420_chernobyl_commando/books/426_BOOK_QUESTS_WORLD_STREAMING_AND_HOOKS.md"
+          ]
+        },
+        "chernobyl_underground": {
+          "shelf_id": "430_chernobyl_underground",
+          "profile": "000_catalog/profiles/chernobyl_underground.json",
+          "db": "400_game_indexes/430_chernobyl_underground/chernobyl_underground_codex.db",
+          "atlases": [
+            "400_game_indexes/430_chernobyl_underground/430_CHERNOBYL_UNDERGROUND_MASTER_INDEX.md",
+            "400_game_indexes/430_chernobyl_underground/431_SINGLETONS_AND_SUBSYSTEMS_ATLAS.md"
+          ],
+          "books": [
+            "400_game_indexes/430_chernobyl_underground/books/433_BOOK_EXOSUIT_3D_VISOR_AND_HUD.md",
+            "400_game_indexes/430_chernobyl_underground/books/434_BOOK_DEFERRED_PROJECTOR_SHADOWS_AND_VOLUMETRICS.md",
+            "400_game_indexes/430_chernobyl_underground/books/435_BOOK_TUNNEL_CRITTER_AI_AND_ACOUSTICS.md",
+            "400_game_indexes/430_chernobyl_underground/books/436_BOOK_SEQUEL_STRUCT_DELTAS_AND_HOOK_RELOCATION.md"
+          ]
+        },
+        "kings_field_4": {
+          "shelf_id": "450_kings_field_4",
+          "profile": "000_catalog/profiles/kings_field_4.json",
+          "db": "400_game_indexes/450_kings_field_4/kings_field_4_codex.db",
+          "atlases": [
+            "400_game_indexes/450_kings_field_4/450_KINGS_FIELD_4_MASTER_INDEX.md",
+            "400_game_indexes/450_kings_field_4/451_SINGLETONS_AND_SUBSYSTEMS_ATLAS.md"
+          ],
+          "books": [
+            "400_game_indexes/450_kings_field_4/books/453_BOOK_R5900_CORE_LOOP_AND_COLDBOOT.md",
+            "400_game_indexes/450_kings_field_4/books/454_BOOK_COMBAT_ENTITIES_AND_RPG_SYSTEMS.md",
+            "400_game_indexes/450_kings_field_4/books/455_BOOK_GS_VU1_RENDERER_AND_ZONE_STREAMING.md"
+          ]
+        }
+      }
+    }
+  }
+}

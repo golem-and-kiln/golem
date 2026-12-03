@@ -1,0 +1,331 @@
+# PlayStation 2 Decompilation & Native PC Rendering Playbook: `kfiv-decomp` + `holyland` vs. Initial `PS2Recomp` Instincts
+
+**Hub Root:** `R:\AI Coding\Decompilation\PlayStation 2` *(sibling to `R:\AI Coding\Decompilation\PC Games`)*  
+**Case Study:** *King's Field IV: The Ancient City* (`SLES-50920` PAL / `SLUS-20318` USA)  
+**Purpose:** Exhaustively document **why** the two-stage `kfiv-decomp` + `holyland` architecture succeeded where initial raw `PS2Recomp` instincts (`jank-kf4`) struggled, and codify the exact repeatable workflow so dropping any new PS2 `.iso` into [`games/ISO/`](../games/ISO/) automatically applies the successful process from day one.
+
+---
+
+## 1. Executive Post-Mortem: Initial Instincts (`jank-kf4`) vs. The Successful Process (`kfiv-decomp` + `holyland`)
+
+When approaching a stripped PlayStation 2 binary with static recompilation (`PS2Recomp`), the natural instinct is to compile the lifted MIPS C++ directly, rename things heuristically in bulk, and try to force PS2-era CPU/GS software loops to draw onto a PC window. Comparing our first *King's Field 4* prototype (`jank-kf4`) against the mature **`Voicedrew11/kfiv-decomp`** (byte-matching decompilation) and **`Voicedrew11/holyland`** (native 64-bit Vulkan PC port) reveals a night-and-day architectural divide across eight dimensions:
+
+| Dimension | Initial `PS2Recomp` Instincts (`jank-kf4`) | Successful Architecture (`kfiv-decomp` + `holyland`) | Why the Successful Process Wins |
+| :--- | :--- | :--- | :--- |
+| **1. Code Representation** | Emits `SET_GPR_U32(ctx, ...)` / `WRITE64(...)` / `READ64(...)` macro walls (`recomp/src/sub_*.cpp`) or wraps register macros inside partial C++20 shadow TUs with `goto label_...` resume blocks. | Plain, idiomatic **GNU C99** compiled by period `ee-gcc 2.9` (`-O2 -G 8`) and byte-matched against retail ELF (`99.58%` matched, `3,837 / 3,839` functions in `kfiv-decomp`), then compiled natively on 64-bit Windows/Linux with `patches/`. | Compiler-verified byte matching proves **100% behavioral equivalence** with retail PS2 hardware before any PC port layer touches the code. |
+| **2. Function & Global Naming** | Heuristic bulk naming (`KF4MenuModal::RenderBackdropAndSwapDoubleBuffer`, `g_Combat_00424CD0`) applied early across unverified functions. | **"Earn the Name"** gate (`lint_symbols.py`): keep `func_XXXXXXXX` / `D_XXXXXXXX` until purpose is proven, then promote to strict `Module_Verb` (`Entity_DespawnOutOfRange`, `Map_LoadAtOnce`) in address order inside `config/symbol_addrs.txt`. | Never misleads future sessions with speculative guesses; enforces clean module boundaries and zero stale `func_`/`D_` leftovers. |
+| **3. Human-Readable Code Filter** | Relies on manual code review; `6,038` `goto`s and raw register/macro idioms remain in `decomp/src/` alongside cleaned files. | Enforced **15-rule anti-machine-output linter** (`lint_readability.py` in CI) + compiler `.stabs` **struct/field debt tracker** (`readability_scan.py`) measuring `unkXX` fields, `padXX`, raw pointer casts, unnamed bitmasks, and `// match:` notes. | Guarantees every `.c`/`.h` file reads like studio-authored C at all times—not `m2c` or lifted disassembly. |
+| **4. Sony SDK Quarantine** | Heuristic `ps2_analyzer` pattern matching misses sibling `.a` archive members (e.g., `sceCdDiskReady` spinning in `_CdCheckSCmd`), requiring `.rodata`/SIF signature patching afterward. | **Relocation-masked byte matching** (`lib_layout.py` + `carve.py`) masks `R_26`, `R_HI16`, `R_LO16`, `R_GPREL16` relocations to place compiled Sony SDK/libc/libm `.o` files (`181` units in `src/sce/`, `100.00%` matched) and quarantine them cleanly behind `port/sdk/`. | Eliminates the EE-SDK / IOP-RPC "split-brain" bug permanently and provides clean, portable C replacements on PC. |
+| **5. Translation Unit Grouping** | One function per file (`sub_XXXXXXXX_0xYYYYYY.cpp`) by default, obscuring file-scoped `static` state. | **Overlapping live-range solver** (`tu_scan.py`) links functions sharing `.sbss`/`.bss` statics, `.rodata` strings, `.lit4` float pools, and jump tables, plus `must_cut` boundaries for duplicate string literals. | Reconstructs original C source file boundaries even without a linker map, grouping related state and helper functions together. |
+| **6. 3D/2D Rendering Practice** | Single-threaded **CPU software GS rasterizer** (`gs_cpu_backend.cpp`) emulating 4 MB GS VRAM swizzling and hashing textures on the CPU every frame; forced PS2 `PACKED`/`REGLIST` through CPU pixel loops. | **Dual-renderer architecture**: (a) **Developer ground-truth oracle** `paraLLEl-GS` (`--renderer gs`, Vulkan compute GS emulator); (b) **Modern GPU PC Renderer** (`port/gs/pc/pcr*` on Granite/Vulkan) + **3-Tier VU1 / Native Draw** (`RdDraw` + `pcr_nd000/280/700.vert` GPU vertex shaders). | Replaces brittle CPU rasterization with true hardware GPU execution while keeping pixel-accurate `paraLLEl-GS` as an automated verification oracle. |
+| **7. High-FPS (`60–240+ Hz`) Pacing** | Game loop cadence or camera hacks inside CPU pad polling (`Pad.cpp` mouse injection); rendering coupled tightly to the PS2's 30/60 Hz `sceGsSyncV` cadence. | **Decoupled GPU frame interpolation ("Pictures Between")** on a dedicated `kf4-pc-pump` thread: game runs natively at 30 Hz (zero physics/timing bugs), while `frame_interp.c` + `part_moves.cpp` + `pcr_between.cpp` interpolate camera and mesh transforms on the GPU at 170–500 Hz. | Achieves 240+ FPS fluid camera & entity motion with zero speed-up glitches and zero extra input lag. |
+| **8. Debugging & Verification** | Blind stdout logs (`coldboot_last.log`, `390+ KB`) and single smoke PNGs inspected manually. | **Deterministic capture & visual diff harness**: `.kf4gs` frame captures (`F9`), `kf4-gsreplay` (`--pixel X,Y`, `--mode vif --vu1 check`, `--decal-losses`), `map_tour.py` (all 64 maps / 760 views via synthetic quick-saves), `tour_compare.py`, `motion_compare.py`, and `flash_find.py`. | Turns visual bugs (Z-fighting, missing moss decals, seams, flicker) from multi-hour guesswork into deterministic, automated pixel/draw diffs. |
+
+---
+
+## 2. Pillar 1: The "Human-Readable Code at All Times" Filter (`kfiv-decomp`)
+
+Decompilation fails or stalls when a codebase fills up with machine-generated noise (`arg0`, `temp_a0`, `*(int *)((char *)p + 0x10)`, `SET_GPR_U32`, `goto label_...`, magic hex masks). The breakthrough of `kfiv-decomp` is treating **human readability as an automatically enforced CI gate**, not an optional cleanup step at the end.
+
+### 2.1 The 15 Anti-Machine-Output Rules (`tools/lint_readability.py`)
+
+Every new or modified `.c` and `.h` file in `src/game/` must pass `lint_readability.py --changed`. Instead of relying on vague taste, the filter enforces **15 concrete, regex-verifiable rules**:
+
+| # | Rule ID | What It Rejects (Machine Output) | Required Human-Readable Replacement |
+| :---: | :--- | :--- | :--- |
+| **1** | `m2c-name` | `arg0`, `temp_a0`, `var_v0`, `phi_s1`, `sp10`, `saved_reg_s0` | Meaningful domain variable/parameter names (`entity`, `distance_to_player`, `pool_slot`). |
+| **2** | `raw-type` | `unsigned`, `signed char`, `short`, `long` | Canonical fixed-width types from `common.h`: `u8`, `s8`, `u16`, `s16`, `u32`, `s32`, `u64`, `s64`, `f32`, `f64`. |
+| **3** | `short-name` | 1–2 letter identifiers (`s`, `v`, `p`, `th`) or generic placeholders (`tmp`, `val`, `ret`, `res`, `ptr`, `cnt`, `f64`, `buf2`). *(Allows loop/coord idioms `i, j, k, n, x, y, z, w`.)* | Descriptive `snake_case` names explaining the role (`slot_index`, `height_difference`, `camera_yaw`). |
+| **4** | `hex-name` | Offset-derived names like `f1B4`, `s44`, `p0C` | Unknown struct fields must strictly follow `unkXX` (`unk1B4`); unused bytes must be `padXX` (`padD0`). |
+| **5** | `match-artifact` | Permuter leftovers like `new_var` or `dummy` | Meaningful semantic names; if compiler register allocation requires an extra variable, name it cleanly and add `// match: ...`. |
+| **6** | `local-struct` | Defining `struct Foo { ... };` or `typedef struct` inside a `.c` file | Shared structs belong in module headers (`src/game/entity/entity.h`) so every TU shares one layout. |
+| **7** | `generic-type` | Vague local/typedef names (`Obj`, `Ctl`, `Actor`, `Sub`, `Data`, `Info`, `State`, `Work`, `Unk`, `A`) | Specific domain `PascalCase` names (`TargetMenuState`, `EntityPoolSlot`, `MapDrawRecord`). |
+| **8** | `offset-cast` | Raw pointer arithmetic casts like `*(int *)((char *)p + 0x10)` or `*(u8 *)(p + 0x261)` | Typed struct member access (`entity->pool_slot_index`, `player_state.position.y`). |
+| **9** | `hw-define` | Local `#define D1_CHCR (*(volatile u32 *)0x10009000)` in `.c` files | Use shared hardware definitions from `eeregs.h` (`*D1_CHCR`, `*GIF_STAT`). |
+| **10** | `compound-assign` | Decompiler-expanded `x = x + y;` or `flags = flags | bit;` | Idiomatic C compound operators: `x += y;`, `flags |= bit;` (`ee-gcc 2.9` emits identical code). |
+| **11** | `missing-common` | Missing `#include "common.h"` (directly or via module header) | Every `.c` file includes `"common.h"` or its module header first for consistent `u8`..`f64`, `NULL`, `TRUE`/`FALSE`, `ABS()`. |
+| **12** | `proto-conflict` | Declaring a function differently from its definition or majority callers | Exact declaration in the owning module header (`entity/entity.h`) matching its definition across all TUs (`port_abi_check.py` enforces 64-bit safety). |
+| **13** | `pasted-types` | Pasting `decomp.me` boilerplate (`typedef unsigned int u32;`, `#define NULL 0`) | Delete `decomp.me` preamble and rely on `"common.h"`. |
+| **14** | `inline-address` | Hardcoded raw EE/SPR addresses in code (`(u32 *)0x70000010`, `0x1000B000`) | Symbolic globals (`D_00446710` / named variable) or a single `#define` / `SPR(T, offset)` in a shared header. |
+| **15** | `data-conflict` | Global declared with conflicting scalar/pointer/aggregate shape across files | Canonical `extern` declaration in one header (`extern EntityPoolSlot entity_pool_slots[...];`). |
+
+> **The `// match:` Suppression Contract:**  
+> Whenever `ee-gcc 2.9 -O2` forces an unnatural C idiom to achieve a byte-for-byte match (such as an unsigned `lbu` cast `(u8)entity->spawn_info->pool_size < 5`, a signed byte test `(char)entity->pool_slot_index >= 0`, or an early bare return), place a concise one-line `// match: <why>` comment on that line (or the line immediately above). The linter suppresses the rule for that line *only*, while documenting why future cleanups must not touch it.
+
+### 2.2 Before vs. After: Raw Machine Output vs. Filtered Human-Readable C
+
+#### Before — Raw Static Recomp (`recomp/src/sub_001083C0_0x1083c0.cpp`)
+Notice how raw machine output forces the reader to mentally decode registers (`GPR_U32(ctx, 29)` = `$sp`), branch delay slots, and raw addresses:
+```cpp
+// 0x1083c0: 0x27bdfff0  addiu       $sp, $sp, -0x10
+ctx->pc = 0x1083c0u;
+SET_GPR_S32(ctx, 29, (int32_t)ADD32(GPR_U32(ctx, 29), 4294967280));
+// 0x1083c4: 0xffbf0000  sd          $ra, 0x0($sp)
+ctx->pc = 0x1083c4u;
+WRITE64(ADD32(GPR_U32(ctx, 29), 0), GPR_U64(ctx, 31));
+// 0x1083c8: 0xc04220a  jal         func_108828
+ctx->pc = 0x1083C8u;
+SET_GPR_U32(ctx, 31, 0x1083D0u);
+ctx->pc = 0x1083CCu;
+ctx->in_delay_slot = true;
+// 0x1083cc: 0x202d  daddu       $a0, $zero, $zero (Delay Slot)
+SET_GPR_U64(ctx, 4, (uint64_t)GPR_U64(ctx, 0) + (uint64_t)GPR_U64(ctx, 0));
+```
+
+#### Intermediate (Partial Decomp, Still Coupled to Recomp Context) — `decomp/src/sub_001083C0_0x1083c0.cpp`
+This replaces instruction macros with a structured loop over `kUploadSteps`, *but* still manipulates `ctx->pc` and `$sp`/`$ra` via `SET_GPR_*` and `goto` resume points.
+
+#### After — Target Human-Readable Studio C (`kfiv-decomp/src/game/entity/entity_pool.c`)
+Every struct, field, flag constant, macro, and control-flow construct reads directly as original FromSoftware C source, with compiler-proven matches and `// match:` annotations where hardware types forced specific casts:
+```c
+/* Gives each entity a pool block and queues its load; out-of-range entities without a block are skipped. */
+static void Entity_StartLoadsInRange(void) {
+    Entity *entity = waiting_entities_head;
+    while (entity != NULL) {
+        Entity *queued;
+        float distance;
+        float height_difference;
+
+        distance = Entity_SpawnDistanceToPlayer(entity);
+        entity->distance_to_player = distance;
+        height_difference = ABS(player_state.position.y - entity->spawn_info->spawn_y);
+        if (entity->pool_slot_index >= 0 ||
+            (distance <= (float)entity->spawn_info->despawn_range &&
+             (entity->spawn_info->vertical_despawn_range == 0 ||
+              height_difference < (float)entity->spawn_info->vertical_despawn_range))) {
+            entity->pool_slot_index = EntityPool_FindType(entity->spawn_info->type_id);
+            // match: the slot is tested as a signed byte, as pool_slot_index is stored
+            if ((char)entity->pool_slot_index >= 0) {
+                queued = entity;
+                entity = entity->next;
+                if (Entity_TryActivate(queued)) {
+                    Entity_UnlinkWaiting(queued);
+                    Entity_AppendToActive(queued);
+                }
+                continue;
+            }
+            // match: pool_size is read unsigned (lbu) for this compare
+            if ((u8)entity->spawn_info->pool_size < 5) {
+                if (ENTITY_CONTROLLER(entity)->flags & CONTROLLER_FLAG_TWO_BLOCKS) {
+                    entity->pool_slot_index = EntityPool_ClaimFixedBlockPair(entity->spawn_info->pool_size);
+```
+
+### 2.3 The "Earn the Name" Symbol Law (`lint_symbols.py`)
+
+A fatal trap in automated decompilation is **premature semantic guessing**: naming `sub_00123ABC` `ProcessPhysicsMaybe` before reading its callers and structs, or naming `$gp` globals `g_Combat_00424CD0` by bulk heuristic. `kfiv-decomp` enforces strict symbol hygiene via `tools/lint_symbols.py`:
+
+1. **Keep Placeholders Until Proven:** Keep `func_XXXXXXXX` and `D_XXXXXXXX` while a symbol's true role is still uncertain.
+2. **Earn the `Module_Verb` Name:** Once understood, assign a crisp `Module_Verb` name (e.g., `Entity_ResetAllLists`, `Map_LoadAtOnce`, `GsDraw_QueueVu1Matrix`, `Display_BuildProjection`) using:
+   - `Module_Verb` (`PascalCase_PascalCase`) for functions (exception: `KF_File_Open` preserves FromSoftware's literal debug-string prefix).
+   - `snake_case` for variables and struct fields.
+   - `PascalCase` for types (`struct` / `typedef`).
+   - `UPPER_CASE` for `#define` constants, enum members, and bitmask flags (`ENTITY_FLAG_40000`, `CONTROLLER_FLAG_TWO_BLOCKS`).
+3. **Single Source of Truth (`symbol_addrs.txt`):** Every named game symbol lives in `config/symbol_addrs.txt` in strict ascending address order with zero duplicates (`duplicate-name`, `duplicate-addr`, `game-order`).
+4. **Zero Stale References (`stale-name` & `unknown-name`):** Once an address has a real name in `symbol_addrs.txt`, **all** `.c`/`.h` references to `func_XXXXXXXX`/`D_XXXXXXXX` fail CI until updated; conversely, calling any `Module_Verb(` not defined `static` or registered in `symbol_addrs.txt` fails CI (`unknown-name`).
+5. **Address Order Within Translation Units (`function-order`):** Functions inside each `.c` file stay in exact ELF `.text` address order so compiler output and `objdiff` comparisons stay 1:1.
+
+### 2.4 Quantitative Readability Accounting (`readability_scan.py`)
+
+Most decomp projects only track *"percentage of `.text` bytes matched."* `kfiv-decomp` pioneered **`readability_scan.py`**, which compiles every `.c` file with `-g` (`ee-gcc`) and parses compiler **`.stabs` debug records** alongside stripped C text to track whether the code is *actually readable*:
+
+- **Structs Recovered (Zero `unkXX`):** Counts structs with 0 `unkXX` fields left (`586 / 602` = `97.34%` in `kfiv-decomp`).
+- **Named Struct Fields vs. Padding:** Separates real semantic fields (`3,138 / 3,157` = `99.40%`) from `padXX` alignment/unused bytes (`618`, excluded so large byte arrays do not distort progress).
+- **Named Field Uses (`->field` / `.field`):** Measures actual code ergonomics (`59,710 / 59,717` = `99.99%`).
+- **Named Bit Operations:** Tracks `&`, `|`, `^` masks using `UPPER_CASE` constants vs. raw hex (`3,282 / 3,284` = `99.94%`), ignoring pure byte/halfword truncation masks (`0xFF`, `0xFFFF`).
+- **Debt Counters:** Function-pointer casts, `// match:` comments, `goto` statements, multi-line block comments (prefers concise 1-line comments), stale `unkXX` mentions in comments, raw `case N:` enum candidates, `unknown`/`argN` parameters, 4+ decimal derived float constants (e.g., radians `0.5235988f`), and out-of-header local `extern` declarations.
+
+### 2.5 Recovering Translation Units & Sony SDK Without a Link Map (`tu_scan.py` & `lib_layout.py`)
+
+Retail PS2 ELFs almost never ship a `.map` link map (`SLUS_203.18` and `SLES_509.20` have none). `kfiv-decomp` reconstructs both Sony libraries and game `.c` file boundaries directly from binary invariants:
+
+1. **Relocation-Masked Sony SDK Placement (`lib_layout.py` & `carve.py`):**
+   - Because PS2 retail games link static `.a` archives (`libgraph`, `libcdvd`, `libdma`, `libpad`, `libmc`, `libsdr`, `libvu0`, `libc`, `libm`, `libgcc`), compiling reconstructed library `.c` files with `ee-gcc 2.9` produces `.o` objects whose opcodes match retail `.text` **once relocation slots (`R_26` `j`/`jal`, `R_HI16` `lui`, `R_LO16`, `R_GPREL16` `$gp`-relative) are masked out**.
+   - Cross-referencing matched functions with data relocations (`%hi/%lo`, `.word`, `$gp`) places `.data`, `.rodata`, `.lit4`, `.sdata`, `.sbss`, and `.bss` automatically.
+   - In `kfiv-decomp`, **680+ SDK/libc/libgcc functions** from `nathanialf/ico` byte-matched KFIV verbatim (`100.00%` of `src/sce/`).
+2. **Overlapping Live-Range Solver for Game `.c` TUs (`tu_scan.py`):**
+   - File-private `.sbss`/`.bss` statics, string literals in `.rodata`/`.sdata`, and `switch` jump tables are private to one `.c` translation unit.
+   - Whenever two items in a section have overlapping `[first_user, last_user]` function spans—or one item is referenced by functions `[A..C]` while an earlier-allocated static finishes at `D`—every function in between belongs to the **same `.c` file**.
+   - Conversely, identical string literals emitted twice in `.rodata` (`%3.3d.MAP` or `menu/select2/i%04d.mod` in `SLES_509.20`) emit a **`must_cut`** boundary forcing two separate `.c` files.
+
+---
+
+## 3. Pillar 2: Rendering Like the PS2, But Natively on the PC (`holyland`)
+
+Our early instinct with `PS2Recomp` was to execute lifted MIPS C++ line-by-line and feed all `DMA_VIF1` / `DMA_GIF` traffic into a **single-threaded CPU software GS rasterizer** (`gs_cpu_backend.cpp`), writing pixels into a host array mimicking 4 MB GS VRAM. That created compounding failures:
+- **CPU Bottleneck & Cache Thrashing:** Swizzling/unswizzling 4 MB VRAM addresses, hashing sub-rectangles, and rasterizing pixels on the CPU crushed frame rate to `~10 FPS` before optimization, and still left no headroom for 4K, MSAA, or 240 Hz.
+- **Precision Bugs Hidden Inside CPU Emulation:** Casting 32-bit `PSMZ32` depth to `float` (`gs_frontend.cpp`) truncated 8 bits of Z precision (causing dungeon wall Z-fighting), while `v0.u >> 4` truncated `.4` sub-texel font UVs.
+- **No Ground Truth Oracle:** Without a cycle/pixel-accurate reference GS running inside the same executable, every visual artifact required guessing whether the bug was in lifted MIPS code, VU0 math, DMA tags, or the GS rasterizer.
+
+**`holyland`** solved this by separating **game logic (clean C)**, **hardware abstraction (`port/`)**, **ground-truth GS emulation (`paraLLEl-GS`)**, and **modern Vulkan PC rendering (`port/gs/pc/pcr*` + `game/native_draw/`)**:
+
+```mermaid
+flowchart TB
+    subgraph Game["1. Real Decompiled Game C (64-bit native, read-only decomp/ + patches/)"]
+        G1["GameLoop_DrawFrame() (30 Hz)"]
+        G2["game/native_draw/ Adapters<br/>(Map, Objects, Items, Skinned Entities, Sky, Water, FX)"]
+        G3["2D HUD, Fonts, Menus, Screen Passes<br/>(Standard GS GIF Packets)"]
+        G1 --> G2
+        G1 --> G3
+    end
+
+    subgraph Port["2. PS2 Hardware & Render Abstraction (port/)"]
+        P1["ee_address.c (EEWord 32-bit guest ptrs -> 64-bit host)"]
+        P2["port/render/ (RdMesh block cache, RdCamera, RdDraw ring)"]
+        P3["vu1.c (Interp) <-> vu1_hle_*.c (Bit-Exact C HLE)"]
+        P4["frame_interp.c (Captures frame + moves for 240+ Hz)"]
+    end
+
+    G2 -->|"rd_draw() + PORT_GS_REG_NATIVE_DRAW (0x7B)"| P2
+    G3 -->|"GIF PATH1/2/3 Packets"| P3
+    P2 --> P4
+    P3 --> P4
+
+    subgraph Renderers["3. Dual-Renderer Architecture (port/gs/gs_api.h)"]
+        R_REF["--renderer gs: paraLLEl-GS<br/>(Vulkan Compute GS Emulator = Pixel Truth Oracle)"]
+        R_PC["Default PC Renderer: port/gs/pc/ (Granite / Vulkan)<br/>- kf4-pc Thread: Intake + TextureStore + PlanePass<br/>- kf4-pc-pump Thread: 'Pictures Between' at 170-500 Hz<br/>- GPU Vertex Shaders: pcr_nd000 / 280 / 700 / ripple"]
+    end
+
+    P4 -->|"Reference Comparison / Captures"| R_REF
+    P4 -->|"Default Player Path"| R_PC
+```
+
+### 3.1 Layer 1 — Clean 64-Bit Native C Execution Over `ee_address.c`
+
+Instead of simulating MIPS registers (`R5900Context`) in host code, `holyland` compiles the real C source from `kfiv-decomp` natively for x86-64/ARM64:
+- **Zero-Edit Submodule + `patches/`:** `decomp/` is pinned read-only; PC portability changes live as clean diffs in `patches/` managed by `tools/patches.py apply` / `save` / `upgrade`.
+- **32-Bit Struct Preservation (`port/platform/ee_address.c`, `port/include/port/host.h`):** Because disk assets, save files, and overlay structs pack 32-bit pointers, `holyland` keeps a 64 MB `ee_ram` arena (`EE_RAM_SIZE = 0x4000000u`), maps the executable's own `.data`/`.rodata`/`.bss` sections above `EE_STATIC_BASE = 0x40000000u` via PE/ELF section enumeration (`find_sections`), and stores 32-bit `EEWord` handles inside file-backed structs (`EE_PTR(T, word)` / `EE_WORD(ptr)`). Runtime pointer variables use `sptr` / `uptr`, verified by `tools/port_abi_check.py`.
+- **Virtual Hardware & Fibers (`port/platform/`):** `ee_scratchpad` (`16 KB`), `ee_hw_ptr` (`0x10000000..0x12001FFF` register memory), cooperative fibers (`fiber.c`) for PS2 EE threads (`CreateThread`/`StartThread`/`SleepThread`), and PS2-exact `libc_ps2.c` / `libm_ps2.c` (validated against `tools/ee_libm_ref.py`).
+
+### 3.2 Layer 2 — The Dual-Renderer Oracle (`--renderer gs` vs. `port/gs/pc/`)
+
+Every rendering feature in `holyland` is built against an **in-process pixel oracle**:
+- **`--renderer gs` (`port/gs/gs_parallel.cpp`):** Integrates **`paraLLEl-GS`** (Vulkan compute-shader cycle/pixel-accurate PS2 Graphics Synthesizer emulator) behind the exact same `port/platform/gs_api.h` boundary.
+- **The Rule:** When developing the fast Vulkan PC renderer (`port/gs/pc/`), every change is rendered headlessly by both `--renderer pc` and `--renderer gs` across every map and motion test (`tour_compare.py`, `motion_compare.py`, `replay_compare.py`), measuring per-pixel diffs. If `--renderer pc` breaks a reflection, decal, shadow, or gauge, `paraLLEl-GS` proves instantaneously whether the defect is in game logic or in `pcr*`.
+
+### 3.3 Layer 3 — 3-Tier VU1 Execution & `game/native_draw/` (`RdDraw`)
+
+Instead of forcing every 3D vertex through CPU vector loops (`COP2`/`VU1Interpreter`) forever, `holyland` implements a progressive **3-tier VU1 pipeline** where each tier verifies the next:
+
+1. **Tier 1 — Exact `VU1Interpreter` (`vu1.c` / `vu1_internal.h`):** Cycle- and flag-accurate PS2 VU1 interpreter matching microcode instruction-for-instruction.
+2. **Tier 2 — Bit-Exact C HLEs (`vu1_hle.c` for `0x000`, `vu1_hle_280.c`, `vu1_hle_5a0.c`, `vu1_hle_700.c`):** Directly computes each microprogram's math in SSE/C **bit-for-bit identical** to the interpreter (including pipeline boundary reads and IEEE round-toward-zero / exponent-255 behavior). Verified automatically via `kf4-gsreplay --mode vif --vu1 check`, which runs **both** the interpreter and HLE on real captures and fails if a single bit of VU1 data memory, registers, flags, or XGKICK output differs!
+3. **Tier 3 — `Native Draw` (`game/native_draw/` + `port/render/render.cpp` + `pcr_nd000/280/700.vert`):**
+   - Once VU1 microprograms `0x000`, `0x280`, `0x5A0`, and `0x700` are 100% understood via Tier 2 HLEs, **we don't even run VU1 on the CPU during gameplay!**
+   - At the high-level game draw call sites (`Map_DrawRecords`, `Model_DrawSkinned`, `Entity_DrawPoolModels`, `nd_sky.c`, `nd_water.c`), `game/native_draw/` parses each PS2 VIF/VU1 data block **once** into persistent GPU buffers via `rd_mesh_from_block` (`RD_VF_PACKED16`, `RD_VF_FLOAT_SKIN`, `RD_VF_SILHOUETTE`, `RD_VF_GS_STRIP`).
+   - It records an `RdDraw` struct containing the VU1 fixed-memory parameters (`model[4][4]`, `parent[4][4]`, `light_dir[4][4]`, `light_col[4][4]`, `fog[4]`, `point_pos[4][4]`, `camera`) into a 128-frame ring and writes **one 64-bit register tag** (`PORT_GS_REG_NATIVE_DRAW = 0x7B`) into the GIF stream at that exact draw order slot.
+   - The PC renderer's Vulkan vertex shaders (`pcr_nd000.vert`, `pcr_nd280.vert`, `pcr_nd700.vert`, `pcr_ndripple.vert`) execute the VU1 transform, skinning, lighting, fog, and guard-band clipping **directly on the GPU**, while 2D HUD/screen passes (`G3`) still execute in exact GS register order around them.
+
+### 3.4 Layer 4 — Solving PS2 GS Quirks "The GPU's Way" (`port/gs/pc/`)
+
+Rather than simulating a 4 MB VRAM byte buffer on the CPU, `holyland` (`PC_RENDERER.md` *"How it draws: as a modern game draws, not as an emulator"*) reconstructs PS2 GS semantics using native Vulkan primitives:
+
+1. **Scaled Surfaces & MSAA (`Surface::ms`):** Each framebuffer, Z-buffer, reflection target (`256x256` `PSMCT16S`), and scrolling texture (`128x128`) is a first-class Vulkan image at the user's display scale (`1x`–`4x+`, `Hor+` native widescreen), with `MSAA 2x/4x`, `ms_ahead`/`ms_behind` dirty tracking, and `D32F` depth.
+2. **Page-Ownership `TextureStore` + Bindless Table (`pcr_textures.h`):** Instead of maintaining 4 MB of raw VRAM and re-hashing pixels per draw call, every `BITBLTBUF` upload is stored as an immutable hashed chunk tracking which chunks own which nibbles of each 256-byte GS block. Textures are decoded once (applying `CLUT` / `TEXA`) into standard RGBA8 Vulkan textures placed in a bindless descriptor table (`set 2` `u_table` + `set 0` `u_walk_cluts`), sampled via hardware bilinear/trilinear + `anisotropyEnable` (`textureGrad`). Only special GS behaviors that stock samplers cannot express (drawn-surface textures, region clamps) fall back to shader texel fetch (`PCR_SRC_SAMPLED` vs raw).
+3. **Exact Integer Triangle-Plane Depth (`plane_z.h` + `pcr_planes_*.comp`):** Coplanar PS2 decals (moss on walls, floor puddles, lava edges) rely on `ZTST = GEQUAL` tying *to the exact integer bit* with the surface underneath. Float depth interpolation (`gl_FragCoord.z`) drifts by >0.5 Z across steep triangles, causing flickering decals. `holyland` solved this in pure GPU math: a compute pass (`PlanePass` -> `pcr_planes_000/280/700.comp`) computes each triangle's exact plane equation in **64- and 128-bit integers** (`plane_z.h`, shared between C++ unit tests and GLSL), and `pcr_prim.frag` evaluates `gl_FragDepth` with `layout(depth_less)` so early-Z hardware rejection stays active while decals tie identically to a real PS2 at 4K!
+4. **Hardware `DATE`, Smooth 2D Typography & Reflection Clipping:**
+   - **Destination Alpha Test (`DATE`):** Rendered via Vulkan stencil passes (`pcr_date.frag`, `pcr_date_ms.frag`), avoiding full-surface copies.
+   - **Crisp 2D Fonts & Menus (`PCR_F_SMOOTH_2D`):** Applies a Catmull-Rom cubic filter in `pcr_prim.h`, clamped strictly inside each glyph's texel rectangle (`Vertex::rect` -> `a_rect` / `v_rect`) so adjacent font atlas cells never bleed into characters.
+   - **Water Reflection Clip (`--reflection-clip`):** `vu1_mirror_plane` derives the mirror water plane from `view` and `world_screen` matrices and writes `gl_ClipDistance[0]` in `pcr_nd*.vert`, stopping submerged feet from poking through water reflections.
+   - **Pipeline Seed Precompilation (`pcr_pipelines.h`):** Ships `pipeline_seed.bin` (generated across all 64 maps by `tools/pipeline_seed.py`) + `pc_pipelines.bin` `VkPipelineCache` so shader compilation never stutters mid-gameplay.
+5. **240–500 Hz "Pictures Between" on a Dedicated Pump Thread (`kf4-pc-pump` + `frame_interp.c`):**
+   - The game simulation remains locked at its native 30 Hz (`GameLoop_Run`), preserving all enemy AI, physics, and frame-stepped animations.
+   - `frame_interp.c` + `part_moves.cpp` capture the frame's camera transforms and `RdDraw` matrix deltas (`GsnInterpFrame` / `GsnInterpMove`), keeping one `KeptWalk` per frame (`pcr_frame_walk.h`).
+   - A dedicated second render thread (**`kf4-pc-pump`**) replays the `KeptWalk` into recycled surface copies (`pcr_spares.h`) at 170–500 Hz while `kf4-pc` ingests the next game frame's packets, moving vertices on the GPU (`gif_moves.h`, `vu1_*_maths.h`) using quaternion slerp for camera rotation and linear interpolation for parts.
+
+### 3.5 Layer 5 — Forensic Capture, Replay & Automated Map Tour Tooling
+
+Instead of guessing from text logs or manually playing to late-game areas to check regressions, `holyland` ships a dedicated verification suite inside `tools/`:
+
+- **`kf4-gsreplay` (`tools/gsreplay/gsreplay.c`):** Replays `.kf4gs` captures (`F9` in game or `--gs-capture-at`) offline:
+  - `--list` dumps every draw call's VU1 program, XGKICK index, vertex count, bounding box, `FRAME`/`ZBUF`/`TEST`/`ALPHA`/`TEX0`/`SCISSOR` state.
+  - `--pixel X,Y` (both `--renderer gs` and `--renderer pc`) traces every draw touching pixel `(X,Y)`, printing its color, Z, Z-test pass/fail, and alpha/DATE discard status.
+  - `--draws A-B --zbuf` exports step-by-step framebuffer and depth images.
+  - `--mode vif --vu1 check` compares `VU1Interpreter` vs. `vu1_hle_*.c` bit-for-bit across captures.
+  - `--decal-losses` highlights pixels where a `GEQUAL` decal lost a close depth tie.
+- **`map_tour.py` + `tour_compare.py`:** Mutates a baseline quick-save image (updating map ID, player coordinates along valid collision floor triangles parsed from `KF4.DAT`, and checksums) to automatically visit **all 64 maps (`760` views)** headless under both `--renderer gs` and `--renderer pc`, ranking pixel differences in an HTML report (`report.html`).
+- **`motion_compare.py` + `flash_find.py` + `screen_fx_test.py`:** Replays deterministic pad scripts (`tests/*.pad`) vblank-by-vblank across menus, combat, spells, water, and interpolated "pictures between" to catch 1-frame flashes (`flash_find.py`) or broken screen passes automatically.
+
+### 3.6 Production Port Hardening Checklist (Harvested from KF4 `holyland`)
+
+Before shipping high-FPS, Vulkan, or mouse/lighting mods on new PS2 ports (*Eternal Ring*, *Shadow Tower Abyss*, etc.), consult [`341_FROMSOFTWARE_PS2_NATIVE_PORT_LESSONS.md`](../../PC%20Games/codex/300_engines/340_fromsoftware_kf4/341_FROMSOFTWARE_PS2_NATIVE_PORT_LESSONS.md) and [`110_era_2000_2006_ps2_ee_r5900_vu_gs_iop.md`](../../PC%20Games/codex/100_era_foundations/110_era_2000_2006_ps2_ee_r5900_vu_gs_iop.md):
+
+- **Vblank clock & timestamp monotonicity:** Perform `!fast` `pace_start_wall` resync (`now - due > 0.045`) and `port_video_vblank()` *before* posting vsync (`port_gs_post_vsync()`); walk contiguous recorded `TIMES` entries in `port_video_vblanks_at()` when `wall_s < t` (clamped `<= 0.999999`) and clamp `reading_time() <= (double)port_vblank_count() + 0.999`.
+- **Atomic mouse-lead & single-owner `turn_to_hand()`:** Sample `ahead` and `hand` under one lock (`port_mouse_lead_ahead_and_hand`); let only `Pump` call `turn_to_hand()` when `Intake::will_pump()` is active, using `effective_shown_s = max(picture.shown_s, now_s)`.
+- **Mouse capture & edge-turn hardening:** Keep autonomous Win32 `WM_INPUT` edge-spinning (`abs_edge_turn_enabled()`) disabled unless explicitly enabled (`KF4_ABS_EDGE_TURN=1`); verify `pc.captured && SDL_GetRelativeMouseMode()`, apply a `0.03 s` `capture_guard_until` flush + `> 250` warp-spike filter, widen `in_gameplay()` lag tolerance (`<= 8` vblanks) via `port_controls_keep_gameplay()`, and sync ImGui capture flags before overlay early-outs.
+- **Seamless map-slot origin-shift preservation:** Emit explicit `PORT_FRAME_INTERP_SHIFT_X/Y/Z` markers when `current_map_slot` flips (`Map_MakeCurrent`) to translate prior eye state and skip invalid world-space object/`PartMoves` pairing without triggering a hard camera cut.
+- **Win32 VRR flicker avoidance:** Chain `VkSurfaceFullScreenExclusiveInfoEXT` (`VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT`) + `VkSurfaceFullScreenExclusiveWin32InfoEXT` into swapchain creation (with fallback) and prefer `VK_PRESENT_MODE_MAILBOX_KHR` ahead of `IMMEDIATE_KHR`.
+- **High-water-mark DMA clears & VRAM fallback:** Track `packet_buffer_used_bytes[]` in `Packet_SwapBuffers` to clear only `used + 4096` (clamped `[0x10000, half]`), fall back from `LinkedDeviceHost` to `Host` for mapped buffers, and derive `TEX0.TBW` when `0` (`1 << (tw_log2 - 6)`).
+- **Decoupled amortized-BLAS / hashed-TLAS ray-query shadows:** Isolate `GL_EXT_ray_query` shadows + RTAO from raster shaders via an amortized BLAS budget (`24` BLAS / `16,384` tris per frame) and FNV-1a hashed TLAS cache behind a single `RD_ND_RT_PASS` world pass.
+- **Frame-stamped overlay HUD lifecycles & regional disc fallbacks:** Expire custom overlay widgets using `frame_counter` delta checks (`<= 2`) plus pause/death/menu/`hud_shown` gates, use static aligned light rings for per-instance hit flashes, and support regional `.IMG`/`.DAT`/`.PSS` aliases in `port_disc_find()`.
+
+---
+
+## 4. Pillar 3: Turnkey "Drop-In ISO" Replication & Continuous Learning Loop (`S0` $\rightarrow$ `S6`)
+
+To ensure **every future PS2 game dropped into `PlayStation 2/games/ISO/`** follows the successful process automatically (without reverting to old instincts), the pipeline in `PlayStation 2/utilities/` executes stages `S0` through `S6` cleanly:
+
+### 4.1 Zero-Base Pure-Integer Pipeline (`S0` $\rightarrow$ `S6`)
+
+1. **`S0` — Disc ISO & ELF Anatomy (`intake_ps2_iso.py` + `elf_r5900_inspector.py`):**
+   - Drop `<Game Title>.iso` into `PlayStation 2/games/ISO/`. (For `.chd` archives such as `Eternal Ring.chd` or `Shadow Tower Abyss ... .chd`, decompress via `chdman extractdvd` to an `.iso` inside `PlayStation 2/games/ISO/` first while keeping the `.chd` untouched.)
+   - Extracts `SYSTEM.CNF`, Boot EE ELF (`SLES_*`/`SLUS_*`/`SLPS_*`), `IOPRP*.IMG`, and `.IRX` modules into `games/<Game>/recomp/disc/` (read-only ISO streaming; never unpacks entire game `.DAT` archives to disk).
+   - Emits `decomp/docs/elf_summary.json` and `decomp/docs/ELF_ANATOMY_REPORT.md` (`.text`/`.data`/`.bss`/`.vudata` bounds and `_gp`).
+2. **`S1` — Vanilla Static Recomp + Sony SDK Quarantine (`ps2_analyzer` + `ps2_recomp` + `sdk_signature_hunter.py`):**
+   - Generates untouched baseline C++ into `games/<Game>/recomp/src/`.
+   - Immediately runs **`sdk_signature_hunter.py`** to recover stripped `.rodata` Sony SDK functions (`"Libcdvd bind err ..."`, SIF `0x8000xxxx` RPC SIDs, and dropped `config.toml` stubs) into `decomp/src/sdk_auto_bindings.cpp` + `decomp/src/sdk_indirect_entries.cpp`.
+   - Matches compiled library fingerprints against [`utilities/PS2_Macro/sce_sdk22_masked_signatures.json`](../utilities/PS2_Macro/sce_sdk22_masked_signatures.json) (`423` relocation-masked Sony SDK 2.2.x signatures) and upgrades `ps2xIOP` with any new BIOS ROM / custom `.IRX` RPC servers.
+3. **`S2` — Macro Analysis, RDRAM Passthrough & TU Boundary Recovery (`ps2_macro_decompiler.py` + `ps2_rdram_passthrough_builder.py` + `ps2_tu_and_quality_scanner.py`):**
+   - Maps `$gp` scalar globals, `rdram` struct offsets, and PS2 hardware MMIO accesses into `decomp/symbols.json`, `decomp/reconstructed_structs.h`, and `decomp/docs/PS2_HARDWARE_ATLAS.json`.
+   - Builds the `<0.05s` queryable RDRAM Passthrough Atlas (`decomp/docs/RDRAM_PASSTHROUGH_ATLAS.json` + `decomp/include/ps2_rdram_passthrough.h`).
+   - Runs the **TU Live-Range Solver (`tu_scan`)**, **Readability & 15-Rule Filter Scorecard (`lint_readability` + `readability_scan`)**, and **Cross-TU ABI Checker (`port_abi_check`)** into `decomp/docs/RETAIL_BUGS_AND_TU_ATLAS.md` and `decomp/docs/tu_and_quality_report.json`.
+   - If a sibling/other-region decomp exists (like `kfiv-decomp`), runs `cross_binary_transfer.py` / `kfiv_decomp_bridge.py` to align matching functions by masked opcode span and harvest verified struct/symbol definitions.
+4. **`S3` — Native Build (`decomp/CMakeLists.txt`):**
+   - Compiles `recomp/src/` shadowed by `decomp/src/*.cpp` against `ps2xRuntime` + `ps2xIOP` (or a clean CMake `port/` + `decomp/` layout when graduating to native C).
+5. **`S4` — Automated Cold-Boot Convergence (`ps2_runtime_and_log_inspector.py --analyze-run`):**
+   - Verifies ELF load $\rightarrow$ SIF RPC bind (`0` unbound RPCs) $\rightarrow$ IOP `.IRX` load $\rightarrow$ disc asset streaming $\rightarrow$ GS framebuffer output (`RENDERING_FRAMES` / `ACTIVE_RENDERED_GRAPHICS`), logging digests in `decomp/docs/FLIGHT_RECORDER_DIGEST.json` and `decomp/docs/COLDBOOT_REPORT.json`.
+6. **`S5` — Clean Semantic Decompilation (15-Rule Filter Gate):**
+   - Decompile studio translation units inside `tu_scan` boundaries in ascending `.text` order.
+   - Enforce **Earn-the-Name** (`func_XXXXXXXX` / `D_XXXXXXXX` until proven $\rightarrow$ `Module_Verb`), zero `unkXX` leftovers where understood, named `UPPER_CASE` bitflags, shared headers instead of raw offset casts, `// match:` notes for compiler quirks, and **0 violations** on `ps2_tu_and_quality_scanner.py`'s 15-rule readability gate.
+   - Harvest VU1 microprograms (`.vudata` `CHCR.TTE=1` uploads) first into Tier 2 bit-exact C HLEs, verify against the interpreter (`--vu1 check`), and promote scene draw call sites to Tier 3 GPU `Native Draw` (`RdDraw` + Vulkan shaders) backed by `paraLLEl-GS` pixel-diff testing.
+7. **`S6` — Native PC Enhancements & Continuous Knowledge Harvest:**
+   - Implement decoupled GPU frame interpolation ("pictures between"), raw 1:1 mouse/twin-stick controls (`port/sdk/controls.c`), `Hor+` widescreen, and save/input peripherals (`PS2_Peripherals`).
+   - **Log & Persist Everything Learned (`<= 12–15` tool calls per checkpoint):**
+     1. Append exact root causes, guest PCs, struct layouts, and before/after frame metrics to `games/<Game>/decomp/docs/BRINGUP_LOG.md`.
+     2. Persist newly named memory singletons via `ps2_rdram_passthrough_builder.py --annotate` and `decomp/symbols.json`.
+     3. Harvest hardware/SDK/renderer discoveries into [`110_era_2000_2006_ps2_ee_r5900_vu_gs_iop.md`](../../PC%20Games/codex/100_era_foundations/110_era_2000_2006_ps2_ee_r5900_vu_gs_iop.md) and the game's `PC Games/codex/400_game_indexes/<game_slug>/` shelf, then run `codex_builder.py --game <game_slug>` so every future session retrieves it in `< 30ms`.
+
+### 4.2 Turnkey Command Quick Reference for Any New PS2 ISO
+
+```powershell
+$Py = "R:\AI Coding\Decompilation\PC Games\utilities\python_env\Scripts\python.exe"
+$PS2 = "R:\AI Coding\Decompilation\PlayStation 2\utilities"
+
+# 1. Drop ISO into PlayStation 2\games\ISO\<Title>.iso and run full S0->S2 intake:
+& $Py "$PS2\PS2_Intake\scripts\intake_ps2_iso.py" --iso "<Title>.iso"
+
+# 2. Re-run TU boundary solver, SDK signature collector, 15-rule Readability Filter & ABI check after edits:
+& $Py "$PS2\PS2_Macro\ps2_tu_and_quality_scanner.py" --game "<Title>"
+
+# 3. Query or permanently annotate RDRAM singletons without paging raw assembly (<0.05s):
+& $Py "$PS2\PS2_Macro\ps2_rdram_passthrough_builder.py" --game "<Title>" --query "Camera"
+& $Py "$PS2\PS2_Macro\ps2_rdram_passthrough_builder.py" --game "<Title>" --annotate 0x004386E0 --name g_CameraState --type CameraState --note "First-person camera pose"
+
+# 4. Run Cold-Boot Flight-Recorder digest after native build (<0.15s):
+& $Py "$PS2\PS2_Macro\ps2_runtime_and_log_inspector.py" --game "<Title>" --analyze-run
+```
+
+---
+
+## 5. Default Workflow Going Forward: Oracle-Verified `PS2Recomp` → Semantic C99
+
+Across our **29-game PS2 catalog** (spanning **896 KB** *Evergrace* and **956 KB** unstripped *TimeSplitters* up to **5,971 KB** *Darkwatch*), full vintage-compiler byte-matching (`ee-gcc 2.9` / `MWCC`) imposes a `10×–30×` register-allocation tax. Going forward, **Oracle-Verified `PS2Recomp` → Semantic C99** is the canonical default:
+
+1. **Keep `recomp/src/` Untouched as the Behavioral Truth Oracle:** Never hand-edit generated `PS2Recomp` files, and never wrap `SET_GPR_U32(...)` macros inside `decomp/src/`.
+2. **Quarantine SDK & Middleware First:** Use `sdk_signature_hunter.py` + `shared_library/` (`klib`, relocation-masked Sony SDK + studio signatures) before lifting studio code.
+3. **Lift from `splat` + `m2c` + Ghidra (Never from Recomp Macro Walls):** Use `ps2_decomp_bootstrap.py` / `m2c_run.py -t mipsee-gcc-c` / Ghidra 12.2 + `ps2_rdram_passthrough_builder.py`, enforcing all 5 `kfiv-decomp` + `holyland` quality pillars (`Earn-the-Name`, 15-rule `lint_readability`, `tu_scan` boundaries, `reconstructed_structs.h` with `offsetof` asserts, and `paraLLEl-GS` capture diffing).
+4. **Pure Studio C99 Behind `semantic_bridge_gen.py --platform ps2`:**
+   ```powershell
+   $BridgeGen = "R:\Decompilation\utilities\decomp_tools\scripts\semantic_bridge_gen.py"
+   & $Py $BridgeGen --platform ps2 --manifest ".\decomp\overrides.json" --out-dir ".\decomp\bridge"
+   ```
+   Compile with **`-DVERIFY_SEMANTIC=1`** during verification so each bridge snapshots `inout` structs & registers, runs the untouched `PS2Recomp` oracle, restores the snapshot, runs the pure C99 function, and flags any 1-bit divergence immediately (`SemanticVerify_OnMismatch`).
+5. **Opt-In Byte-Matching Only:** Reserve `ps2_qemu_toolchain` / `ee-gcc 2.9` / `decomp-permuter` strictly for contributing to existing matching repos (e.g., `kfiv-decomp`) or surgically verifying critical math/compression functions.

@@ -1,0 +1,204 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DecompObserver.Views.KfCanvasView">
+  <Grid RowDefinitions="Auto,*">
+
+    <!-- Row 0: Clickable 6-Step Pipeline Prerequisite Row -->
+    <Grid x:Name="PipelineStepsGrid"
+          Grid.Row="0"
+          UseLayoutRounding="True"
+          Margin="0,0,2,10" />
+
+    <!-- Row 1: Dynamic Selected-Step Detail Workspace -->
+    <Border x:Name="StepDetailContainer"
+            Grid.Row="1"
+            Background="Transparent"
+            BorderBrush="Transparent"
+            BorderThickness="0"
+            Padding="0,2,0,0">
+      <Grid RowDefinitions="Auto,Auto,Auto,*">
+
+        <!-- Inner Row 0: Selected Stage Header -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Border x:Name="StepDetailBadge"
+                    Background="#1E3A5F"
+                    CornerRadius="4"
+                    Padding="7,2"
+                    VerticalAlignment="Center">
+              <TextBlock x:Name="StepDetailBadgeText"
+                         Text="STAGE 0"
+                         FontSize="9.5"
+                         FontWeight="ExtraBold"
+                         Foreground="#E2E8F0"
+                         LetterSpacing="0.5" />
+            </Border>
+            <TextBlock x:Name="StepDetailTitle"
+                       Text="Pipeline Step"
+                       FontSize="12.5"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       VerticalAlignment="Center" />
+            <TextBlock x:Name="StepDetailValue"
+                       Text=""
+                       FontSize="12.5"
+                       FontWeight="Bold"
+                       Foreground="#38BDF8"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+
+          <TextBlock x:Name="StepDetailSourceNote"
+                     Grid.Column="1"
+                     Text=""
+                     FontSize="10"
+                     Foreground="#64748B"
+                     VerticalAlignment="Center"
+                     Margin="10,0,0,0" />
+        </Grid>
+
+        <!-- Inner Row 1: Optional Stage Context Note -->
+        <Border x:Name="StepDetailNoteBanner"
+                Grid.Row="1"
+                Background="Transparent"
+                BorderBrush="Transparent"
+                BorderThickness="0"
+                Padding="0,0,0,2"
+                Margin="0,0,0,8"
+                IsVisible="False">
+          <TextBlock x:Name="StepDetailNoteText"
+                     Text=""
+                     FontSize="11"
+                     Foreground="#94A3B8"
+                     TextWrapping="Wrap" />
+        </Border>
+
+        <!-- Inner Row 2: Top Metric Cards & Quality Gates (shown for applicable stages) -->
+        <StackPanel x:Name="StepTopHost"
+                    Grid.Row="2"
+                    Spacing="8"
+                    Margin="0,0,0,8"
+                    IsVisible="False">
+          <UniformGrid x:Name="StepTopMetricsGrid"
+                       Columns="3"
+                       Rows="1" />
+
+          <Border x:Name="DebtPillsSection"
+                  Background="#0F1724"
+                  BorderBrush="#1E2C42"
+                  BorderThickness="1"
+                  CornerRadius="6"
+                  Padding="10,7"
+                  IsVisible="False">
+            <StackPanel Spacing="5">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0"
+                           Text="QUALITY &amp; DEBT GATES"
+                           FontSize="9.5"
+                           FontWeight="Bold"
+                           Foreground="#64748B"
+                           LetterSpacing="0.5" />
+                <TextBlock x:Name="DebtSummaryText"
+                           Grid.Column="1"
+                           Text=""
+                           FontSize="10"
+                           FontWeight="SemiBold"
+                           Foreground="#64748B" />
+              </Grid>
+              <WrapPanel x:Name="DebtPillsWrap" Orientation="Horizontal" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Inner Row 3a: Step Metrics & Readability Coverage Body -->
+        <ScrollViewer x:Name="StepMetricsScrollViewer"
+                      Grid.Row="3"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      IsVisible="False">
+          <StackPanel x:Name="StepMetricsBodyPanel" Spacing="8" />
+        </ScrollViewer>
+
+        <!-- Inner Row 3b: PC Port Capabilities Checklist Body -->
+        <Grid x:Name="PortCapsPanel"
+              Grid.Row="3"
+              RowDefinitions="Auto,*"
+              IsVisible="False">
+          <Grid Grid.Row="0"
+                ColumnDefinitions="90,220,90,*"
+                Margin="8,0,14,5">
+            <TextBlock Grid.Column="0" Text="CATEGORY" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" />
+            <TextBlock Grid.Column="1" Text="CAPABILITY" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" />
+            <TextBlock Grid.Column="2" Text="STATUS" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" />
+            <TextBlock Grid.Column="3" Text="DETAIL / NEXT ACTION" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" />
+          </Grid>
+          <ScrollViewer Grid.Row="1"
+                        VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="PortCapsRowsPanel" Spacing="0" />
+          </ScrollViewer>
+        </Grid>
+
+        <!-- Inner Row 3c: Filterable Units & Subsystems Table Body -->
+        <Grid x:Name="UnitsSectionGrid"
+              Grid.Row="3"
+              RowDefinitions="Auto,Auto,*"
+              IsVisible="False">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <TextBlock Text="UNITS &amp; SUBSYSTEMS"
+                         FontSize="10.5"
+                         FontWeight="Bold"
+                         Foreground="#94A3B8"
+                         LetterSpacing="0.5"
+                         VerticalAlignment="Center" />
+              <TextBlock x:Name="UnitsCountText"
+                         Text=""
+                         FontSize="10.5"
+                         Foreground="#64748B"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <TextBox x:Name="SearchBox"
+                       Width="195"
+                       Height="26"
+                       MinHeight="26"
+                       FontSize="11"
+                       Padding="8,2"
+                       VerticalContentAlignment="Center"
+                       ScrollViewer.HorizontalScrollBarVisibility="Hidden"
+                       ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                       Watermark="Filter units..."
+                       Background="#0D131D"
+                       Foreground="#E2E8F0"
+                       BorderBrush="#26364D"
+                       TextChanged="OnSearchChanged" />
+              <Button x:Name="FilterAllBtn" Classes="filterBtn" Content="All" Click="OnFilterAllClicked" />
+              <Button x:Name="FilterGameBtn" Classes="filterBtn" Content="Game" Click="OnFilterGameClicked" />
+              <Button x:Name="FilterSceBtn" Classes="filterBtn" Content="SDK" Click="OnFilterSceClicked" />
+            </StackPanel>
+          </Grid>
+
+          <Grid Grid.Row="1"
+                ColumnDefinitions="*,64,78,70,82,82,102"
+                Margin="8,0,14,4">
+            <TextBlock Grid.Column="0" Text="UNIT / MODULE" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" />
+            <TextBlock Grid.Column="1" Text="CAT" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" />
+            <TextBlock Grid.Column="2" Text="SIZE" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right" />
+            <TextBlock Grid.Column="3" Text="CODE" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right" />
+            <TextBlock Grid.Column="4" Text="FUNCS" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right" />
+            <TextBlock Grid.Column="5" Text="NAMED" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right" />
+            <TextBlock Grid.Column="6" Text="STATUS" FontSize="9.5" FontWeight="Bold" Foreground="#64748B" HorizontalAlignment="Right" />
+          </Grid>
+
+          <ScrollViewer Grid.Row="2"
+                        VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="UnitsRowsPanel" Spacing="0" />
+          </ScrollViewer>
+        </Grid>
+
+      </Grid>
+    </Border>
+  </Grid>
+</UserControl>

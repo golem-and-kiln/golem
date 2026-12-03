@@ -1,0 +1,243 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DecompObserver.Views.ReferenceLibraryWorkspaceView">
+  <Panel>
+      <Border x:Name="EmptyStateBorder"
+              IsVisible="False"
+              Background="#13151D"
+              BorderBrush="#252834"
+              BorderThickness="1"
+              CornerRadius="12"
+              Padding="28,28"
+              MaxWidth="560"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Top"
+              Margin="0,36,0,0">
+        <StackPanel Spacing="12" HorizontalAlignment="Center">
+          <Border Width="44"
+                  Height="44"
+                  Background="#241738"
+                  BorderBrush="#7E22CE"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  HorizontalAlignment="Center">
+            <PathIcon Width="22"
+                      Height="22"
+                      Foreground="#D8B4FE"
+                      Data="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z" />
+          </Border>
+          <TextBlock Text="No reference libraries yet"
+                     FontSize="16"
+                     FontWeight="Bold"
+                     Foreground="#F8FAFC"
+                     HorizontalAlignment="Center" />
+          <TextBlock Text="Drop a vanilla decompilation or PC port repo into reference_library/ or link an external folder so Golem can inspect it read-only."
+                     FontSize="12"
+                     Foreground="#94A3B8"
+                     TextWrapping="Wrap"
+                     TextAlignment="Center"
+                     MaxWidth="440" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,0">
+            <Button Classes="secondaryPillBtn"
+                    Content="Open Folder"
+                    Click="OnOpenFolderClicked" />
+            <Button Classes="primaryPillBtn"
+                    Background="#6D28D9"
+                    BorderBrush="#A855F7"
+                    Content="+ Link Folder"
+                    Click="OnAddFolderClicked" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="ReferenceTableBorder"
+              Background="#11131B"
+              BorderBrush="#252834"
+              BorderThickness="1"
+              CornerRadius="10"
+              ClipToBounds="True"
+              VerticalAlignment="Stretch">
+        <Grid RowDefinitions="Auto,*">
+          <!-- Row 0: Sticky Sortable Spreadsheet Header -->
+          <Border Grid.Row="0"
+                  Background="#161924"
+                  BorderBrush="#252834"
+                  BorderThickness="0,0,0,1">
+            <Grid x:Name="ReferenceHeaderGrid" ColumnDefinitions="*,112,104,136,228">
+              <Border Grid.Column="0" BorderBrush="#222634" BorderThickness="0,0,1,0">
+                <Button x:Name="HeaderSortReferenceBtn"
+                        Classes="tableHeaderBtn"
+                        Tag="alphabet"
+                        ToolTip.Tip="Sort by Reference Name"
+                        Click="OnHeaderSortClicked">
+                  <Grid RowDefinitions="*,2">
+                    <StackPanel Grid.Row="0"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                Margin="14,0,12,0"
+                                VerticalAlignment="Center">
+                      <TextBlock x:Name="HeaderSortReferenceText"
+                                 Text="REFERENCE"
+                                 FontSize="10.5"
+                                 FontWeight="Bold"
+                                 Foreground="#F8FAFC"
+                                 LetterSpacing="0.7"
+                                 VerticalAlignment="Center" />
+                      <TextBlock x:Name="HeaderSortReferenceArrow"
+                                 Text="↑"
+                                 FontSize="11"
+                                 FontWeight="Bold"
+                                 Foreground="#C084FC"
+                                 VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Border x:Name="HeaderSortReferenceAccent" Grid.Row="1" Background="#A855F7" />
+                  </Grid>
+                </Button>
+              </Border>
+
+              <Border Grid.Column="1" BorderBrush="#222634" BorderThickness="0,0,1,0">
+                <Button x:Name="HeaderSortConsoleBtn"
+                        Classes="tableHeaderBtn"
+                        Tag="console"
+                        ToolTip.Tip="Sort by Console"
+                        Click="OnHeaderSortClicked">
+                  <Grid RowDefinitions="*,2">
+                    <StackPanel Grid.Row="0"
+                                Orientation="Horizontal"
+                                Spacing="5"
+                                Margin="10,0"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center">
+                      <TextBlock x:Name="HeaderSortConsoleText"
+                                 Text="CONSOLE"
+                                 FontSize="10.5"
+                                 FontWeight="Bold"
+                                 Foreground="#8E9AB0"
+                                 LetterSpacing="0.7"
+                                 VerticalAlignment="Center" />
+                      <TextBlock x:Name="HeaderSortConsoleArrow"
+                                 Text=""
+                                 FontSize="11"
+                                 FontWeight="Bold"
+                                 Foreground="#C084FC"
+                                 VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Border x:Name="HeaderSortConsoleAccent" Grid.Row="1" Background="Transparent" />
+                  </Grid>
+                </Button>
+              </Border>
+
+              <Border Grid.Column="2" BorderBrush="#222634" BorderThickness="0,0,1,0">
+                <Button x:Name="HeaderSortSizeBtn"
+                        Classes="tableHeaderBtn"
+                        Tag="size"
+                        ToolTip.Tip="Sort by Repository Size"
+                        Click="OnHeaderSortClicked">
+                  <Grid RowDefinitions="*,2">
+                    <StackPanel Grid.Row="0"
+                                Orientation="Horizontal"
+                                Spacing="5"
+                                Margin="12,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center">
+                      <TextBlock x:Name="HeaderSortSizeArrow"
+                                 Text=""
+                                 FontSize="11"
+                                 FontWeight="Bold"
+                                 Foreground="#C084FC"
+                                 VerticalAlignment="Center" />
+                      <TextBlock x:Name="HeaderSortSizeText"
+                                 Text="SIZE"
+                                 FontSize="10.5"
+                                 FontWeight="Bold"
+                                 Foreground="#8E9AB0"
+                                 LetterSpacing="0.7"
+                                 VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Border x:Name="HeaderSortSizeAccent" Grid.Row="1" Background="Transparent" />
+                  </Grid>
+                </Button>
+              </Border>
+
+              <Border Grid.Column="3" BorderBrush="#222634" BorderThickness="0,0,1,0">
+                <Button x:Name="HeaderSortFilesBtn"
+                        Classes="tableHeaderBtn"
+                        Tag="source"
+                        ToolTip.Tip="Sort by Source File Count"
+                        Click="OnHeaderSortClicked">
+                  <Grid RowDefinitions="*,2">
+                    <StackPanel Grid.Row="0"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                Margin="12,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center">
+                      <TextBlock x:Name="HeaderSortFilesArrow"
+                                 Text=""
+                                 FontSize="11"
+                                 FontWeight="Bold"
+                                 Foreground="#C084FC"
+                                 VerticalAlignment="Center" />
+                      <TextBlock x:Name="HeaderSortFilesText"
+                                 Text="FILES"
+                                 FontSize="10.5"
+                                 FontWeight="Bold"
+                                 Foreground="#8E9AB0"
+                                 LetterSpacing="0.7"
+                                 VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Border x:Name="HeaderSortFilesAccent" Grid.Row="1" Background="Transparent" />
+                  </Grid>
+                </Button>
+              </Border>
+
+              <Border Grid.Column="4">
+                <Button x:Name="HeaderSortTypeBtn"
+                        Classes="tableHeaderBtn"
+                        Tag="type"
+                        ToolTip.Tip="Sort by Reference Material Type"
+                        Click="OnHeaderSortClicked">
+                  <Grid RowDefinitions="*,2">
+                    <StackPanel Grid.Row="0"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                Margin="12,0,14,0"
+                                VerticalAlignment="Center">
+                      <TextBlock x:Name="HeaderSortTypeText"
+                                 Text="TYPE"
+                                 FontSize="10.5"
+                                 FontWeight="Bold"
+                                 Foreground="#8E9AB0"
+                                 LetterSpacing="0.7"
+                                 VerticalAlignment="Center" />
+                      <TextBlock x:Name="HeaderSortTypeArrow"
+                                 Text=""
+                                 FontSize="11"
+                                 FontWeight="Bold"
+                                 Foreground="#C084FC"
+                                 VerticalAlignment="Center" />
+                    </StackPanel>
+                    <Border x:Name="HeaderSortTypeAccent" Grid.Row="1" Background="Transparent" />
+                  </Grid>
+                </Button>
+              </Border>
+            </Grid>
+          </Border>
+
+          <!-- Row 1: Scrollable Spreadsheet Rows -->
+          <ScrollViewer Grid.Row="1"
+                        VerticalScrollBarVisibility="Auto"
+                        HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="ReferenceRowsPanel" Spacing="0" />
+          </ScrollViewer>
+        </Grid>
+      </Border>
+
+      <ScrollViewer x:Name="CardsScrollViewer"
+                    IsVisible="False"
+                    VerticalScrollBarVisibility="Auto"
+                    HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="SectionsPanel" Spacing="24" Margin="0,2,0,18" />
+      </ScrollViewer>
+  </Panel>
+</UserControl>

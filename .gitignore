@@ -1,0 +1,40 @@
+# User-collected local knowledge vault (derived from user-provided ROMs/decomps; never ship)
+vault/*
+!vault/legal_warning.txt
+
+# Retail ROMs, staging zones, reference library, and release exports
+roms/
+semantic/
+pc port/
+reference_library/
+exports/
+
+# Local workspace / machine state
+golem_workspace.json
+golem_ui_state.json
+golem_toolchain_links.json
+golem_context.json
+
+# Build outputs (root compiled drop + .NET bin/obj)
+src/bin/
+src/obj/
+/*.exe
+/*.dll
+/*.pdb
+/Golem.deps.json
+/Golem.runtimeconfig.json
+/golem.ico
+
+# Downloaded / external toolchains (keep toolchain/bundled/ tracked)
+toolchain/.tmp/
+toolchain/shared/
+toolchain/n64/
+toolchain/ps1/
+toolchain/ps2/
+toolchain/pc/
+toolchain/bundled/ps2-chd/build/
+toolchain/bundled/ps2-chd/libchdr/
+
+# Python bytecode caches
+**/__pycache__/
+*.pyc

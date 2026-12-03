@@ -1,0 +1,15 @@
+LEGAL & SHARING WARNING — DO NOT SHARE ONLINE
+=================================================
+
+Whatever Golem puts inside this `vault/` folder is strictly for its own local
+benefit and yours — it is NOT meant to be shared, uploaded, or redistributed
+online.
+
+Files collected here (such as masked Sony SDK / FromSoftware engine
+signatures, symbol catalogs, string anchors, and cross-reference harvests)
+are generated from copyrighted ROMs, disc images, or binaries that YOU
+provided locally. You are free to keep and use them locally with Golem on
+your own machine, but DO NOT commit, bundle, or publish them online alongside
+the clean-room Golem source code or your own C/C++ port code.
+
+For safety, `vault/*` (except this warning file) is excluded in `.gitignore`.
