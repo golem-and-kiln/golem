@@ -2,21 +2,21 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="Golem.Play.MainWindow"
         Title="Golem Play"
-        Width="1120"
-        Height="700"
-        MinWidth="800"
-        MinHeight="520"
+        Width="1180"
+        Height="760"
+        MinWidth="820"
+        MinHeight="560"
         Background="#0F0F11"
         WindowStartupLocation="CenterScreen">
 
   <Grid RowDefinitions="Auto,*,Auto">
 
-    <!-- Row 0: Top Header & Navigation Tabs -->
+    <!-- Row 0: Top Header Bar (Downloads | Library [default] | Settings) -->
     <Border Grid.Row="0"
             Background="#12141B"
             BorderBrush="#242733"
             BorderThickness="0,0,0,1"
-            Padding="18,12">
+            Padding="20,12">
       <Grid ColumnDefinitions="Auto,*,Auto">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Image Source="avares://Golem.Play/Assets/golem-icon.png"
@@ -51,19 +51,20 @@
           </StackPanel>
         </StackPanel>
 
+        <!-- Center Navigation: Downloads to the left of Library, then Settings -->
         <StackPanel Grid.Column="1"
                     Orientation="Horizontal"
                     Spacing="8"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center">
+          <Button x:Name="TabDownloadsBtn"
+                  Classes="playTabBtn"
+                  Content="Downloads"
+                  Click="OnTabDownloadsClicked" />
           <Button x:Name="TabLibraryBtn"
                   Classes="playTabBtn"
                   Content="Library"
                   Click="OnTabLibraryClicked" />
-          <Button x:Name="TabSavesBtn"
-                  Classes="playTabBtn"
-                  Content="Saves &amp; Sync"
-                  Click="OnTabSavesClicked" />
           <Button x:Name="TabSettingsBtn"
                   Classes="playTabBtn"
                   Content="Settings"
@@ -72,253 +73,460 @@
 
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
           <Border x:Name="PcPeerBadge"
-                  Background="#132A1F"
-                  BorderBrush="#16A34A"
+                  Background="#1E1B24"
+                  BorderBrush="#475569"
                   BorderThickness="1"
                   CornerRadius="999"
-                  Padding="10,4">
+                  Padding="11,4">
             <TextBlock x:Name="PcPeerBadgeText"
                        Text="PC: Searching LAN..."
                        FontSize="11.5"
                        FontWeight="SemiBold"
-                       Foreground="#86EFAC" />
+                       Foreground="#CBD5E1" />
           </Border>
         </StackPanel>
       </Grid>
     </Border>
 
-    <!-- Row 1: Main Content Area -->
-    <Grid Grid.Row="1" Margin="18,14">
+    <!-- Row 1: Main Centered Workspace (No Left Sidebar) -->
+    <Grid Grid.Row="1">
 
-      <!-- TAB 0: LIBRARY -->
-      <Grid x:Name="LibraryPanel" ColumnDefinitions="340,*" IsVisible="True">
-        <Border Grid.Column="0"
-                Background="#12141B"
-                BorderBrush="#232734"
-                BorderThickness="1"
-                CornerRadius="10"
-                Padding="10"
-                Margin="0,0,14,0">
-          <Grid RowDefinitions="Auto,*">
-            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="4,2,4,10">
-              <TextBlock Text="INSTALLED GAMES"
-                         FontSize="11"
-                         FontWeight="Bold"
-                         Foreground="#94A3B8"
-                         LetterSpacing="0.5"
+      <!-- VIEW 0: LIBRARY (Centered Cover-Art Grid, Default First Load View) -->
+      <ScrollViewer x:Name="LibraryView" IsVisible="True" VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="1120" HorizontalAlignment="Stretch" Margin="24,18,24,24" Spacing="16">
+          <Grid ColumnDefinitions="*,Auto,Auto">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <TextBlock Text="MY LIBRARY"
+                         FontSize="13"
+                         FontWeight="ExtraBold"
+                         Foreground="#E2E8F0"
+                         LetterSpacing="0.8"
                          VerticalAlignment="Center" />
-              <Button x:Name="RefreshLibraryBtn"
-                      Classes="secondaryActionBtn"
-                      Padding="10,5"
-                      FontSize="11"
-                      Content="Refresh"
-                      Click="OnRefreshClicked" />
-            </Grid>
-            <ScrollViewer Grid.Row="1">
-              <StackPanel x:Name="GameListStack" Spacing="8" />
-            </ScrollViewer>
+              <Border Background="#181C28" BorderBrush="#2A3042" BorderThickness="1" CornerRadius="999" Padding="9,2" VerticalAlignment="Center">
+                <TextBlock x:Name="LibraryCountText" Text="0 games" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8" />
+              </Border>
+            </StackPanel>
+
+            <TextBox x:Name="LibrarySearchBox"
+                     Grid.Column="1"
+                     Classes="playInput"
+                     Width="220"
+                     Height="34"
+                     MinHeight="34"
+                     FontSize="12.5"
+                     Margin="0,0,10,0"
+                     Watermark="Filter library..."
+                     TextChanged="OnLibraryFilterChanged" />
+
+            <Button x:Name="RefreshLibraryBtn"
+                    Grid.Column="2"
+                    Classes="secondaryActionBtn"
+                    Padding="14,7"
+                    Content="Refresh"
+                    Click="OnRefreshClicked" />
           </Grid>
-        </Border>
 
-        <Border Grid.Column="1"
-                Background="#12141B"
-                BorderBrush="#232734"
-                BorderThickness="1"
-                CornerRadius="10"
-                Padding="20">
-          <ScrollViewer>
+          <!-- Empty State -->
+          <Border x:Name="EmptyLibraryState"
+                  Background="#12141B"
+                  BorderBrush="#232734"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="36,48"
+                  IsVisible="False">
+            <StackPanel Spacing="12" HorizontalAlignment="Center" MaxWidth="480">
+              <TextBlock Text="Your Golem Play Library is Empty"
+                         FontSize="20"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC"
+                         HorizontalAlignment="Center" />
+              <TextBlock Text="Switch to Downloads to pull finished PC ports and native PC games directly from Golem Build, or push a build from your PC."
+                         FontSize="13.5"
+                         Foreground="#94A3B8"
+                         TextWrapping="Wrap"
+                         TextAlignment="Center" />
+              <Button Classes="primaryActionBtn"
+                      Content="Browse Downloads"
+                      HorizontalAlignment="Center"
+                      Margin="0,6,0,0"
+                      Click="OnTabDownloadsClicked" />
+            </StackPanel>
+          </Border>
+
+          <!-- Centered 2:3 Cover-Art Cards -->
+          <WrapPanel x:Name="LibraryCardsWrap"
+                     Orientation="Horizontal"
+                     HorizontalAlignment="Center" />
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- VIEW 1: DOWNLOADS (To the left of Library; Catalog from Golem Build) -->
+      <ScrollViewer x:Name="DownloadsView" IsVisible="False" VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="1120" HorizontalAlignment="Stretch" Margin="24,18,24,24" Spacing="16">
+          <Grid ColumnDefinitions="*,Auto,Auto">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Text="AVAILABLE FROM GOLEM BUILD"
+                         FontSize="13"
+                         FontWeight="ExtraBold"
+                         Foreground="#E2E8F0"
+                         LetterSpacing="0.8" />
+              <TextBlock x:Name="DownloadsSubtitleText"
+                         Text="Finished PC ports and native PC games ready to download over LAN."
+                         FontSize="12"
+                         Foreground="#94A3B8" />
+            </StackPanel>
+            <TextBox x:Name="DownloadsSearchBox"
+                     Grid.Column="1"
+                     Classes="playInput"
+                     Width="220"
+                     Height="34"
+                     MinHeight="34"
+                     FontSize="12.5"
+                     Margin="0,0,10,0"
+                     Watermark="Filter downloads..."
+                     TextChanged="OnDownloadsFilterChanged" />
+            <Button x:Name="RefreshCatalogBtn"
+                    Grid.Column="2"
+                    Classes="secondaryActionBtn"
+                    Padding="14,7"
+                    Content="Reload Catalog"
+                    Click="OnReloadCatalogClicked" />
+          </Grid>
+
+          <Border x:Name="DownloadsEmptyState"
+                  Background="#12141B"
+                  BorderBrush="#232734"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="32,42"
+                  IsVisible="False">
+            <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="520">
+              <TextBlock x:Name="DownloadsEmptyTitleText"
+                         Text="Searching for Golem Build..."
+                         FontSize="18"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC"
+                         HorizontalAlignment="Center" />
+              <TextBlock x:Name="DownloadsEmptyHintText"
+                         Text="Make sure Golem is open on your PC (or enter its IP in Settings → Manual PC IP)."
+                         FontSize="13"
+                         Foreground="#94A3B8"
+                         TextWrapping="Wrap"
+                         TextAlignment="Center" />
+            </StackPanel>
+          </Border>
+
+          <WrapPanel x:Name="DownloadsCardsWrap"
+                     Orientation="Horizontal"
+                     HorizontalAlignment="Center" />
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- VIEW 2: DEDICATED GOLEM PLAY GAME DETAIL VIEW (3 Tabs: Info [read-only] | Controls | Saves) -->
+      <ScrollViewer x:Name="DetailView" IsVisible="False" VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Margin="24,16,24,24" Spacing="16">
+
+          <!-- Top Back Row -->
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <Button x:Name="DetailBackBtn"
+                    Grid.Column="0"
+                    Classes="secondaryActionBtn"
+                    Padding="12,6"
+                    Content="← Back to Library"
+                    Click="OnBackToLibraryClicked" />
+          </Grid>
+
+          <!-- Hero Banner Card -->
+          <Border Background="#131620"
+                  BorderBrush="#252A3A"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  ClipToBounds="True">
             <Panel>
-              <StackPanel x:Name="EmptyLibraryState"
-                          Spacing="12"
-                          HorizontalAlignment="Center"
-                          VerticalAlignment="Center"
-                          Margin="20,60">
-                <TextBlock Text="Waiting for Golem Build on LAN"
-                           FontSize="20"
-                           FontWeight="Bold"
-                           Foreground="#F8FAFC"
-                           HorizontalAlignment="Center" />
-                <TextBlock x:Name="EmptyLibraryHintText"
-                           Text="Open Golem on your PC → Handheld tab, select this device, and push a ROM + RC build."
-                           FontSize="13.5"
-                           Foreground="#94A3B8"
-                           TextWrapping="Wrap"
-                           MaxWidth="480"
-                           TextAlignment="Center"
-                           HorizontalAlignment="Center" />
-              </StackPanel>
-
-              <StackPanel x:Name="GameDetailPanel" Spacing="16" IsVisible="False">
-                <Grid ColumnDefinitions="*,Auto">
-                  <StackPanel Grid.Column="0" Spacing="6">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                      <Border Background="#1E3A8A" CornerRadius="5" Padding="8,2">
-                        <TextBlock x:Name="DetailPlatformText" Text="N64" FontSize="11" FontWeight="Bold" Foreground="#DBEAFE" />
-                      </Border>
-                      <Border Background="#182032" BorderBrush="#334155" BorderThickness="1" CornerRadius="5" Padding="8,2">
-                        <TextBlock x:Name="DetailVersionBadgeText" Text="rc-1" FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD" />
-                      </Border>
-                      <Border x:Name="DetailRomBadge" Background="#132A1F" BorderBrush="#16A34A" BorderThickness="1" CornerRadius="5" Padding="8,2">
-                        <TextBlock x:Name="DetailRomBadgeText" Text="ROM Ready" FontSize="11" FontWeight="SemiBold" Foreground="#86EFAC" />
-                      </Border>
-                    </StackPanel>
-                    <TextBlock x:Name="DetailTitleText"
-                               Text="Game Title"
-                               FontSize="24"
-                               FontWeight="Bold"
-                               Foreground="#FFFFFF"
-                               TextWrapping="Wrap" />
-                    <TextBlock x:Name="DetailTargetSummaryText"
-                               Text="Targets: ..."
-                               FontSize="12.5"
-                               Foreground="#94A3B8"
-                               TextWrapping="Wrap" />
-                  </StackPanel>
-                </Grid>
-
-                <!-- Primary Play & Sync Controls -->
-                <WrapPanel Orientation="Horizontal">
-                  <Button x:Name="PlayPrimaryBtn"
-                          Classes="primaryActionBtn"
-                          Content="Play"
-                          MinWidth="150"
-                          Margin="0,0,10,8"
-                          Click="OnPlayPrimaryClicked" />
-                  <Button x:Name="PlayProtonBtn"
-                          Classes="secondaryActionBtn"
-                          Content="Launch Windows Build (Proton)"
-                          Margin="0,0,10,8"
-                          IsVisible="False"
-                          Click="OnPlayProtonClicked" />
-                  <Button x:Name="SyncSavesBtn"
-                          Classes="secondaryActionBtn"
-                          Content="Sync Saves with PC (X)"
-                          Margin="0,0,10,8"
-                          Click="OnSyncSavesClicked" />
-                </WrapPanel>
-
-                <!-- Version & Mods Info -->
-                <Border Background="#161923" BorderBrush="#262A38" BorderThickness="1" CornerRadius="8" Padding="14">
-                  <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
-                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="6" Margin="0,0,12,0">
-                      <TextBlock Text="ACTIVE RC VERSION" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" />
-                      <ComboBox x:Name="VersionSelectorBox"
-                                HorizontalAlignment="Stretch"
-                                SelectionChanged="OnVersionSelectionChanged" />
-                    </StackPanel>
-                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="6">
-                      <TextBlock Text="BUNDLED MODS (A → Z)" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" />
-                      <TextBlock x:Name="DetailModsText"
-                                 Text="None"
-                                 FontSize="12.5"
-                                 Foreground="#CBD5E1"
-                                 TextWrapping="Wrap" />
-                    </StackPanel>
-                  </Grid>
+              <Image x:Name="DetailHeroBgImage"
+                     Stretch="UniformToFill"
+                     Opacity="0.18"
+                     IsVisible="False" />
+              <Border Background="#CC0F1219" />
+              <Grid ColumnDefinitions="150,*" Margin="20">
+                <Border Grid.Column="0"
+                        Width="140"
+                        Height="210"
+                        CornerRadius="8"
+                        Background="#181C28"
+                        BorderBrush="#2D3347"
+                        BorderThickness="1"
+                        ClipToBounds="True"
+                        VerticalAlignment="Top">
+                  <Panel>
+                    <TextBlock x:Name="DetailCoverFallbackText"
+                               Text="GOLEM"
+                               FontSize="18"
+                               FontWeight="ExtraBold"
+                               Foreground="#475569"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
+                    <Image x:Name="DetailCoverImage"
+                           Stretch="UniformToFill"
+                           RenderOptions.BitmapInterpolationMode="HighQuality" />
+                  </Panel>
                 </Border>
 
-                <!-- Conflict Warning -->
-                <Border x:Name="DetailConflictBanner"
-                        Background="#3B1D0D"
-                        BorderBrush="#F97316"
-                        BorderThickness="1"
-                        CornerRadius="8"
-                        Padding="14"
-                        IsVisible="False">
-                  <Grid ColumnDefinitions="*,Auto">
-                    <StackPanel Grid.Column="0" Spacing="2">
-                      <TextBlock Text="Save Conflict Held in saves_staging/" FontSize="13" FontWeight="Bold" Foreground="#FED7AA" />
-                      <TextBlock Text="Newer or diverged saves are waiting for your choice so progress is never clobbered." FontSize="12" Foreground="#FDBA74" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <Button Grid.Column="1"
-                            Classes="secondaryActionBtn"
-                            Content="Resolve in Saves Tab"
-                            Click="OnTabSavesClicked" />
-                  </Grid>
-                </Border>
-
-                <!-- Developer Mode Panel (Hidden when DeveloperMode == false) -->
-                <Border x:Name="DetailDevPanel"
-                        Background="#1A1710"
-                        BorderBrush="#B45309"
-                        BorderThickness="1"
-                        CornerRadius="8"
-                        Padding="14"
-                        IsVisible="False">
-                  <StackPanel Spacing="10">
-                    <Grid ColumnDefinitions="*,Auto">
-                      <StackPanel Grid.Column="0" Spacing="2">
-                        <TextBlock Text="DEVELOPER MODE DIAGNOSTICS" FontSize="11" FontWeight="Bold" Foreground="#FBBF24" />
-                        <TextBlock x:Name="DevLastRunText" Text="Last run: none yet" FontSize="12" Foreground="#FDE68A" />
-                      </StackPanel>
-                      <Button x:Name="SendBugBundleBtn"
-                              Classes="primaryActionBtn"
-                              Background="#B45309"
-                              BorderBrush="#F59E0B"
-                              Content="Send Bug Bundle to PC"
-                              Click="OnSendBugBundleClicked" />
-                    </Grid>
-                    <TextBox x:Name="DevNoteBox"
-                             Classes="playInput"
-                             Watermark="Optional note describing the bug or behavior..."
-                             AcceptsReturn="False" />
-                    <CheckBox x:Name="DevIncludeMemcardBox"
-                              Content="Include current memcard/ save snapshot in bug bundle"
-                              IsChecked="True"
-                              Foreground="#FDE68A" />
-                    <Border Background="#0E0F14" BorderBrush="#2A2D39" BorderThickness="1" CornerRadius="6" Padding="10" MaxHeight="160">
-                      <ScrollViewer>
-                        <TextBlock x:Name="DevLogPreviewText"
-                                   Text="(port.log is empty)"
-                                   FontFamily="Consolas, monospace"
-                                   FontSize="11"
-                                   Foreground="#CBD5E1"
-                                   TextWrapping="Wrap" />
-                      </ScrollViewer>
+                <StackPanel Grid.Column="1" Margin="20,0,0,0" Spacing="10" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Border Background="#1E3A8A" CornerRadius="5" Padding="8,2">
+                      <TextBlock x:Name="DetailPlatformText" Text="N64" FontSize="11" FontWeight="Bold" Foreground="#DBEAFE" />
+                    </Border>
+                    <Border Background="#182032" BorderBrush="#334155" BorderThickness="1" CornerRadius="5" Padding="8,2">
+                      <TextBlock x:Name="DetailVersionBadgeText" Text="rc-1" FontSize="11" FontWeight="SemiBold" Foreground="#93C5FD" />
+                    </Border>
+                    <Border x:Name="DetailRomBadge" Background="#132A1F" BorderBrush="#16A34A" BorderThickness="1" CornerRadius="5" Padding="8,2">
+                      <TextBlock x:Name="DetailRomBadgeText" Text="ROM Ready" FontSize="11" FontWeight="SemiBold" Foreground="#86EFAC" />
                     </Border>
                   </StackPanel>
-                </Border>
 
-              </StackPanel>
+                  <TextBlock x:Name="DetailTitleText"
+                             Text="Game Title"
+                             FontSize="26"
+                             FontWeight="Bold"
+                             Foreground="#FFFFFF"
+                             TextWrapping="Wrap" />
+
+                  <TextBlock x:Name="DetailTargetSummaryText"
+                             Text="Targets: ..."
+                             FontSize="12.5"
+                             Foreground="#94A3B8"
+                             TextWrapping="Wrap" />
+
+                  <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                    <Button x:Name="PlayPrimaryBtn"
+                            Classes="primaryActionBtn"
+                            Content="Play"
+                            MinWidth="150"
+                            Margin="0,0,10,8"
+                            Click="OnPlayPrimaryClicked" />
+                    <Button x:Name="PlayProtonBtn"
+                            Classes="secondaryActionBtn"
+                            Content="Launch Windows Build (Proton)"
+                            Margin="0,0,10,8"
+                            IsVisible="False"
+                            Click="OnPlayProtonClicked" />
+                    <ComboBox x:Name="VersionSelectorBox"
+                              Width="190"
+                              Margin="0,0,10,8"
+                              SelectionChanged="OnVersionSelectionChanged" />
+                  </WrapPanel>
+                </StackPanel>
+              </Grid>
             </Panel>
-          </ScrollViewer>
-        </Border>
-      </Grid>
+          </Border>
 
-      <!-- TAB 1: SAVES & SYNC -->
-      <Grid x:Name="SavesPanel" RowDefinitions="Auto,*,200" IsVisible="False">
-        <Border Grid.Row="0" Background="#12141B" BorderBrush="#232734" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,12">
-          <Grid ColumnDefinitions="*,Auto">
-            <StackPanel Grid.Column="0" Spacing="2">
-              <TextBlock Text="SAVE STAGING GUARDRAILS (saves_staging/)" FontSize="13" FontWeight="Bold" Foreground="#F8FAFC" />
-              <TextBlock Text="Incoming saves that do not strictly supersede local saves are quarantined here until you choose." FontSize="12" Foreground="#94A3B8" />
+          <!-- 3 Sub-Tabs: Info (default, read-only) | Controls | Saves -->
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Button x:Name="SubTabInfoBtn"
+                    Classes="playTabBtn"
+                    Content="Info"
+                    Click="OnSubTabInfoClicked" />
+            <Button x:Name="SubTabControlsBtn"
+                    Classes="playTabBtn"
+                    Content="Controls"
+                    Click="OnSubTabControlsClicked" />
+            <Button x:Name="SubTabSavesBtn"
+                    Classes="playTabBtn"
+                    Content="Saves"
+                    Click="OnSubTabSavesClicked" />
+          </StackPanel>
+
+          <!-- SUB-TAB 0: INFO (Strictly Read-Only from Golem Build) -->
+          <Border x:Name="DetailInfoPanel"
+                  Background="#12141B"
+                  BorderBrush="#232734"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="20"
+                  IsVisible="True">
+            <StackPanel Spacing="16">
+              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto">
+                <StackPanel Grid.Row="0" Grid.Column="0" Spacing="3" Margin="0,0,16,12">
+                  <TextBlock Text="DEVELOPER" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                  <TextBlock x:Name="InfoDeveloperText" Text="—" FontSize="13.5" Foreground="#F8FAFC" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Row="0" Grid.Column="1" Spacing="3" Margin="0,0,0,12">
+                  <TextBlock Text="PUBLISHER" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                  <TextBlock x:Name="InfoPublisherText" Text="—" FontSize="13.5" Foreground="#F8FAFC" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <StackPanel Grid.Row="1" Grid.Column="0" Spacing="3" Margin="0,0,16,12">
+                  <TextBlock Text="RELEASE DATE" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                  <TextBlock x:Name="InfoReleaseText" Text="—" FontSize="13.5" Foreground="#F8FAFC" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Row="1" Grid.Column="1" Spacing="3" Margin="0,0,0,12">
+                  <TextBlock Text="GENRE" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                  <TextBlock x:Name="InfoGenreText" Text="—" FontSize="13.5" Foreground="#F8FAFC" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <StackPanel Grid.Row="2" Grid.Column="0" Spacing="3" Margin="0,0,16,12">
+                  <TextBlock Text="PLATFORM &amp; ROM" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                  <TextBlock x:Name="InfoPlatformRomText" Text="—" FontSize="13" Foreground="#CBD5E1" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Row="2" Grid.Column="1" Spacing="3" Margin="0,0,0,12">
+                  <TextBlock Text="BUNDLED MODS (A → Z)" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                  <TextBlock x:Name="InfoModsText" Text="None" FontSize="13" Foreground="#CBD5E1" TextWrapping="Wrap" />
+                </StackPanel>
+              </Grid>
+
+              <Border Height="1" Background="#232734" />
+
+              <StackPanel Spacing="4">
+                <TextBlock Text="SUMMARY (FROM GOLEM BUILD — READ-ONLY)" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                <TextBlock x:Name="InfoSummaryText"
+                           Text="No summary provided by Golem Build yet."
+                           FontSize="13.5"
+                           LineHeight="20"
+                           Foreground="#E2E8F0"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+
+              <StackPanel x:Name="InfoNotesSection" Spacing="4" IsVisible="False">
+                <TextBlock Text="NOTES" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                <TextBlock x:Name="InfoNotesText"
+                           Text=""
+                           FontSize="13"
+                           Foreground="#CBD5E1"
+                           TextWrapping="Wrap" />
+              </StackPanel>
             </StackPanel>
-            <Button Grid.Column="1" Classes="secondaryActionBtn" Content="Refresh Conflicts" Click="OnRefreshClicked" />
-          </Grid>
-        </Border>
+          </Border>
 
-        <ScrollViewer Grid.Row="1" Margin="0,0,0,12">
-          <StackPanel x:Name="ConflictsStack" Spacing="10" />
-        </ScrollViewer>
+          <!-- SUB-TAB 1: CONTROLS (Unique Per-Game Golem Play Controls, Sorted A-Z, 3 Columns) -->
+          <Border x:Name="DetailControlsPanel"
+                  Background="#12141B"
+                  BorderBrush="#232734"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="20"
+                  IsVisible="False">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="GAME CONTROLS (GOLEM PLAY PROFILE)" FontSize="12" FontWeight="Bold" Foreground="#F8FAFC" />
+                  <TextBlock Text="Sorted alphabetically. Selections write straight to this game's settings.json and populate in-game." FontSize="12" Foreground="#94A3B8" />
+                </StackPanel>
+                <Button x:Name="ResetControlsBtn"
+                        Grid.Column="1"
+                        Classes="secondaryActionBtn"
+                        Padding="12,6"
+                        Content="Reset Defaults"
+                        Click="OnResetControlsClicked" />
+              </Grid>
 
-        <Border Grid.Row="2" Background="#12141B" BorderBrush="#232734" BorderThickness="1" CornerRadius="10" Padding="14">
-          <Grid RowDefinitions="Auto,*">
-            <TextBlock Grid.Row="0" Text="RECENT TRANSFER &amp; SYNC ACTIVITY" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,8" />
-            <ScrollViewer Grid.Row="1">
-              <TextBlock x:Name="SyncLogText"
-                         Text="Ready."
-                         FontFamily="Consolas, monospace"
-                         FontSize="11.5"
-                         Foreground="#CBD5E1"
-                         TextWrapping="Wrap" />
-            </ScrollViewer>
-          </Grid>
-        </Border>
-      </Grid>
+              <!-- 3-Column Header: Control Name (widest *) | KB / Mouse (190px) | Controller (190px) -->
+              <Border Background="#181B25" BorderBrush="#282D3D" BorderThickness="1" CornerRadius="6" Padding="14,9">
+                <Grid ColumnDefinitions="*,190,190">
+                  <TextBlock Grid.Column="0" Text="CONTROL NAME" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
+                  <TextBlock Grid.Column="1" Text="KB / MOUSE" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="10,0,0,0" />
+                  <TextBlock Grid.Column="2" Text="CONTROLLER" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="10,0,0,0" />
+                </Grid>
+              </Border>
 
-      <!-- TAB 2: SETTINGS -->
-      <ScrollViewer x:Name="SettingsPanel" IsVisible="False">
-        <StackPanel Spacing="14" MaxWidth="760" HorizontalAlignment="Left">
+              <StackPanel x:Name="ControlsRowsStack" Spacing="6" />
+            </StackPanel>
+          </Border>
+
+          <!-- SUB-TAB 2: SAVES (Save Files, Timestamps, and Golem vs Golem Play Provenance) -->
+          <Border x:Name="DetailSavesPanel"
+                  Background="#12141B"
+                  BorderBrush="#232734"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="20"
+                  IsVisible="False">
+            <StackPanel Spacing="14">
+              <Grid ColumnDefinitions="*,Auto,Auto">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="MEMCARD SAVES &amp; ORIGIN" FontSize="12" FontWeight="Bold" Foreground="#F8FAFC" />
+                  <TextBlock Text="Tracks save timestamps and whether each save originated from Golem or Golem Play." FontSize="12" Foreground="#94A3B8" />
+                </StackPanel>
+                <Button x:Name="PushSavesBtn"
+                        Grid.Column="1"
+                        Classes="secondaryActionBtn"
+                        Margin="0,0,8,0"
+                        Content="Push Saves to Golem"
+                        Click="OnPushSavesClicked" />
+                <Button x:Name="PullSavesBtn"
+                        Grid.Column="2"
+                        Classes="primaryActionBtn"
+                        Padding="14,8"
+                        Content="Pull Saves from Golem"
+                        Click="OnPullSavesClicked" />
+              </Grid>
+
+              <!-- Conflict Banner if staged -->
+              <StackPanel x:Name="DetailConflictsStack" Spacing="8" />
+
+              <!-- Save Rows Header -->
+              <Border Background="#181B25" BorderBrush="#282D3D" BorderThickness="1" CornerRadius="6" Padding="14,8">
+                <Grid ColumnDefinitions="*,180,90,130">
+                  <TextBlock Grid.Column="0" Text="SAVE FILE" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" />
+                  <TextBlock Grid.Column="1" Text="OCCURRED" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" />
+                  <TextBlock Grid.Column="2" Text="SIZE" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" />
+                  <TextBlock Grid.Column="3" Text="ORIGIN" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" HorizontalAlignment="Right" />
+                </Grid>
+              </Border>
+
+              <StackPanel x:Name="SavesRowsStack" Spacing="6" />
+            </StackPanel>
+          </Border>
+
+          <!-- Developer Mode Panel (Only visible when DeveloperMode == true) -->
+          <Border x:Name="DetailDevPanel"
+                  Background="#1A1710"
+                  BorderBrush="#B45309"
+                  BorderThickness="1"
+                  CornerRadius="8"
+                  Padding="16"
+                  IsVisible="False">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="DEVELOPER MODE DIAGNOSTICS" FontSize="11" FontWeight="Bold" Foreground="#FBBF24" />
+                  <TextBlock x:Name="DevLastRunText" Text="Last run: none yet" FontSize="12" Foreground="#FDE68A" />
+                </StackPanel>
+                <Button x:Name="SendBugBundleBtn"
+                        Grid.Column="1"
+                        Classes="primaryActionBtn"
+                        Background="#B45309"
+                        BorderBrush="#F59E0B"
+                        Content="Send Bug Bundle to PC"
+                        Click="OnSendBugBundleClicked" />
+              </Grid>
+              <TextBox x:Name="DevNoteBox"
+                       Classes="playInput"
+                       Watermark="Optional note describing the bug or behavior..."
+                       AcceptsReturn="False" />
+              <CheckBox x:Name="DevIncludeMemcardBox"
+                        Content="Include current memcard/ save snapshot in bug bundle"
+                        IsChecked="True"
+                        Foreground="#FDE68A" />
+              <Border Background="#0E0F14" BorderBrush="#2A2D39" BorderThickness="1" CornerRadius="6" Padding="10" MaxHeight="160">
+                <ScrollViewer>
+                  <TextBlock x:Name="DevLogPreviewText"
+                             Text="(port.log is empty)"
+                             FontFamily="Consolas, monospace"
+                             FontSize="11"
+                             Foreground="#CBD5E1"
+                             TextWrapping="Wrap" />
+                </ScrollViewer>
+              </Border>
+            </StackPanel>
+          </Border>
+
+        </StackPanel>
+      </ScrollViewer>
+
+      <!-- VIEW 3: SETTINGS -->
+      <ScrollViewer x:Name="SettingsView" IsVisible="False" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="14" MaxWidth="760" HorizontalAlignment="Center" Margin="24,18,24,24">
           <Border Background="#12141B" BorderBrush="#232734" BorderThickness="1" CornerRadius="10" Padding="18">
             <StackPanel Spacing="12">
               <TextBlock Text="HANDHELD &amp; DEVELOPER MODE" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
@@ -409,7 +617,7 @@
                        Background="#232734" />
         </StackPanel>
         <TextBlock Grid.Column="1"
-                   Text="Controller: D-Pad Move · A Select · B Back · X Sync Saves · LB/RB Tabs"
+                   Text="Controller: D-Pad Move · A Select · B Back · LB/RB Tabs"
                    FontSize="11.5"
                    Foreground="#64748B"
                    VerticalAlignment="Center" />

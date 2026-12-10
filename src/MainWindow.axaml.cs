@@ -120,7 +120,7 @@ public partial class MainWindow : Window
         _toolchainService = new ToolchainManagerService();
         if (!_isHeadlessOrTest)
         {
-            _buildSyncService = new GolemBuildSyncService(_workspaceRegistry);
+            _buildSyncService = new GolemBuildSyncService(_workspaceRegistry, _metadataService);
         }
         _providers = PlatformRegistry.CreateDefaultProviders();
 
@@ -1096,7 +1096,7 @@ public partial class MainWindow : Window
             _lastBlueprintCount = BlueprintsWorkspaceHost.BlueprintCount;
             NavBlueprintsCountText.Text = _lastBlueprintCount.ToString();
         }
-        _buildSyncService?.UpdateProjects(_resolvedProjects);
+        _buildSyncService?.UpdateProjects(_resolvedProjects, _unifiedGames);
         if ((!isBackgroundPoll && !deferHiddenViews) || _activeViewId == ViewHandheld)
         {
             HandheldWorkspaceHost.Bind(_workspaceRegistry, _buildSyncService, _resolvedProjects);
@@ -2093,7 +2093,6 @@ public partial class MainWindow : Window
         UpdateSidebarVisuals();
         SyncActiveGame();
         SaveUiMemory();
-        _buildSyncService?.Dispose();
     }
 
     public void SelectGame(string platformId, string gameTitle)
@@ -3644,7 +3643,17 @@ public partial class MainWindow : Window
             }
         }
         SaveUiMemory();
-        _buildSyncService?.Dispose();
+        try { _pollTimer?.Stop(); } catch { }
+        try
+        {
+            if (_stateWatcher is not null)
+            {
+                _stateWatcher.EnableRaisingEvents = false;
+                _stateWatcher.Dispose();
+            }
+        }
+        catch { }
+        try { _buildSyncService?.Dispose(); } catch { }
     }
 
     private bool IsWindowPointVisible(int x, int y)

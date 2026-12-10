@@ -169,6 +169,107 @@ public sealed class GolemSyncClient : IDisposable
         return destZipPath;
     }
 
+    public async Task<List<CatalogGameItem>> GetBuildCatalogAsync(string host, int port, CancellationToken ct = default)
+    {
+        string url = $"{BuildBaseUrl(host, port)}/api/catalog";
+        using HttpResponseMessage resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<List<CatalogGameItem>>(stream, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false) ?? [];
+    }
+
+    public async Task<(byte[] Bytes, string Ext)?> DownloadArtworkAsync(string host, int port, string gameId, string kind, CancellationToken ct = default)
+    {
+        string url = $"{BuildBaseUrl(host, port)}/api/artwork/{Uri.EscapeDataString(gameId)}/{Uri.EscapeDataString(kind)}";
+        using HttpResponseMessage resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        if (resp.StatusCode == HttpStatusCode.NotFound) return null;
+        resp.EnsureSuccessStatusCode();
+        string? mediaType = resp.Content.Headers.ContentType?.MediaType;
+        string ext = mediaType switch
+        {
+            "image/jpeg" => ".jpg",
+            "image/webp" => ".webp",
+            _ => ".png"
+        };
+        byte[] bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        return bytes.Length > 0 ? (bytes, ext) : null;
+    }
+
+    public async Task<string> DownloadRcZipAsync(
+        string host,
+        int port,
+        string gameId,
+        string destZipPath,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        string url = $"{BuildBaseUrl(host, port)}/api/download/rc/{Uri.EscapeDataString(gameId)}";
+        using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+
+        long total = resp.Content.Headers.ContentLength ?? 0;
+        string? parent = Path.GetDirectoryName(destZipPath);
+        if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+
+        await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var fs = new FileStream(destZipPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
+        await CopyWithProgressAsync(src, fs, total, "Downloading RC Build", $"{gameId}.zip", progress, ct).ConfigureAwait(false);
+        return destZipPath;
+    }
+
+    public async Task<(string FilePath, string FileName, string Platform, string? Sha256)> DownloadRomAsync(
+        string host,
+        int port,
+        string gameId,
+        string destDir,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        string url = $"{BuildBaseUrl(host, port)}/api/download/rom/{Uri.EscapeDataString(gameId)}";
+        using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+
+        string fileName = WebUtility.UrlDecode(resp.Headers.TryGetValues("X-Golem-Filename", out var fVals) ? fVals.FirstOrDefault() ?? $"{gameId}.bin" : $"{gameId}.bin");
+        string platform = resp.Headers.TryGetValues("X-Golem-Platform", out var pVals) ? pVals.FirstOrDefault() ?? "other" : "other";
+        string? sha = resp.Headers.TryGetValues("X-Golem-Sha256", out var sVals) ? sVals.FirstOrDefault() : null;
+        long total = resp.Content.Headers.ContentLength ?? 0;
+
+        Directory.CreateDirectory(destDir);
+        string destPath = Path.Combine(destDir, SyncPathHelper.SanitizeSegment(fileName, $"{gameId}.bin"));
+
+        await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 256, useAsync: true);
+        await CopyWithProgressAsync(src, fs, total, "Downloading ROM", fileName, progress, ct).ConfigureAwait(false);
+        return (destPath, fileName, platform, sha);
+    }
+
+    private static async Task CopyWithProgressAsync(
+        Stream src,
+        Stream dst,
+        long totalBytes,
+        string operation,
+        string fileName,
+        IProgress<TransferProgress>? progress,
+        CancellationToken ct)
+    {
+        byte[] buffer = new byte[128 * 1024];
+        long done = 0;
+        int read;
+        while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            done += read;
+            progress?.Report(new TransferProgress
+            {
+                Operation = operation,
+                FileName = fileName,
+                BytesTransferred = done,
+                TotalBytes = totalBytes
+            });
+        }
+        await dst.FlushAsync(ct).ConfigureAwait(false);
+    }
+
     public async Task<BugBundleUploadResult?> SendBugBundleAsync(
         string host,
         int port,

@@ -138,6 +138,10 @@ public sealed class GameLauncherService
         string inGameReportsDir = _storage.GetGameInGameReportsDir(game.GameId);
         string settingsFile = _storage.GetGameSettingsFile(game.GameId);
 
+        // Apply per-game Golem Play controls into settings.json before launch
+        GameControlsConfig controlsCfg = _storage.LoadOrCreateControls(game.GameId, game.Platform);
+        PortControlsTranslator.ApplyControlsToSettingsJson(settingsFile, controlsCfg);
+
         // Ports resolve userdata/ relative to the directory containing the executable (or its parent).
         string targetExe = useLinuxNative ? linuxExe! : winExe!;
         string exeDir = Path.GetDirectoryName(targetExe) ?? game.ActiveReleaseDir;
@@ -269,6 +273,9 @@ public sealed class GameLauncherService
             {
                 SyncUserdataBack(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile);
             }
+
+            // Stamp any newly created or modified saves with origin "Golem Play"
+            _storage.ScanAndMarkLocalPlaySaves(game.GameId);
         }
 
         _storage.RecordLaunchOutcome(game.GameId, launchMode, exitCode);

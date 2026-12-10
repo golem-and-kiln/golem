@@ -266,14 +266,19 @@ public static class Program
         _pipeCts = new CancellationTokenSource();
         _ = RunNamedPipeServerAsync(_pipeCts.Token);
 
+        int exitCode;
         try
         {
-            return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            exitCode = BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         }
         finally
         {
-            _pipeCts.Cancel();
+            try { _pipeCts.Cancel(); } catch { }
+            try { mutex.ReleaseMutex(); } catch { }
+            mutex.Dispose();
         }
+        Environment.Exit(exitCode);
+        return exitCode;
     }
 
     public static void RegisterRunningWindow(MainWindow win) => _runningWindow = win;

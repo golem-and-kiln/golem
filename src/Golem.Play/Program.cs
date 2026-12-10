@@ -6,6 +6,10 @@ public static class Program
 {
     public static string? ExplicitDataDir { get; private set; }
     public static int? ExplicitPort { get; private set; }
+    public static string? InitialViewArg { get; private set; }
+    public static string? InitialGameIdArg { get; private set; }
+    public static string? InitialDetailTabArg { get; private set; }
+    public static string? RenderPngPathArg { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
@@ -21,9 +25,27 @@ public static class Program
                 ExplicitPort = parsedPort;
                 i++;
             }
+            else if (args[i] == "--view" && i + 1 < args.Length)
+            {
+                InitialViewArg = args[++i];
+            }
+            else if (args[i] == "--game" && i + 1 < args.Length)
+            {
+                InitialGameIdArg = args[++i];
+            }
+            else if (args[i] == "--detail-tab" && i + 1 < args.Length)
+            {
+                InitialDetailTabArg = args[++i];
+            }
+            else if (args[i] == "--render-png" && i + 1 < args.Length)
+            {
+                RenderPngPathArg = args[++i];
+            }
         }
 
-        return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        int exitCode = BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        Environment.Exit(exitCode);
+        return exitCode;
     }
 
     public static AppBuilder BuildAvaloniaApp()

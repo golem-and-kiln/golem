@@ -1,6 +1,8 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 
 namespace Golem.Play;
 
@@ -15,7 +17,44 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = new MainWindow(Program.ExplicitDataDir, Program.ExplicitPort);
+            bool headlessRender = !string.IsNullOrWhiteSpace(Program.RenderPngPathArg);
+            var win = new MainWindow(Program.ExplicitDataDir, Program.ExplicitPort, headlessRender);
+
+            if (headlessRender)
+            {
+                win.ShowInTaskbar = false;
+                win.ShowActivated = false;
+                win.WindowStartupLocation = Avalonia.Controls.WindowStartupLocation.Manual;
+                win.Position = new PixelPoint(-20000, -20000);
+                win.Width = 1180;
+                win.Height = 760;
+                win.Opened += (_, _) =>
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        int exitCode = 0;
+                        try
+                        {
+                            win.ApplyCliViewArgs(Program.InitialViewArg, Program.InitialGameIdArg, Program.InitialDetailTabArg);
+                            string outPath = Path.GetFullPath(Program.RenderPngPathArg!);
+                            Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                            win.UpdateLayout();
+                            using var rtb = new RenderTargetBitmap(new PixelSize(1180, 760), new Vector(96, 96));
+                            rtb.Render(win);
+                            rtb.Save(outPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.Error.WriteLine(ex.ToString());
+                            exitCode = 1;
+                        }
+                        desktop.Shutdown(exitCode);
+                        Environment.Exit(exitCode);
+                    }, DispatcherPriority.Background);
+                };
+            }
+
+            desktop.MainWindow = win;
         }
 
         base.OnFrameworkInitializationCompleted();

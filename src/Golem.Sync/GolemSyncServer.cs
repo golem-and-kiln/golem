@@ -20,6 +20,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     private readonly HandheldStorageManager? _playStorage;
     private readonly Func<string, SaveLocationInfo?>? _buildSaveResolver;
     private readonly Func<BugBundleReceiveRequest, CancellationToken, Task<BugBundleUploadResult>>? _buildBugHandler;
+    private readonly Func<List<CatalogGameItem>>? _buildCatalogProvider;
+    private readonly Func<string, string, string?>? _buildArtworkResolver;
+    private readonly Func<string, CancellationToken, Task<string?>>? _buildRcZipProvider;
+    private readonly Func<string, (string Path, string FileName, string Platform, string Sha256)?>? _buildRomResolver;
     private WebApplication? _app;
     private bool _disposed;
 
@@ -36,14 +40,18 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         int port,
         Func<PeerAnnouncement> infoFactory,
         HandheldStorageManager playStorage)
-        => new("play", port, infoFactory, playStorage, null, null);
+        => new("play", port, infoFactory, playStorage, null, null, null, null, null, null);
 
     public static GolemSyncServer CreateBuildServer(
         int port,
         Func<PeerAnnouncement> infoFactory,
         Func<string, SaveLocationInfo?> buildSaveResolver,
-        Func<BugBundleReceiveRequest, CancellationToken, Task<BugBundleUploadResult>> buildBugHandler)
-        => new("build", port, infoFactory, null, buildSaveResolver, buildBugHandler);
+        Func<BugBundleReceiveRequest, CancellationToken, Task<BugBundleUploadResult>> buildBugHandler,
+        Func<List<CatalogGameItem>>? buildCatalogProvider = null,
+        Func<string, string, string?>? buildArtworkResolver = null,
+        Func<string, CancellationToken, Task<string?>>? buildRcZipProvider = null,
+        Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver = null)
+        => new("build", port, infoFactory, null, buildSaveResolver, buildBugHandler, buildCatalogProvider, buildArtworkResolver, buildRcZipProvider, buildRomResolver);
 
     private GolemSyncServer(
         string role,
@@ -51,7 +59,11 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         Func<PeerAnnouncement> infoFactory,
         HandheldStorageManager? playStorage,
         Func<string, SaveLocationInfo?>? buildSaveResolver,
-        Func<BugBundleReceiveRequest, CancellationToken, Task<BugBundleUploadResult>>? buildBugHandler)
+        Func<BugBundleReceiveRequest, CancellationToken, Task<BugBundleUploadResult>>? buildBugHandler,
+        Func<List<CatalogGameItem>>? buildCatalogProvider,
+        Func<string, string, string?>? buildArtworkResolver,
+        Func<string, CancellationToken, Task<string?>>? buildRcZipProvider,
+        Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver)
     {
         _role = role;
         _port = port;
@@ -59,6 +71,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         _playStorage = playStorage;
         _buildSaveResolver = buildSaveResolver;
         _buildBugHandler = buildBugHandler;
+        _buildCatalogProvider = buildCatalogProvider;
+        _buildArtworkResolver = buildArtworkResolver;
+        _buildRcZipProvider = buildRcZipProvider;
+        _buildRomResolver = buildRomResolver;
     }
 
     public async Task StartAsync(CancellationToken ct = default)
@@ -187,6 +203,11 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     safeId,
                     ct: ct).ConfigureAwait(false);
 
+                if (response.Status == SaveSyncStatus.AutoPromoted)
+                {
+                    storage.MarkAllCurrentSavesOrigin(safeId, "Golem");
+                }
+
                 ActivityLog?.Invoke($"Save sync ({safeId}): {response.Status} — {response.Message}");
                 SaveSynced?.Invoke(response);
                 LibraryChanged?.Invoke();
@@ -222,6 +243,100 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
     private void ConfigureBuildRoutes(WebApplication app)
     {
+        app.MapGet("/api/catalog", () =>
+        {
+            List<CatalogGameItem> items = _buildCatalogProvider?.Invoke() ?? [];
+            return Results.Json(items, GolemSyncDefaults.JsonOptions);
+        });
+
+        app.MapGet("/api/artwork/{gameId}/{kind}", (string gameId, string kind) =>
+        {
+            string? filePath = _buildArtworkResolver?.Invoke(gameId, kind);
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            {
+                return Results.NotFound();
+            }
+            string ext = Path.GetExtension(filePath).ToLowerInvariant();
+            string contentType = ext switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".webp" => "image/webp",
+                _ => "image/png"
+            };
+            return Results.File(filePath, contentType);
+        });
+
+        app.MapGet("/api/download/rc/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
+        {
+            if (_buildRcZipProvider is null) return Results.NotFound();
+            string? zipPath = await _buildRcZipProvider(gameId, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+            {
+                return Results.NotFound(new { error = $"No downloadable RC bundle for '{gameId}'." });
+            }
+
+            try
+            {
+                ctx.Response.ContentType = "application/zip";
+                ctx.Response.ContentLength = new FileInfo(zipPath).Length;
+                await using var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 128, useAsync: true);
+                await fs.CopyToAsync(ctx.Response.Body, ct).ConfigureAwait(false);
+                return Results.Empty;
+            }
+            finally
+            {
+                try { File.Delete(zipPath); } catch { }
+            }
+        });
+
+        app.MapGet("/api/download/rom/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
+        {
+            (string Path, string FileName, string Platform, string Sha256)? rom = _buildRomResolver?.Invoke(gameId);
+            if (rom is null || !File.Exists(rom.Value.Path))
+            {
+                return Results.NotFound(new { error = $"No ROM available for '{gameId}'." });
+            }
+
+            ctx.Response.Headers["X-Golem-Filename"] = WebUtility.UrlEncode(rom.Value.FileName);
+            ctx.Response.Headers["X-Golem-Platform"] = rom.Value.Platform;
+            ctx.Response.Headers["X-Golem-Sha256"] = rom.Value.Sha256;
+            ctx.Response.ContentType = "application/octet-stream";
+            ctx.Response.ContentLength = new FileInfo(rom.Value.Path).Length;
+            await using var fs = new FileStream(rom.Value.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 256, useAsync: true);
+            await fs.CopyToAsync(ctx.Response.Body, ct).ConfigureAwait(false);
+            return Results.Empty;
+        });
+
+        app.MapGet("/api/saves/{gameId}", async (string gameId, CancellationToken ct) =>
+        {
+            SaveLocationInfo? loc = _buildSaveResolver?.Invoke(gameId);
+            if (loc is null)
+            {
+                return Results.NotFound(new { error = $"No matching PC port project found for '{gameId}'." });
+            }
+
+            Directory.CreateDirectory(loc.StagingDir);
+            string tmpZip = Path.Combine(loc.StagingDir, $".outgoing_{Guid.NewGuid():N}.zip");
+            try
+            {
+                await SaveStagingManager.CreateSaveZipAsync(
+                    loc.MemcardDir,
+                    gameId,
+                    loc.GameTitle,
+                    loc.Platform,
+                    _infoFactory().Alias,
+                    tmpZip,
+                    ct).ConfigureAwait(false);
+
+                byte[] bytes = await File.ReadAllBytesAsync(tmpZip, ct).ConfigureAwait(false);
+                return Results.File(bytes, "application/zip", $"{gameId}_saves.zip");
+            }
+            finally
+            {
+                try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+            }
+        });
+
         app.MapPost("/api/saves/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
             DisableRequestBodyLimit(ctx);
@@ -298,13 +413,24 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         IsRunning = false;
         if (_app is not null)
         {
-            try { await _app.StopAsync().ConfigureAwait(false); } catch { }
+            try
+            {
+                using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+                await _app.StopAsync(stopCts.Token).ConfigureAwait(false);
+            }
+            catch { }
             try { await _app.DisposeAsync().ConfigureAwait(false); } catch { }
         }
     }
 
     public void Dispose()
     {
-        DisposeAsync().AsTask().GetAwaiter().GetResult();
+        try
+        {
+            Task.Run(() => DisposeAsync().AsTask()).Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+        }
     }
 }

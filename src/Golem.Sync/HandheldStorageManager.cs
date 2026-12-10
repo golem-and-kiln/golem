@@ -37,6 +37,9 @@ public sealed class HandheldStorageManager
     public string LogsDir { get; }
     public string BugBundlesDir { get; }
     public string ProtonPrefixDir { get; }
+    public string MetadataDir { get; }
+    public string ArtworkDir { get; }
+    public string ControlsDir { get; }
     public string PlaySettingsPath { get; }
     public string RomsIndexPath { get; }
 
@@ -59,6 +62,9 @@ public sealed class HandheldStorageManager
         LogsDir = Path.Combine(RootDir, "logs");
         BugBundlesDir = Path.Combine(RootDir, "bug_bundles");
         ProtonPrefixDir = Path.Combine(RootDir, "proton_prefix");
+        MetadataDir = Path.Combine(RootDir, "metadata");
+        ArtworkDir = Path.Combine(RootDir, "artwork");
+        ControlsDir = Path.Combine(RootDir, "controls");
         PlaySettingsPath = Path.Combine(RootDir, "play_settings.json");
         RomsIndexPath = Path.Combine(RomsDir, "roms_index.json");
 
@@ -78,6 +84,9 @@ public sealed class HandheldStorageManager
         Directory.CreateDirectory(LogsDir);
         Directory.CreateDirectory(BugBundlesDir);
         Directory.CreateDirectory(ProtonPrefixDir);
+        Directory.CreateDirectory(MetadataDir);
+        Directory.CreateDirectory(ArtworkDir);
+        Directory.CreateDirectory(ControlsDir);
     }
 
     public PlaySettings LoadSettings()
@@ -127,14 +136,21 @@ public sealed class HandheldStorageManager
     {
         try
         {
-            string? root = Path.GetPathRoot(RootDir);
-            if (!string.IsNullOrWhiteSpace(root))
-            {
-                return new DriveInfo(root).AvailableFreeSpace;
-            }
+            return new DriveInfo(RootDir).AvailableFreeSpace;
         }
         catch
         {
+            try
+            {
+                string? root = Path.GetPathRoot(RootDir);
+                if (!string.IsNullOrWhiteSpace(root))
+                {
+                    return new DriveInfo(root).AvailableFreeSpace;
+                }
+            }
+            catch
+            {
+            }
         }
         return 0;
     }
@@ -412,6 +428,23 @@ public sealed class HandheldStorageManager
             tmpExtract = null;
 
             EnsureUnixExecutablePermissions(targetVersionDir, manifest);
+            if (manifest.Metadata is not null)
+            {
+                SaveGameMetadata(manifest.GameId, manifest.Metadata);
+            }
+            string bundledArtDir = Path.Combine(targetVersionDir, "artwork");
+            if (Directory.Exists(bundledArtDir))
+            {
+                foreach (string artFile in Directory.EnumerateFiles(bundledArtDir))
+                {
+                    string name = Path.GetFileNameWithoutExtension(artFile).ToLowerInvariant();
+                    string ext = Path.GetExtension(artFile);
+                    if (name is "cover" or "hero")
+                    {
+                        SaveArtwork(manifest.GameId, name, ext, await File.ReadAllBytesAsync(artFile, ct).ConfigureAwait(false));
+                    }
+                }
+            }
             SaveActivePointer(gameRoot, new ActiveReleasePointer
             {
                 GameId = manifest.GameId,
@@ -502,11 +535,240 @@ public sealed class HandheldStorageManager
                 LastLaunchUtc = pointer?.LastLaunchUtc,
                 LastLaunchMode = pointer?.LastLaunchMode,
                 LastExitCode = pointer?.LastExitCode,
-                Manifest = manifest
+                Manifest = manifest,
+                Metadata = manifest.Metadata ?? LoadGameMetadata(gameId),
+                CoverImagePath = GetArtworkPath(gameId, "cover"),
+                HeroImagePath = GetArtworkPath(gameId, "hero")
             });
         }
 
         return results.OrderBy(g => g.GameTitle, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public void SaveGameMetadata(string gameId, GameMetadataPayload metadata)
+    {
+        lock (_gate)
+        {
+            Directory.CreateDirectory(MetadataDir);
+            string path = Path.Combine(MetadataDir, $"{SyncPathHelper.SanitizeSegment(gameId)}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(metadata, GolemSyncDefaults.JsonOptions));
+        }
+    }
+
+    public GameMetadataPayload? LoadGameMetadata(string gameId)
+    {
+        string path = Path.Combine(MetadataDir, $"{SyncPathHelper.SanitizeSegment(gameId)}.json");
+        if (!File.Exists(path)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<GameMetadataPayload>(File.ReadAllText(path), GolemSyncDefaults.JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public string SaveArtwork(string gameId, string kind, string ext, byte[] bytes)
+    {
+        string safeKind = kind.Equals("hero", StringComparison.OrdinalIgnoreCase) ? "hero" : "cover";
+        string safeExt = string.IsNullOrWhiteSpace(ext) ? ".png" : (ext.StartsWith('.') ? ext.ToLowerInvariant() : "." + ext.ToLowerInvariant());
+        string dir = Path.Combine(ArtworkDir, SyncPathHelper.SanitizeSegment(gameId));
+        Directory.CreateDirectory(dir);
+        foreach (string old in Directory.EnumerateFiles(dir, $"{safeKind}.*"))
+        {
+            try { File.Delete(old); } catch { }
+        }
+        string dest = Path.Combine(dir, $"{safeKind}{safeExt}");
+        File.WriteAllBytes(dest, bytes);
+        return dest;
+    }
+
+    public string? GetArtworkPath(string gameId, string kind)
+    {
+        string safeKind = kind.Equals("hero", StringComparison.OrdinalIgnoreCase) ? "hero" : "cover";
+        string dir = Path.Combine(ArtworkDir, SyncPathHelper.SanitizeSegment(gameId));
+        if (!Directory.Exists(dir)) return null;
+        return Directory.EnumerateFiles(dir, $"{safeKind}.*").FirstOrDefault();
+    }
+
+    public GameControlsConfig LoadOrCreateControls(string gameId, string platform)
+    {
+        lock (_gate)
+        {
+            Directory.CreateDirectory(ControlsDir);
+            string safeId = SyncPathHelper.SanitizeSegment(gameId);
+            string path = Path.Combine(ControlsDir, $"{safeId}.json");
+            if (File.Exists(path))
+            {
+                try
+                {
+                    var loaded = JsonSerializer.Deserialize<GameControlsConfig>(File.ReadAllText(path), GolemSyncDefaults.JsonOptions);
+                    if (loaded is not null)
+                    {
+                        loaded.GameId = safeId;
+                        if (string.IsNullOrWhiteSpace(loaded.Platform)) loaded.Platform = platform;
+                        return PortControlsTranslator.NormalizeSorted(loaded);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            GameControlsConfig fresh = PortControlsTranslator.BuildDefaultConfig(safeId, platform);
+            File.WriteAllText(path, JsonSerializer.Serialize(fresh, GolemSyncDefaults.JsonOptions));
+            return fresh;
+        }
+    }
+
+    public void SaveControls(GameControlsConfig config)
+    {
+        lock (_gate)
+        {
+            Directory.CreateDirectory(ControlsDir);
+            string safeId = SyncPathHelper.SanitizeSegment(config.GameId);
+            config.GameId = safeId;
+            config.UpdatedUtc = DateTime.UtcNow.ToString("O");
+            PortControlsTranslator.NormalizeSorted(config);
+            string path = Path.Combine(ControlsDir, $"{safeId}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(config, GolemSyncDefaults.JsonOptions));
+            PortControlsTranslator.ApplyControlsToSettingsJson(GetGameSettingsFile(safeId), config);
+        }
+    }
+
+    public void MarkAllCurrentSavesOrigin(string gameId, string origin)
+    {
+        lock (_gate)
+        {
+            string memcardDir = GetGameMemcardDir(gameId);
+            SaveOriginStore store = LoadSaveOriginsLocked(gameId);
+            string now = DateTime.UtcNow.ToString("O");
+
+            var liveRels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in Directory.EnumerateFiles(memcardDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(memcardDir, file));
+                liveRels.Add(rel);
+                var fi = new FileInfo(file);
+                string sha = SyncPathHelper.ComputeSha256(file);
+                store.Files[rel] = new SaveOriginEntry
+                {
+                    RelativePath = rel,
+                    Origin = origin,
+                    Sha256 = sha,
+                    SizeBytes = fi.Length,
+                    LastWriteUtc = fi.LastWriteTimeUtc,
+                    RecordedUtc = now
+                };
+            }
+
+            foreach (string stale in store.Files.Keys.Where(k => !liveRels.Contains(k)).ToList())
+            {
+                store.Files.Remove(stale);
+            }
+
+            SaveSaveOriginsLocked(gameId, store);
+        }
+    }
+
+    public void ScanAndMarkLocalPlaySaves(string gameId)
+    {
+        lock (_gate)
+        {
+            string memcardDir = GetGameMemcardDir(gameId);
+            SaveOriginStore store = LoadSaveOriginsLocked(gameId);
+            string now = DateTime.UtcNow.ToString("O");
+
+            var liveRels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string file in Directory.EnumerateFiles(memcardDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(memcardDir, file));
+                liveRels.Add(rel);
+                var fi = new FileInfo(file);
+                string sha = SyncPathHelper.ComputeSha256(file);
+                if (!store.Files.TryGetValue(rel, out SaveOriginEntry? existing)
+                    || !string.Equals(existing.Sha256, sha, StringComparison.OrdinalIgnoreCase))
+                {
+                    store.Files[rel] = new SaveOriginEntry
+                    {
+                        RelativePath = rel,
+                        Origin = "Golem Play",
+                        Sha256 = sha,
+                        SizeBytes = fi.Length,
+                        LastWriteUtc = fi.LastWriteTimeUtc,
+                        RecordedUtc = now
+                    };
+                }
+            }
+
+            foreach (string stale in store.Files.Keys.Where(k => !liveRels.Contains(k)).ToList())
+            {
+                store.Files.Remove(stale);
+            }
+
+            SaveSaveOriginsLocked(gameId, store);
+        }
+    }
+
+    public List<SaveFileViewItem> GetSaveEntriesWithOrigin(string gameId)
+    {
+        lock (_gate)
+        {
+            string memcardDir = GetGameMemcardDir(gameId);
+            SaveOriginStore store = LoadSaveOriginsLocked(gameId);
+            var list = new List<SaveFileViewItem>();
+            if (!Directory.Exists(memcardDir)) return list;
+
+            foreach (string file in Directory.EnumerateFiles(memcardDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(memcardDir, file));
+                var fi = new FileInfo(file);
+                string origin = store.Files.TryGetValue(rel, out SaveOriginEntry? entry) && !string.IsNullOrWhiteSpace(entry.Origin)
+                    ? entry.Origin
+                    : "Golem Play";
+                list.Add(new SaveFileViewItem
+                {
+                    RelativePath = rel,
+                    SizeBytes = fi.Length,
+                    LastWriteUtc = fi.LastWriteTimeUtc,
+                    Origin = origin
+                });
+            }
+
+            return list.OrderByDescending(f => f.LastWriteUtc).ThenBy(f => f.RelativePath, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+    }
+
+    private string GetSaveOriginPath(string gameId)
+        => Path.Combine(SavesDir, SyncPathHelper.SanitizeSegment(gameId), "save_origin.json");
+
+    private SaveOriginStore LoadSaveOriginsLocked(string gameId)
+    {
+        string path = GetSaveOriginPath(gameId);
+        if (File.Exists(path))
+        {
+            try
+            {
+                var loaded = JsonSerializer.Deserialize<SaveOriginStore>(File.ReadAllText(path), GolemSyncDefaults.JsonOptions);
+                if (loaded is not null)
+                {
+                    loaded.Files ??= new Dictionary<string, SaveOriginEntry>(StringComparer.OrdinalIgnoreCase);
+                    return loaded;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return new SaveOriginStore { GameId = SyncPathHelper.SanitizeSegment(gameId) };
+    }
+
+    private void SaveSaveOriginsLocked(string gameId, SaveOriginStore store)
+    {
+        string path = GetSaveOriginPath(gameId);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, JsonSerializer.Serialize(store, GolemSyncDefaults.JsonOptions));
     }
 
     public void SetActiveVersion(string gameId, string version)

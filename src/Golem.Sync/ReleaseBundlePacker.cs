@@ -102,18 +102,31 @@ public static class ReleaseBundlePacker
     public static async Task<(string ZipPath, ReleaseManifest Manifest)> PackRcBundleAsync(
         string gameTitle,
         string platform,
-        string portDir,
+        string? portDir,
         string? romPath,
         string version,
         string sourceDevice,
         string destZipPath,
         bool includeMods = true,
+        GameMetadataPayload? metadata = null,
+        string? coverImagePath = null,
+        string? heroImagePath = null,
+        string? nativeExePath = null,
         CancellationToken ct = default)
     {
-        PortTargetDiscovery targets = DiscoverPortTargets(portDir);
+        PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
+            ? DiscoverPortTargets(portDir)
+            : new PortTargetDiscovery();
+
+        if (!targets.HasAnyBinary && !string.IsNullOrWhiteSpace(nativeExePath) && File.Exists(nativeExePath))
+        {
+            targets.WindowsExePath = nativeExePath;
+            targets.WindowsBinDir = Path.GetDirectoryName(nativeExePath);
+        }
+
         if (!targets.HasAnyBinary)
         {
-            throw new InvalidOperationException($"No runnable Windows or Linux build found under '{Path.Combine(portDir, "out")}'.");
+            throw new InvalidOperationException($"No runnable Windows or Linux build found for '{gameTitle}'.");
         }
 
         string gameId = SyncPathHelper.SlugifyGameId(gameTitle);
@@ -124,7 +137,8 @@ public static class ReleaseBundlePacker
         string? romFileName = null;
         string? romSha = null;
         long romSize = 0;
-        if (!string.IsNullOrWhiteSpace(romPath) && File.Exists(romPath))
+        bool isNativePc = string.Equals(platform, "pc", StringComparison.OrdinalIgnoreCase);
+        if (!isNativePc && !string.IsNullOrWhiteSpace(romPath) && File.Exists(romPath))
         {
             romFileName = Path.GetFileName(romPath);
             romSize = new FileInfo(romPath).Length;
@@ -148,7 +162,8 @@ public static class ReleaseBundlePacker
             RomSizeBytes = romSize,
             RomArgFlag = romArgFlag,
             MemcardArgFlag = memcardArgFlag,
-            ModFolders = includeMods ? targets.ModFolders : []
+            ModFolders = includeMods ? targets.ModFolders : [],
+            Metadata = metadata
         };
 
         string? parentDir = Path.GetDirectoryName(destZipPath);
@@ -177,10 +192,22 @@ public static class ReleaseBundlePacker
             await AddRuntimeFolderAsync(zip, targets.WindowsBinDir, "win-x64", ct).ConfigureAwait(false);
         }
 
-        if (includeMods && targets.ModFolders.Count > 0)
+        if (includeMods && targets.ModFolders.Count > 0 && !string.IsNullOrWhiteSpace(portDir))
         {
             string modsRoot = Path.Combine(portDir, "mods");
             await AddFolderTreeAsync(zip, modsRoot, "mods", ct).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(coverImagePath) && File.Exists(coverImagePath))
+        {
+            string ext = Path.GetExtension(coverImagePath).ToLowerInvariant();
+            await WriteEntryFromFileAsync(zip, coverImagePath, $"artwork/cover{ext}", ct).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(heroImagePath) && File.Exists(heroImagePath))
+        {
+            string ext = Path.GetExtension(heroImagePath).ToLowerInvariant();
+            await WriteEntryFromFileAsync(zip, heroImagePath, $"artwork/hero{ext}", ct).ConfigureAwait(false);
         }
 
         // Also copy any runtime data folders required by the port (like data/ if small & non-retail) only if explicitly beside exe

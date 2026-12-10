@@ -63,6 +63,84 @@ public sealed class ReleaseManifest
     public string? WorkingDirectoryRel { get; set; }
     public List<string> ModFolders { get; set; } = [];
     public List<string> ExtraArgs { get; set; } = [];
+    public GameMetadataPayload? Metadata { get; set; }
+}
+
+public sealed class GameMetadataPayload
+{
+    public string? DisplayTitle { get; set; }
+    public string? PlatformLabel { get; set; }
+    public string? ReleaseDate { get; set; }
+    public string? ReleaseYear { get; set; }
+    public string? Developer { get; set; }
+    public string? Publisher { get; set; }
+    public string? Genre { get; set; }
+    public string? Summary { get; set; }
+    public string? Notes { get; set; }
+    public string? WikipediaUrl { get; set; }
+}
+
+public sealed class CatalogGameItem
+{
+    public string GameId { get; set; } = "";
+    public string GameKey { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string DisplayTitle { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public bool IsNativePc { get; set; }
+    public bool HasLinuxBinary { get; set; }
+    public bool HasWindowsBinary { get; set; }
+    public bool HasRom { get; set; }
+    public string? RomFileName { get; set; }
+    public long RomSizeBytes { get; set; }
+    public string? RomSha256 { get; set; }
+    public List<string> ModFolders { get; set; } = [];
+    public bool HasCoverArt { get; set; }
+    public bool HasHeroArt { get; set; }
+    public GameMetadataPayload? Metadata { get; set; }
+}
+
+public sealed class ControlBindingEntry
+{
+    public string ActionId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public string KbmBinding { get; set; } = "Unbound";
+    public string ControllerBinding { get; set; } = "Unbound";
+    public string DefaultKbm { get; set; } = "Unbound";
+    public string DefaultController { get; set; } = "Unbound";
+}
+
+public sealed class GameControlsConfig
+{
+    public string GameId { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public bool Customized { get; set; }
+    public List<ControlBindingEntry> Bindings { get; set; } = [];
+    public string UpdatedUtc { get; set; } = "";
+}
+
+public sealed class SaveOriginEntry
+{
+    public string RelativePath { get; set; } = "";
+    public string Origin { get; set; } = "Unknown"; // "Golem" or "Golem Play"
+    public string Sha256 { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public DateTime LastWriteUtc { get; set; }
+    public string RecordedUtc { get; set; } = "";
+}
+
+public sealed class SaveOriginStore
+{
+    public string GameId { get; set; } = "";
+    public Dictionary<string, SaveOriginEntry> Files { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed class SaveFileViewItem
+{
+    public string RelativePath { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public DateTime LastWriteUtc { get; set; }
+    public string Origin { get; set; } = "Unknown";
 }
 
 public sealed class InstalledGameState
@@ -89,6 +167,9 @@ public sealed class InstalledGameState
     public string? LastLaunchMode { get; set; }
     public int? LastExitCode { get; set; }
     public ReleaseManifest? Manifest { get; set; }
+    public GameMetadataPayload? Metadata { get; set; }
+    public string? CoverImagePath { get; set; }
+    public string? HeroImagePath { get; set; }
 }
 
 public sealed class RomCheckRequest
