@@ -23,7 +23,18 @@ public static class ReleaseBundlePacker
 
     private static readonly HashSet<string> SkippedRuntimeExts = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".pdb", ".ilk", ".exp", ".lib", ".a", ".o", ".obj", ".log", ".tmp", ".dmp"
+        ".pdb", ".ilk", ".exp", ".lib", ".a", ".o", ".obj", ".log", ".tmp", ".dmp",
+        ".ninja", ".ninja_deps", ".ninja_log", ".cmake", ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".hh"
+    };
+
+    private static readonly HashSet<string> SkippedRuntimeDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "userdata", "CMakeFiles", "recomp_unity", "semantic_bridge", "decomp_src", "Testing", "third_party", ".cmake"
+    };
+
+    private static readonly HashSet<string> SkippedRuntimeFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CMakeCache.txt", "compile_commands.json", "CTestTestfile.cmake", "build.ninja", "cmake_install.cmake", "build_rev.h"
     };
 
     public static PortTargetDiscovery DiscoverPortTargets(string portDir)
@@ -249,10 +260,12 @@ public static class ReleaseBundlePacker
         {
             ct.ThrowIfCancellationRequested();
             string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(sourceDir, file));
-            if (rel.StartsWith("userdata/", StringComparison.OrdinalIgnoreCase)) continue;
+            string[] segments = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length > 1 && segments[..^1].Any(seg => SkippedRuntimeDirs.Contains(seg))) continue;
             if (SyncPathHelper.IsRetailMediaFile(file)) continue;
 
             string fileName = Path.GetFileName(file);
+            if (SkippedRuntimeFiles.Contains(fileName)) continue;
             string ext = Path.GetExtension(file);
             if (SkippedRuntimeExts.Contains(ext)) continue;
 

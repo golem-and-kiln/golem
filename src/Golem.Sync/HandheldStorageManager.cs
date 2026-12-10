@@ -11,6 +11,8 @@ public sealed class PlaySettings
     public string ManualBuildHost { get; set; } = "";
     public int ManualBuildPort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
     public string CustomProtonPath { get; set; } = "";
+    public string SelectedProtonVersion { get; set; } = "proton-latest";
+    public string InstalledProtonLatestTag { get; set; } = "";
     public Dictionary<string, bool> PreferProtonByGame { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public bool AutoUpdateOnLaunch { get; set; } = true;
     public string UpdateGitHubRepo { get; set; } = "sheeshfr-mods/golem";
@@ -44,6 +46,7 @@ public sealed class HandheldStorageManager
     public string ArtworkDir { get; }
     public string ControlsDir { get; }
     public string UpdatesDir { get; }
+    public string ProtonRuntimesDir { get; }
     public string PlaySettingsPath { get; }
     public string RomsIndexPath { get; }
     public string UpdateStatePath { get; }
@@ -71,6 +74,7 @@ public sealed class HandheldStorageManager
         ArtworkDir = Path.Combine(RootDir, "artwork");
         ControlsDir = Path.Combine(RootDir, "controls");
         UpdatesDir = Path.Combine(RootDir, ".updates");
+        ProtonRuntimesDir = Path.Combine(RootDir, "proton");
         PlaySettingsPath = Path.Combine(RootDir, "play_settings.json");
         RomsIndexPath = Path.Combine(RomsDir, "roms_index.json");
         UpdateStatePath = Path.Combine(RootDir, "update_state.json");
@@ -96,6 +100,7 @@ public sealed class HandheldStorageManager
         Directory.CreateDirectory(ArtworkDir);
         Directory.CreateDirectory(ControlsDir);
         Directory.CreateDirectory(UpdatesDir);
+        Directory.CreateDirectory(ProtonRuntimesDir);
     }
 
     private void MigrateLegacyFolderLayout()
@@ -237,6 +242,8 @@ public sealed class HandheldStorageManager
                             loaded.UpdateGitHubRepo = "sheeshfr-mods/golem";
                         if (string.IsNullOrWhiteSpace(loaded.UpdateReleaseTag))
                             loaded.UpdateReleaseTag = "golem-play-v0.1.0-beta";
+                        if (string.IsNullOrWhiteSpace(loaded.SelectedProtonVersion))
+                            loaded.SelectedProtonVersion = "proton-latest";
                         Settings = loaded;
                         return loaded;
                     }

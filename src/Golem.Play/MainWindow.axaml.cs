@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private readonly HandheldStorageManager _storage;
     private readonly GolemSyncClient _client;
     private readonly GolemPlayUpdaterService _updater;
+    private readonly ProtonManagerService _protonManager;
     private readonly LocalBuildInfo _currentBuild;
     private readonly GamepadInputService? _gamepad;
     private readonly GameLauncherService? _launcher;
@@ -41,6 +42,11 @@ public partial class MainWindow : Window
     private List<(InstalledGameState Game, CatalogGameItem Catalog)> _pendingGameUpdates = [];
     private List<(InstalledGameState Game, CatalogGameItem Catalog, SaveSyncDirection Direction)> _pendingSaveSyncs = [];
     private CatalogGameItem? _selectedGameCatalogUpdate;
+    private List<ProtonReleaseOption> _availableProtonReleases = [];
+    private ProtonReleaseOption? _pendingProtonPromptOption;
+    private (InstalledGameState Game, bool ForceProton)? _pendingLaunchAfterProtonPrompt;
+    private (InstalledGameState Game, bool ForceProton)? _relaunchGameAfterCompleteOk;
+    private bool _downloadingProton;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private int _activeDetailTab = DetailTabInfo;
     private bool _loadingUi;
@@ -67,6 +73,7 @@ public partial class MainWindow : Window
 
         _client = new GolemSyncClient();
         _updater = new GolemPlayUpdaterService();
+        _protonManager = new ProtonManagerService();
         _currentBuild = AppVersionInfo.LoadCurrent();
         if (!headlessRender)
         {
@@ -208,6 +215,7 @@ public partial class MainWindow : Window
         _server?.Dispose();
         _client.Dispose();
         _updater.Dispose();
+        _protonManager.Dispose();
     }
 
     private void RefreshLibrary()
@@ -1144,7 +1152,13 @@ public partial class MainWindow : Window
     }
 
     private void OnTabSettingsClicked(object? sender, RoutedEventArgs e)
-        => SwitchPage(PageSettings);
+    {
+        SwitchPage(PageSettings);
+        if (_availableProtonReleases.Count == 0 && !_headlessRender)
+        {
+            OnRefreshProtonListClicked(sender, e);
+        }
+    }
 
     private void OnBackToLibraryClicked(object? sender, RoutedEventArgs e)
     {
@@ -1204,11 +1218,23 @@ public partial class MainWindow : Window
 
     private async Task LaunchSelectedAsync(bool forceProton)
     {
-        if (_launching || _selectedGame is null || _launcher is null) return;
+        if (_launching || _downloadingProton || _selectedGame is null || _launcher is null) return;
         InstalledGameState launchedGame = _selectedGame;
+
+        if (GameLauncherService.RequiresProton(launchedGame, forceProton)
+            && ProtonManagerService.ResolveProtonForLaunch(_storage) is null)
+        {
+            await PromptFirstLaunchProtonAsync(launchedGame, forceProton);
+            return;
+        }
+
         _launching = true;
         PlayPrimaryBtn.IsEnabled = false;
         PlayProtonBtn.IsEnabled = false;
+        string prevPlayText = PlayPrimaryBtn.Content?.ToString() ?? "Play";
+        PlayPrimaryBtn.Content = "Running...";
+        StatusFooterText.Text = $"Starting {launchedGame.GameTitle}...";
+
         try
         {
             LaunchResult res = await _launcher.LaunchGameAsync(
@@ -1220,7 +1246,21 @@ public partial class MainWindow : Window
             StatusFooterText.Text = res.Message;
             RefreshLibrary();
 
-            if (_storage.Settings.AutoUpdateOnLaunch)
+            if (res.NeedsProtonDownload)
+            {
+                await PromptFirstLaunchProtonAsync(launchedGame, forceProton);
+                return;
+            }
+
+            if (!res.Success)
+            {
+                ShowPopupModal(
+                    badge: "LAUNCH FAILED",
+                    title: $"Could Not Launch {launchedGame.GameTitle}",
+                    summary: res.Message,
+                    isError: true);
+            }
+            else if (_storage.Settings.AutoUpdateOnLaunch)
             {
                 (string Host, int Port)? target = ResolveBuildTarget();
                 if (target is not null)
@@ -1230,11 +1270,56 @@ public partial class MainWindow : Window
                 }
             }
         }
+        catch (Exception ex)
+        {
+            StatusFooterText.Text = $"Launch error: {ex.Message}";
+            ShowPopupModal("LAUNCH FAILED", $"Could Not Launch {launchedGame.GameTitle}", ex.Message, isError: true);
+        }
         finally
         {
             _launching = false;
+            PlayPrimaryBtn.Content = prevPlayText;
             PlayPrimaryBtn.IsEnabled = true;
             PlayProtonBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task PromptFirstLaunchProtonAsync(InstalledGameState game, bool forceProton)
+    {
+        StatusFooterText.Text = "Proton runtime required. Checking available GE-Proton versions...";
+        try
+        {
+            List<ProtonReleaseOption> versions = await _protonManager.FetchAvailableVersionsAsync();
+            if (versions.Count == 0)
+            {
+                ShowPopupModal(
+                    "PROTON UNAVAILABLE",
+                    "Proton Download Unavailable",
+                    "Could not fetch GE-Proton releases from GitHub. Check your internet connection or set a Custom Proton script path in Settings.",
+                    isError: true);
+                return;
+            }
+
+            ProtonReleaseOption latest = versions[0];
+            _availableProtonReleases = versions;
+            _pendingProtonPromptOption = latest;
+            _pendingLaunchAfterProtonPrompt = (game, forceProton);
+
+            UpdatePromptBadgeText.Text = "PROTON REQUIRED";
+            UpdatePromptTitleText.Text = "Download proton-latest?";
+            UpdatePromptSubtitleText.Text = $"{game.GameTitle} is a Windows build and requires Proton to run on Linux/SteamOS.";
+            UpdatePromptListText.Text = $"• {latest.DisplayName}\n• Installs to: {_storage.ProtonRuntimesDir}\n• Sacred ROMs, Saves & Controls remain untouched.";
+            UpdatePromptInstallBtn.Content = "Download proton-latest";
+            UpdatePromptOverlay.IsVisible = true;
+            UpdatePromptInstallBtn.Focus();
+        }
+        catch (Exception ex)
+        {
+            ShowPopupModal(
+                "PROTON CHECK FAILED",
+                "Could Not Check Proton",
+                $"Failed to reach GE-Proton releases on GitHub: {ex.Message}",
+                isError: true);
         }
     }
 
@@ -1409,17 +1494,177 @@ public partial class MainWindow : Window
         AutoUpdateToggle.IsChecked = _storage.Settings.AutoUpdateOnLaunch;
         _loadingUi = false;
 
-        string? detectedProton = GameLauncherService.DiscoverProtonScript(_storage.Settings.CustomProtonPath);
-        ProtonDetectedText.Text = detectedProton is not null
-            ? $"Detected Proton: {detectedProton}"
-            : OperatingSystem.IsLinux()
-                ? "Proton not found automatically (add Custom Proton path if needed)."
-                : "Running on Windows (native win-x64 mode).";
+        LoadProtonSettingsUi();
         StoragePathsText.Text = $"Sacred Storage Root: {_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free) · ROMs/<game>/ · Saves/<game>/";
 
         var (_, tokenLabel) = GolemPlayUpdaterService.GetGitHubTokenInfo();
         UpdateVersionText.Text = $"Installed Version: v{_currentBuild.Version} · build {_currentBuild.BuildId}";
         UpdateTokenStatusText.Text = $"GitHub Token: {tokenLabel} · Source: {_storage.Settings.UpdateGitHubRepo} ({_storage.Settings.UpdateReleaseTag})";
+    }
+
+    private void LoadProtonSettingsUi()
+    {
+        _loadingUi = true;
+        try
+        {
+            var items = new List<ProtonSelectChoice>
+            {
+                new("proton-latest", string.IsNullOrWhiteSpace(_storage.Settings.InstalledProtonLatestTag)
+                    ? "proton-latest (Auto — downloads on first Windows port launch)"
+                    : $"proton-latest ({_storage.Settings.InstalledProtonLatestTag}) [Installed]")
+            };
+
+            List<InstalledProtonRuntime> installed = ProtonManagerService.ListInstalledRuntimes(_storage);
+            foreach (InstalledProtonRuntime rt in installed)
+            {
+                items.Add(new ProtonSelectChoice(rt.Id, rt.DisplayName));
+            }
+
+            ActiveProtonCombo.ItemsSource = items;
+            string currentSel = _storage.Settings.SelectedProtonVersion;
+            ProtonSelectChoice? match = items.FirstOrDefault(i => string.Equals(i.Id, currentSel, StringComparison.OrdinalIgnoreCase))
+                ?? items[0];
+            ActiveProtonCombo.SelectedItem = match;
+
+            string? resolved = ProtonManagerService.ResolveProtonForLaunch(_storage);
+            ProtonDetectedText.Text = resolved is not null
+                ? $"Active Proton script: {resolved}"
+                : OperatingSystem.IsLinux()
+                    ? "Active Proton: proton-latest (will download automatically on first launch, or pick one above)."
+                    : "Running on Windows (native win-x64). Proton manager ready for pre-downloading Linux/SteamOS runtimes.";
+        }
+        finally
+        {
+            _loadingUi = false;
+        }
+    }
+
+    private sealed record ProtonSelectChoice(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
+    private void OnActiveProtonChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingUi) return;
+        if (ActiveProtonCombo.SelectedItem is ProtonSelectChoice choice)
+        {
+            _storage.Settings.SelectedProtonVersion = choice.Id;
+            _storage.SaveSettings(_storage.Settings);
+            string? resolved = ProtonManagerService.ResolveProtonForLaunch(_storage);
+            ProtonDetectedText.Text = resolved is not null
+                ? $"Active Proton script: {resolved}"
+                : $"Active Proton: {choice.Id} (not downloaded yet).";
+            StatusFooterText.Text = $"Proton runtime set to {choice.Id}.";
+        }
+    }
+
+    private async void OnRefreshProtonListClicked(object? sender, RoutedEventArgs e)
+    {
+        RefreshProtonBtn.IsEnabled = false;
+        ProtonDownloadStatusText.Text = "Fetching available GE-Proton releases from GitHub...";
+        try
+        {
+            _availableProtonReleases = await _protonManager.FetchAvailableVersionsAsync();
+            AvailableProtonCombo.ItemsSource = _availableProtonReleases;
+            if (_availableProtonReleases.Count > 0)
+            {
+                AvailableProtonCombo.SelectedIndex = 0;
+                ProtonDownloadStatusText.Text = $"Found {_availableProtonReleases.Count} GE-Proton x86_64 release(s).";
+            }
+            else
+            {
+                ProtonDownloadStatusText.Text = "No x86_64 GE-Proton releases returned by GitHub.";
+            }
+        }
+        catch (Exception ex)
+        {
+            ProtonDownloadStatusText.Text = $"Failed to fetch Proton list: {ex.Message}";
+        }
+        finally
+        {
+            RefreshProtonBtn.IsEnabled = true;
+        }
+    }
+
+    private async void OnDownloadProtonClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_downloadingProton) return;
+        if (AvailableProtonCombo.SelectedItem is not ProtonReleaseOption opt)
+        {
+            OnRefreshProtonListClicked(sender, e);
+            return;
+        }
+        await InstallProtonReleaseAsync(opt, launchAfter: null);
+    }
+
+    private async Task InstallProtonReleaseAsync(
+        ProtonReleaseOption option,
+        (InstalledGameState Game, bool ForceProton)? launchAfter)
+    {
+        if (_downloadingProton || _shuttingDown) return;
+        _downloadingProton = true;
+        DownloadProtonBtn.IsEnabled = false;
+        RefreshProtonBtn.IsEnabled = false;
+
+        ShowProgressOverlay(
+            $"Downloading {option.TagName}",
+            $"Starting download of {option.AssetName}...",
+            0);
+
+        try
+        {
+            var progress = new Progress<TransferProgress>(p =>
+            {
+                UpdateProgressOverlayState($"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)", p.Percentage);
+                TransferProgressBar.IsVisible = true;
+                TransferProgressBar.Value = p.Percentage;
+                StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
+            });
+
+            InstalledProtonRuntime installed = await _protonManager.DownloadAndInstallAsync(
+                option,
+                _storage,
+                setAsActive: true,
+                progress,
+                msg => Dispatcher.UIThread.Post(() =>
+                {
+                    UpdateProgressOverlayState(msg, UpdateModalProgressBar.Value);
+                    ProtonDownloadStatusText.Text = msg;
+                    StatusFooterText.Text = msg;
+                }));
+
+            LoadProtonSettingsUi();
+            HideProgressOverlay();
+            ProtonDownloadStatusText.Text = $"Installed {installed.DisplayName}.";
+
+            if (launchAfter is not null)
+            {
+                _relaunchGameAfterCompleteOk = launchAfter;
+                ShowUpdateCompletePopup(
+                    "Proton Installed",
+                    $"• Downloaded & verified {option.TagName}\n• Ready to launch {launchAfter.Value.Game.GameTitle}\n\nClick Okay to start the game.");
+            }
+            else
+            {
+                ShowUpdateCompletePopup(
+                    "Proton Download Complete",
+                    $"• Installed {installed.DisplayName}\n• Path: {installed.ProtonScriptPath}\n• Active Proton runtime updated.");
+            }
+        }
+        catch (Exception ex)
+        {
+            HideProgressOverlay();
+            ProtonDownloadStatusText.Text = $"Proton download failed: {ex.Message}";
+            ShowPopupModal("PROTON FAILED", "Proton Download Failed", ex.Message, isError: true);
+        }
+        finally
+        {
+            TransferProgressBar.IsVisible = false;
+            _downloadingProton = false;
+            DownloadProtonBtn.IsEnabled = true;
+            RefreshProtonBtn.IsEnabled = true;
+        }
     }
 
     private void UpdateDevModeUi()
@@ -1541,19 +1786,42 @@ public partial class MainWindow : Window
     private async void OnPromptInstallClicked(object? sender, RoutedEventArgs e)
     {
         UpdatePromptOverlay.IsVisible = false;
+        if (_pendingProtonPromptOption is not null)
+        {
+            ProtonReleaseOption opt = _pendingProtonPromptOption;
+            var launchAfter = _pendingLaunchAfterProtonPrompt;
+            _pendingProtonPromptOption = null;
+            _pendingLaunchAfterProtonPrompt = null;
+            await InstallProtonReleaseAsync(opt, launchAfter);
+            return;
+        }
         await ExecuteAllPendingUpdatesAsync();
     }
 
     private void OnPromptCancelClicked(object? sender, RoutedEventArgs e)
     {
         UpdatePromptOverlay.IsVisible = false;
+        if (_pendingProtonPromptOption is not null)
+        {
+            _pendingProtonPromptOption = null;
+            _pendingLaunchAfterProtonPrompt = null;
+            StatusFooterText.Text = "Proton download cancelled. Download proton-latest in Settings or try again.";
+            return;
+        }
         StatusFooterText.Text = "Updates postponed. Click Install Updates anytime in Settings.";
     }
 
-    private void OnUpdateCompleteOkClicked(object? sender, RoutedEventArgs e)
+    private async void OnUpdateCompleteOkClicked(object? sender, RoutedEventArgs e)
     {
         UpdateCompleteOverlay.IsVisible = false;
         StatusFooterText.Text = "Ready.";
+        if (_relaunchGameAfterCompleteOk is not null)
+        {
+            var pending = _relaunchGameAfterCompleteOk.Value;
+            _relaunchGameAfterCompleteOk = null;
+            _selectedGame = pending.Game;
+            await LaunchSelectedAsync(pending.ForceProton);
+        }
     }
 
     private void OnDismissUpdateBannerClicked(object? sender, RoutedEventArgs e)
@@ -1746,6 +2014,12 @@ public partial class MainWindow : Window
 
     private void ShowUpdatePromptModal(List<string> summaryLines)
     {
+        _pendingProtonPromptOption = null;
+        _pendingLaunchAfterProtonPrompt = null;
+        UpdatePromptBadgeText.Text = "UPDATE AVAILABLE";
+        UpdatePromptTitleText.Text = "Updates Available";
+        UpdatePromptSubtitleText.Text = "Would you like to download and install the following updated version(s)?";
+        UpdatePromptInstallBtn.Content = "Download & Install";
         UpdatePromptListText.Text = string.Join("\n", summaryLines);
         UpdatePromptOverlay.IsVisible = true;
         UpdatePromptInstallBtn.Focus();
@@ -1947,7 +2221,16 @@ public partial class MainWindow : Window
         => UpdateProgressOverlay.IsVisible = false;
 
     private void ShowUpdateCompletePopup(string title, string summary)
+        => ShowPopupModal("COMPLETE", title, summary, isError: false);
+
+    private void ShowPopupModal(string badge, string title, string summary, bool isError)
     {
+        UpdateCompleteBox.BorderBrush = Brush.Parse(isError ? "#EF4444" : "#10B981");
+        UpdateCompletePill.Background = Brush.Parse(isError ? "#B91C1C" : "#059669");
+        UpdateCompleteBadgeText.Text = badge;
+        UpdateCompleteBadgeText.Foreground = Brush.Parse(isError ? "#FEE2E2" : "#ECFDF5");
+        UpdateCompleteOkBtn.Background = Brush.Parse(isError ? "#DC2626" : "#059669");
+        UpdateCompleteOkBtn.BorderBrush = Brush.Parse(isError ? "#EF4444" : "#10B981");
         UpdateCompleteTitleText.Text = title;
         UpdateCompleteSummaryText.Text = summary;
         UpdateCompleteOverlay.IsVisible = true;

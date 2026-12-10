@@ -638,8 +638,37 @@
           </Border>
 
           <Border Background="#12141B" BorderBrush="#232734" BorderThickness="1" CornerRadius="10" Padding="18">
-            <StackPanel Spacing="10">
-              <TextBlock Text="PROTON &amp; SACRED STORAGE PATHS" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
+            <StackPanel Spacing="12">
+              <TextBlock Text="PROTON RUNTIME &amp; SACRED STORAGE" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
+              <Grid ColumnDefinitions="*,100" Margin="0,2,0,0">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                  <TextBlock Text="Active Proton Version (Linux / SteamOS Windows builds)" FontSize="12" Foreground="#CBD5E1" />
+                  <ComboBox x:Name="ActiveProtonCombo"
+                            HorizontalAlignment="Stretch"
+                            SelectionChanged="OnActiveProtonChanged" />
+                </StackPanel>
+                <Button x:Name="RefreshProtonBtn"
+                        Grid.Column="1"
+                        Classes="secondaryActionBtn"
+                        VerticalAlignment="Bottom"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center"
+                        Content="Refresh"
+                        Click="OnRefreshProtonListClicked" />
+              </Grid>
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                  <TextBlock Text="Download Proton Version (GE-Proton — proton-latest or alternative)" FontSize="12" Foreground="#CBD5E1" />
+                  <ComboBox x:Name="AvailableProtonCombo" HorizontalAlignment="Stretch" />
+                </StackPanel>
+                <Button x:Name="DownloadProtonBtn"
+                        Grid.Column="1"
+                        Classes="primaryActionBtn"
+                        VerticalAlignment="Bottom"
+                        Content="Download &amp; Use"
+                        Click="OnDownloadProtonClicked" />
+              </Grid>
+              <TextBlock x:Name="ProtonDownloadStatusText" Text="Default: proton-latest (required on first Windows port launch)." FontSize="11.5" Foreground="#94A3B8" TextWrapping="Wrap" />
               <StackPanel Spacing="4">
                 <TextBlock Text="Custom Proton Script Override (optional, Linux only)" FontSize="12" Foreground="#CBD5E1" />
                 <TextBox x:Name="CustomProtonBox" Classes="playInput" Watermark="Auto-detected if left blank" />
@@ -791,14 +820,16 @@
         <StackPanel Spacing="14">
           <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
             <Border Background="#1D4ED8" CornerRadius="5" Padding="9,3">
-              <TextBlock Text="UPDATE AVAILABLE" FontSize="10.5" FontWeight="ExtraBold" Foreground="#EFF6FF" />
+              <TextBlock x:Name="UpdatePromptBadgeText" Text="UPDATE AVAILABLE" FontSize="10.5" FontWeight="ExtraBold" Foreground="#EFF6FF" />
             </Border>
-            <TextBlock Text="Updates Available"
+            <TextBlock x:Name="UpdatePromptTitleText"
+                       Text="Updates Available"
                        FontSize="18"
                        FontWeight="Bold"
                        Foreground="#F8FAFC" />
           </StackPanel>
-          <TextBlock Text="Would you like to download and install the following updated version(s)?"
+          <TextBlock x:Name="UpdatePromptSubtitleText"
+                     Text="Would you like to download and install the following updated version(s)?"
                      FontSize="13"
                      Foreground="#CBD5E1"
                      TextWrapping="Wrap" />
@@ -835,7 +866,8 @@
             Background="#B8000000"
             IsVisible="False"
             ZIndex="102">
-      <Border Background="#141824"
+      <Border x:Name="UpdateCompleteBox"
+              Background="#141824"
               BorderBrush="#10B981"
               BorderThickness="1.5"
               CornerRadius="12"
@@ -845,8 +877,8 @@
               VerticalAlignment="Center">
         <StackPanel Spacing="14">
           <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-            <Border Background="#059669" CornerRadius="5" Padding="9,3">
-              <TextBlock Text="COMPLETE" FontSize="10.5" FontWeight="ExtraBold" Foreground="#ECFDF5" />
+            <Border x:Name="UpdateCompletePill" Background="#059669" CornerRadius="5" Padding="9,3">
+              <TextBlock x:Name="UpdateCompleteBadgeText" Text="COMPLETE" FontSize="10.5" FontWeight="ExtraBold" Foreground="#ECFDF5" />
             </Border>
             <TextBlock x:Name="UpdateCompleteTitleText"
                        Text="Update Complete"

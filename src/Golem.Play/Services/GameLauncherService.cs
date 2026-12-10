@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Golem.Sync;
 
 namespace Golem.Play.Services;
@@ -7,6 +9,7 @@ namespace Golem.Play.Services;
 public sealed class LaunchResult
 {
     public bool Success { get; set; }
+    public bool NeedsProtonDownload { get; set; }
     public string LaunchMode { get; set; } = "";
     public int ExitCode { get; set; }
     public string Message { get; set; } = "";
@@ -22,6 +25,23 @@ public sealed class GameLauncherService
     {
         _storage = storage;
         _gamepad = gamepad;
+    }
+
+    public static bool RequiresProton(InstalledGameState game, bool forceProton)
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        bool useNative = !forceProton && game.HasLinuxBinary;
+        return !useNative && game.HasWindowsBinary;
+    }
+
+    public static string ToProtonPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return path;
+        if (path.StartsWith('/'))
+        {
+            return "Z:" + path.Replace('/', '\\');
+        }
+        return path;
     }
 
     public static string? DiscoverProtonScript(string? customProtonPath)
@@ -123,13 +143,14 @@ public sealed class GameLauncherService
         string? protonScript = null;
         if (useProton)
         {
-            protonScript = DiscoverProtonScript(_storage.Settings.CustomProtonPath);
+            protonScript = ProtonManagerService.ResolveProtonForLaunch(_storage);
             if (string.IsNullOrWhiteSpace(protonScript))
             {
                 return new LaunchResult
                 {
                     Success = false,
-                    Message = "Could not locate Steam Proton. Set a custom Proton script path in Settings or push a linux-x64 build."
+                    NeedsProtonDownload = true,
+                    Message = $"Proton runtime ('{_storage.Settings.SelectedProtonVersion}') is required to launch {game.GameTitle} on Linux/SteamOS."
                 };
             }
         }
@@ -138,9 +159,16 @@ public sealed class GameLauncherService
         string inGameReportsDir = _storage.GetGameInGameReportsDir(game.GameId);
         string settingsFile = _storage.GetGameSettingsFile(game.GameId);
 
-        // Apply per-game Golem Play controls into settings.json before launch
+        string effectiveRomPath = useProton && !string.IsNullOrWhiteSpace(romPath) ? ToProtonPath(romPath) : (romPath ?? "");
+        string effectiveMemcardDir = useProton ? ToProtonPath(memcardDir) : memcardDir;
+
+        // Apply per-game Golem Play controls + rom_path into settings.json before launch
         GameControlsConfig controlsCfg = _storage.LoadOrCreateControls(game.GameId, game.Platform);
         PortControlsTranslator.ApplyControlsToSettingsJson(settingsFile, controlsCfg);
+        if (!string.IsNullOrWhiteSpace(effectiveRomPath))
+        {
+            UpdateSettingsRomPath(settingsFile, effectiveRomPath);
+        }
 
         // Ports resolve userdata/ relative to the directory containing the executable (or its parent).
         string targetExe = useLinuxNative ? linuxExe! : winExe!;
@@ -156,15 +184,15 @@ public sealed class GameLauncherService
         onStatus?.Invoke($"Launching {game.GameTitle} ({game.ActiveVersion}) via {launchMode}...");
 
         var args = new List<string>();
-        if (!string.IsNullOrWhiteSpace(romPath))
+        if (!string.IsNullOrWhiteSpace(effectiveRomPath))
         {
             args.Add(string.IsNullOrWhiteSpace(manifest.RomArgFlag) ? "--rom" : manifest.RomArgFlag);
-            args.Add(romPath);
+            args.Add(effectiveRomPath);
         }
         if (!string.IsNullOrWhiteSpace(manifest.MemcardArgFlag))
         {
             args.Add(manifest.MemcardArgFlag);
-            args.Add(memcardDir);
+            args.Add(effectiveMemcardDir);
         }
         foreach (string extra in manifest.ExtraArgs)
         {
@@ -175,24 +203,42 @@ public sealed class GameLauncherService
         {
             WorkingDirectory = exeDir,
             UseShellExecute = false,
-            RedirectStandardOutput = developerMode,
-            RedirectStandardError = developerMode,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
             CreateNoWindow = false
         };
 
         if (useProton)
         {
-            psi.FileName = protonScript!;
-            psi.ArgumentList.Add("run");
-            psi.ArgumentList.Add(winExe!);
+            string prefixDir = _storage.GetProtonPrefixDir(game.GameId);
+            Directory.CreateDirectory(prefixDir);
+
+            string? sniperEntry = ProtonManagerService.DiscoverSteamLinuxRuntimeSniper();
+            if (!string.IsNullOrWhiteSpace(sniperEntry))
+            {
+                psi.FileName = sniperEntry;
+                psi.ArgumentList.Add("--verb=waitforexitandrun");
+                psi.ArgumentList.Add("--");
+                psi.ArgumentList.Add(protonScript!);
+                psi.ArgumentList.Add("waitforexitandrun");
+                psi.ArgumentList.Add(winExe!);
+            }
+            else
+            {
+                psi.FileName = "python3";
+                psi.ArgumentList.Add(protonScript!);
+                psi.ArgumentList.Add("waitforexitandrun");
+                psi.ArgumentList.Add(winExe!);
+            }
             foreach (string a in args) psi.ArgumentList.Add(a);
 
-            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string steamClient = Directory.Exists(Path.Combine(home, ".steam", "steam"))
-                ? Path.Combine(home, ".steam", "steam")
-                : Path.Combine(home, ".local", "share", "Steam");
-            psi.Environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = steamClient;
-            psi.Environment["STEAM_COMPAT_DATA_PATH"] = _storage.GetProtonPrefixDir(game.GameId);
+            psi.Environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = ProtonManagerService.DiscoverSteamClientRoot();
+            psi.Environment["STEAM_COMPAT_DATA_PATH"] = prefixDir;
+            psi.Environment["STEAM_COMPAT_APP_ID"] = "0";
+            psi.Environment["SteamAppId"] = "0";
+            psi.Environment["SteamGameId"] = "0";
+            psi.Environment["PROTON_LOG"] = developerMode ? "1" : "0";
+            psi.Environment["WINEDEBUG"] = developerMode ? "" : "-all";
         }
         else
         {
@@ -201,66 +247,58 @@ public sealed class GameLauncherService
         }
 
         string logPath = _storage.GetGameLogPath(game.GameId);
-        if (developerMode)
-        {
-            AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} ===");
-        }
+        AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
 
         _gamepad.Pause();
         int exitCode = -1;
+        var outputTail = new List<string>(16);
         try
         {
             using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
             var logGate = new object();
-            if (developerMode)
+            proc.OutputDataReceived += (_, e) =>
             {
-                proc.OutputDataReceived += (_, e) =>
+                if (string.IsNullOrEmpty(e.Data)) return;
+                lock (logGate)
                 {
-                    if (!string.IsNullOrEmpty(e.Data))
-                    {
-                        lock (logGate) AppendLogLine(logPath, e.Data);
-                    }
-                };
-                proc.ErrorDataReceived += (_, e) =>
+                    AppendLogLine(logPath, e.Data);
+                    if (outputTail.Count >= 12) outputTail.RemoveAt(0);
+                    outputTail.Add(e.Data);
+                }
+            };
+            proc.ErrorDataReceived += (_, e) =>
+            {
+                if (string.IsNullOrEmpty(e.Data)) return;
+                lock (logGate)
                 {
-                    if (!string.IsNullOrEmpty(e.Data))
-                    {
-                        lock (logGate) AppendLogLine(logPath, $"[stderr] {e.Data}");
-                    }
-                };
-            }
+                    AppendLogLine(logPath, $"[stderr] {e.Data}");
+                    if (outputTail.Count >= 12) outputTail.RemoveAt(0);
+                    outputTail.Add(e.Data);
+                }
+            };
 
             if (!proc.Start())
             {
                 return new LaunchResult { Success = false, LaunchMode = launchMode, Message = "Process failed to start." };
             }
 
-            if (developerMode)
-            {
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-            }
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
 
             await proc.WaitForExitAsync(ct).ConfigureAwait(false);
             exitCode = proc.ExitCode;
 
-            if (developerMode)
-            {
-                AppendLogLine(logPath, $"=== Session End {DateTime.UtcNow:O} | ExitCode={exitCode} ===");
-            }
+            AppendLogLine(logPath, $"=== Session End {DateTime.UtcNow:O} | ExitCode={exitCode} ===");
         }
         catch (Exception ex)
         {
-            if (developerMode)
-            {
-                AppendLogLine(logPath, $"[FATAL] Launch exception: {ex.Message}");
-            }
+            AppendLogLine(logPath, $"[FATAL] Launch exception: {ex.Message}");
             return new LaunchResult
             {
                 Success = false,
                 LaunchMode = launchMode,
                 ExitCode = exitCode,
-                Message = $"Launch failed: {ex.Message}"
+                Message = $"Launch failed ({launchMode}): {ex.Message}"
             };
         }
         finally
@@ -293,6 +331,7 @@ public sealed class GameLauncherService
             }
         }
 
+        string tailDetail = outputTail.Count > 0 ? $"\n\nLast output:\n{string.Join("\n", outputTail)}" : "";
         return new LaunchResult
         {
             Success = exitCode == 0,
@@ -301,7 +340,7 @@ public sealed class GameLauncherService
             NewInGameReports = newReports,
             Message = exitCode == 0
                 ? $"Exited cleanly ({launchMode})."
-                : $"Exited with code {exitCode} ({launchMode})."
+                : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}"
         };
     }
 
@@ -342,10 +381,7 @@ public sealed class GameLauncherService
             if (File.Exists(sacredSettingsFile))
             {
                 string localSettings = Path.Combine(ud, "settings.json");
-                if (!File.Exists(localSettings))
-                {
-                    File.Copy(sacredSettingsFile, localSettings, overwrite: true);
-                }
+                File.Copy(sacredSettingsFile, localSettings, overwrite: true);
             }
         }
 
@@ -452,6 +488,35 @@ public sealed class GameLauncherService
                 File.Copy(file, dest, overwrite: true);
                 File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(file));
             }
+        }
+    }
+
+    private static void UpdateSettingsRomPath(string settingsPath, string romPath)
+    {
+        try
+        {
+            JsonObject root;
+            if (File.Exists(settingsPath))
+            {
+                root = JsonNode.Parse(File.ReadAllText(settingsPath)) as JsonObject ?? new JsonObject();
+            }
+            else
+            {
+                root = new JsonObject();
+            }
+
+            root["rom_path"] = romPath;
+
+            Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+            using var ms = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
+            {
+                root.WriteTo(writer);
+            }
+            File.WriteAllBytes(settingsPath, ms.ToArray());
+        }
+        catch
+        {
         }
     }
 
