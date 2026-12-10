@@ -16,6 +16,8 @@ public static class SaveStagingManager
         string platform,
         string sourceDevice,
         string destZipPath,
+        int saveRevision = 0,
+        int baseRevision = 0,
         CancellationToken ct = default)
     {
         Directory.CreateDirectory(memcardDir);
@@ -31,6 +33,9 @@ public static class SaveStagingManager
             GameTitle = gameTitle,
             Platform = platform,
             SourceDevice = sourceDevice,
+            SaveRevision = saveRevision,
+            BaseRevision = baseRevision,
+            CompositeSha256 = SaveRevisionTracker.ComputeCompositeSha256(memcardDir),
             CreatedUtc = DateTime.UtcNow
         };
 
@@ -82,6 +87,9 @@ public static class SaveStagingManager
         string fallbackGameId,
         string fallbackGameTitle = "",
         string fallbackPlatform = "",
+        SaveRevisionState? localRevisionState = null,
+        string? localRevisionStatePath = null,
+        string incomingOrigin = "Golem",
         CancellationToken ct = default)
     {
         Directory.CreateDirectory(liveMemcardDir);
@@ -151,6 +159,54 @@ public static class SaveStagingManager
         var diffs = new List<SaveFileDiff>();
         bool allIdentical = true;
         bool safeToAutoPromote = true;
+        bool? revisionDecision = null;
+        string? revisionReason = null;
+
+        if (incomingManifest is not null && incomingManifest.SaveRevision > 0 && localRevisionState is not null)
+        {
+            string localComp = !string.IsNullOrEmpty(localRevisionState.CompositeSha256)
+                ? localRevisionState.CompositeSha256
+                : SaveRevisionTracker.ComputeCompositeSha256(liveMemcardDir);
+            string incComp = !string.IsNullOrEmpty(incomingManifest.CompositeSha256)
+                ? incomingManifest.CompositeSha256
+                : SaveRevisionTracker.ComputeCompositeSha256(payloadDir);
+
+            if (!string.IsNullOrEmpty(localComp) && !string.IsNullOrEmpty(incComp)
+                && string.Equals(localComp, incComp, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(localRevisionStatePath))
+                {
+                    SaveRevisionTracker.RecordSyncedState(liveMemcardDir, localRevisionStatePath, gameId, Math.Max(localRevisionState.Revision, incomingManifest.SaveRevision), incomingOrigin);
+                }
+                TryDeleteDir(stageDir);
+                return new SaveSyncResponse
+                {
+                    Status = SaveSyncStatus.Identical,
+                    GameId = gameId,
+                    Message = $"Saves already match (r{localRevisionState.Revision})."
+                };
+            }
+
+            bool localUnmodifiedSinceSync = localRevisionState.Revision <= localRevisionState.LastSyncedRevision;
+            if (localFiles.Count == 0
+                || (incomingManifest.SaveRevision > localRevisionState.Revision
+                    && (localUnmodifiedSinceSync || incomingManifest.BaseRevision >= localRevisionState.Revision)))
+            {
+                revisionDecision = true;
+                revisionReason = $"Incoming save revision r{incomingManifest.SaveRevision} supersedes local r{localRevisionState.Revision}";
+            }
+            else if (localRevisionState.Revision > incomingManifest.SaveRevision
+                     && incomingManifest.SaveRevision <= localRevisionState.LastSyncedRevision)
+            {
+                revisionDecision = false;
+                revisionReason = $"Local save revision r{localRevisionState.Revision} is ahead of incoming r{incomingManifest.SaveRevision}";
+            }
+            else
+            {
+                revisionDecision = false;
+                revisionReason = $"Concurrent offline edits (local r{localRevisionState.Revision}, incoming r{incomingManifest.SaveRevision})";
+            }
+        }
 
         if (incomingFiles.Count == 0 && localFiles.Count > 0)
         {
@@ -238,10 +294,20 @@ public static class SaveStagingManager
             };
         }
 
+        if (revisionDecision.HasValue)
+        {
+            safeToAutoPromote = revisionDecision.Value;
+        }
+
         if (safeToAutoPromote)
         {
             string? backupDir = localFiles.Count > 0 ? BackupDirectory(liveMemcardDir, backupRoot, stamp) : null;
             PromoteFiles(payloadDir, liveMemcardDir, incomingFiles);
+            int syncedRev = incomingManifest?.SaveRevision ?? (localRevisionState?.Revision ?? 0) + 1;
+            if (!string.IsNullOrWhiteSpace(localRevisionStatePath))
+            {
+                SaveRevisionTracker.RecordSyncedState(liveMemcardDir, localRevisionStatePath, gameId, Math.Max(1, syncedRev), incomingOrigin);
+            }
             TryDeleteDir(stageDir);
             return new SaveSyncResponse
             {
@@ -249,9 +315,11 @@ public static class SaveStagingManager
                 GameId = gameId,
                 FilesUpdated = incomingFiles.Count,
                 BackupDir = backupDir,
-                Message = backupDir is null
-                    ? $"Promoted {incomingFiles.Count} save file(s)."
-                    : $"Incoming saves were strictly newer — backed up local saves and promoted {incomingFiles.Count} file(s)."
+                Message = revisionReason is not null
+                    ? $"{revisionReason} — promoted {incomingFiles.Count} save file(s)."
+                    : backupDir is null
+                        ? $"Promoted {incomingFiles.Count} save file(s)."
+                        : $"Incoming saves were strictly newer — backed up local saves and promoted {incomingFiles.Count} file(s)."
             };
         }
 
@@ -264,7 +332,9 @@ public static class SaveStagingManager
             Platform = platform,
             SourceDevice = incomingManifest?.SourceDevice ?? "Remote",
             ReceivedUtc = DateTime.UtcNow.ToString("O"),
-            Summary = $"{diffs.Count} save difference(s) require confirmation before overwriting local saves.",
+            Summary = revisionReason is not null
+                ? $"{revisionReason}. Confirmation required before overwriting local saves."
+                : $"{diffs.Count} save difference(s) require confirmation before overwriting local saves.",
             Diffs = diffs
         };
 

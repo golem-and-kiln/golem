@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Golem.Sync;
 
-public sealed record SaveLocationInfo(string MemcardDir, string StagingDir, string BackupDir, string GameTitle, string Platform);
+public sealed record SaveLocationInfo(string MemcardDir, string StagingDir, string BackupDir, string RevisionStatePath, string GameTitle, string Platform);
 
 public sealed record BugBundleReceiveRequest(string GameId, string GameTitle, string FileName, Stream Body);
 
@@ -204,12 +204,16 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     await ctx.Request.Body.CopyToAsync(fs, ct).ConfigureAwait(false);
                 }
 
+                SaveRevisionState localRev = storage.RefreshSaveRevision(safeId, "Golem Play");
                 SaveSyncResponse response = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
                     tmpZip,
                     storage.GetGameMemcardDir(safeId),
                     storage.GetGameStagingDir(safeId),
                     storage.GetGameBackupDir(safeId),
                     safeId,
+                    localRevisionState: localRev,
+                    localRevisionStatePath: storage.GetSaveRevisionPath(safeId),
+                    incomingOrigin: "Golem",
                     ct: ct).ConfigureAwait(false);
 
                 if (response.Status == SaveSyncStatus.AutoPromoted)
@@ -234,6 +238,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             InstalledGameState? game = storage.GetInstalledGames()
                 .FirstOrDefault(g => string.Equals(g.GameId, safeId, StringComparison.OrdinalIgnoreCase));
             string memcardDir = storage.GetGameMemcardDir(safeId);
+            SaveRevisionState revState = storage.RefreshSaveRevision(safeId, "Golem Play");
             string tmpZip = Path.Combine(storage.SavesStagingDir, $".outgoing_{Guid.NewGuid():N}.zip");
             await SaveStagingManager.CreateSaveZipAsync(
                 memcardDir,
@@ -242,6 +247,8 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                 game?.Platform ?? "",
                 storage.Settings.DeviceAlias,
                 tmpZip,
+                revState.Revision,
+                revState.LastSyncedRevision,
                 ct).ConfigureAwait(false);
 
             byte[] bytes = await File.ReadAllBytesAsync(tmpZip, ct).ConfigureAwait(false);
@@ -325,6 +332,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             }
 
             Directory.CreateDirectory(loc.StagingDir);
+            SaveRevisionState revState = SaveRevisionTracker.RefreshAndGetState(loc.MemcardDir, loc.RevisionStatePath, gameId, "Golem");
             string tmpZip = Path.Combine(loc.StagingDir, $".outgoing_{Guid.NewGuid():N}.zip");
             try
             {
@@ -335,6 +343,8 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     loc.Platform,
                     _infoFactory().Alias,
                     tmpZip,
+                    revState.Revision,
+                    revState.LastSyncedRevision,
                     ct).ConfigureAwait(false);
 
                 byte[] bytes = await File.ReadAllBytesAsync(tmpZip, ct).ConfigureAwait(false);
@@ -364,6 +374,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     await ctx.Request.Body.CopyToAsync(fs, ct).ConfigureAwait(false);
                 }
 
+                SaveRevisionState localRev = SaveRevisionTracker.RefreshAndGetState(loc.MemcardDir, loc.RevisionStatePath, gameId, "Golem");
                 SaveSyncResponse response = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
                     tmpZip,
                     loc.MemcardDir,
@@ -372,6 +383,9 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     gameId,
                     loc.GameTitle,
                     loc.Platform,
+                    localRev,
+                    loc.RevisionStatePath,
+                    "Golem Play",
                     ct).ConfigureAwait(false);
 
                 ActivityLog?.Invoke($"Received saves for {loc.GameTitle}: {response.Status} — {response.Message}");

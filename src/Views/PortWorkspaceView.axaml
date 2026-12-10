@@ -42,6 +42,20 @@
                        FontWeight="Bold"
                        Foreground="#6EE7B7" />
           </Border>
+          <Border x:Name="PortVersionBadgeBorder"
+                  Background="#172554"
+                  BorderBrush="#3B82F6"
+                  BorderThickness="1"
+                  CornerRadius="5"
+                  Padding="8,2"
+                  VerticalAlignment="Center"
+                  IsVisible="False">
+            <TextBlock x:Name="PortVersionBadgeText"
+                       Text="v1.0.0"
+                       FontSize="10.5"
+                       FontWeight="Bold"
+                       Foreground="#93C5FD" />
+          </Border>
           <Button x:Name="ModdedPillBtn"
                   Background="Transparent"
                   BorderThickness="0"
@@ -223,7 +237,7 @@
         </Style>
       </TabControl.Styles>
 
-      <!-- Tab 0: General (placeholder for upcoming general settings) -->
+      <!-- Tab 0: General (Port Version & Release Label) -->
       <TabItem Header="General">
         <Border Background="#13151D"
                 BorderBrush="#252834"
@@ -231,12 +245,48 @@
                 CornerRadius="7"
                 Padding="16,14"
                 Margin="0,6,0,0">
-          <StackPanel Spacing="6" VerticalAlignment="Top">
-            <TextBlock Text="GENERAL PORT SETTINGS" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
-            <TextBlock Text="General launch and port behavior options will live here."
+          <StackPanel Spacing="12" VerticalAlignment="Top" MaxWidth="620" HorizontalAlignment="Left">
+            <TextBlock Text="PC PORT VERSION &amp; RELEASE LABEL" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
+            <TextBlock Text="Label the version of this PC port so Golem Play automatically detects when an updated build is available."
                        FontSize="12"
                        Foreground="#CBD5E1"
                        TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+              <TextBox x:Name="PortVersionBox"
+                       Width="150"
+                       Watermark="1.0.0"
+                       FontSize="13" />
+              <Button x:Name="BumpPatchBtn"
+                      Classes="secondaryPillBtn"
+                      Content="+0.0.1"
+                      Click="OnBumpPatchClicked" />
+              <Button x:Name="BumpMinorBtn"
+                      Classes="secondaryPillBtn"
+                      Content="+0.1.0"
+                      Click="OnBumpMinorClicked" />
+              <Button x:Name="BumpMajorBtn"
+                      Classes="secondaryPillBtn"
+                      Content="+1.0.0"
+                      Click="OnBumpMajorClicked" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+              <TextBlock Text="Release Notes (optional, shown in Golem Play update prompt)" FontSize="11.5" Foreground="#94A3B8" />
+              <TextBox x:Name="PortVersionNotesBox"
+                       Width="480"
+                       HorizontalAlignment="Left"
+                       Watermark="e.g. Fixed shadow rendering and SteamOS controller layout" />
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+              <Button x:Name="SavePortVersionBtn"
+                      Classes="primaryPillBtn"
+                      Content="Save Version"
+                      Click="OnSavePortVersionClicked" />
+              <TextBlock x:Name="PortVersionStatusText"
+                         Text=""
+                         FontSize="11.5"
+                         Foreground="#6EE7B7"
+                         VerticalAlignment="Center" />
+            </StackPanel>
           </StackPanel>
         </Border>
       </TabItem>

@@ -240,6 +240,8 @@ public partial class HandheldWorkspaceView : UserControl
             topRow.Children.Add(leftTitle);
 
             var badgesPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            PortVersionInfo portVer = PortVersionService.LoadOrDefault(proj.Snapshot.PcPortDir);
+            badgesPanel.Children.Add(MakePill(PortVersionService.FormatDisplay(portVer.Version), "#1E293B", "#475569", "#E2E8F0"));
             if (!string.IsNullOrWhiteSpace(targets.LinuxExePath))
             {
                 badgesPanel.Children.Add(MakePill("linux-x64", "#064E3B", "#10B981", "#6EE7B7"));
@@ -458,7 +460,8 @@ public partial class HandheldWorkspaceView : UserControl
         string tmpZip = Path.Combine(Path.GetTempPath(), $"golem_rc_{Guid.NewGuid():N}.zip");
         try
         {
-            string version = $"rc-{DateTime.Now:yyyyMMdd-HHmmss}";
+            PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
+            string version = PortVersionService.FormatDisplay(portVer.Version);
             StatusText.Text = $"Packing RC bundle for {proj.Snapshot.Title} ({version})...";
             AppendLog($"Packing RC bundle for {proj.Snapshot.Title} ({version})...");
 
@@ -478,7 +481,9 @@ public partial class HandheldWorkspaceView : UserControl
                 includeMods: IncludeModsCheck.IsChecked == true,
                 metadata: meta,
                 coverImagePath: coverPath,
-                heroImagePath: heroPath);
+                heroImagePath: heroPath,
+                portVersion: portVer.Version,
+                versionNotes: portVer.Notes);
 
             var progress = new Progress<TransferProgress>(p =>
             {
@@ -565,13 +570,17 @@ public partial class HandheldWorkspaceView : UserControl
         {
             string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
             string memcardDir = Path.Combine(proj.Snapshot.PcPortDir, "userdata", "memcard");
+            string revStatePath = Path.Combine(proj.Snapshot.PcPortDir, "userdata", "save_revision.json");
+            SaveRevisionState revState = SaveRevisionTracker.RefreshAndGetState(memcardDir, revStatePath, gameId, "Golem");
             await SaveStagingManager.CreateSaveZipAsync(
                 memcardDir,
                 gameId,
                 proj.Snapshot.Title,
                 proj.Snapshot.PlatformId,
                 _syncService.GetDeviceAlias(),
-                tmpZip);
+                tmpZip,
+                revState.Revision,
+                revState.LastSyncedRevision);
 
             SaveSyncResponse? resp = await _syncService.Client.PushSavesAsync(target.Value.Host, target.Value.Port, gameId, tmpZip);
             string msg = resp is null ? "Saves pushed." : $"Handheld Save Sync: {resp.Status} — {resp.Message}";
@@ -608,14 +617,20 @@ public partial class HandheldWorkspaceView : UserControl
             await _syncService.Client.PullSavesAsync(target.Value.Host, target.Value.Port, gameId, tmpZip);
 
             string portDir = proj.Snapshot.PcPortDir;
+            string memcardDir = Path.Combine(portDir, "userdata", "memcard");
+            string revStatePath = Path.Combine(portDir, "userdata", "save_revision.json");
+            SaveRevisionState localRev = SaveRevisionTracker.RefreshAndGetState(memcardDir, revStatePath, gameId, "Golem");
             SaveSyncResponse resp = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
                 tmpZip,
-                Path.Combine(portDir, "userdata", "memcard"),
+                memcardDir,
                 Path.Combine(portDir, "userdata", "saves_staging"),
                 Path.Combine(portDir, "userdata", "saves_backup"),
                 gameId,
                 proj.Snapshot.Title,
-                proj.Snapshot.PlatformId);
+                proj.Snapshot.PlatformId,
+                localRev,
+                revStatePath,
+                "Golem Play");
 
             StatusText.Text = $"PC Save Pull: {resp.Status} — {resp.Message}";
             AppendLog(StatusText.Text);

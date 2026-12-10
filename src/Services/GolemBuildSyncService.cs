@@ -234,6 +234,15 @@ public sealed class GolemBuildSyncService : IDisposable
 
             (string? coverPath, string? heroPath) = ResolveArtworkPaths(entry, proj);
             GameMetadataPayload? meta = BuildMetadataPayload(entry, proj);
+            PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
+            string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
+            SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
+                ? SaveRevisionTracker.RefreshAndGetState(
+                    Path.Combine(portDir, "userdata", "memcard"),
+                    Path.Combine(portDir, "userdata", "save_revision.json"),
+                    gameId,
+                    "Golem")
+                : new SaveRevisionState { GameId = gameId };
 
             catalog.Add(new CatalogGameItem
             {
@@ -242,6 +251,11 @@ public sealed class GolemBuildSyncService : IDisposable
                 Title = title,
                 DisplayTitle = !string.IsNullOrWhiteSpace(meta?.DisplayTitle) ? meta!.DisplayTitle! : title,
                 Platform = entry.Platform,
+                PortVersion = portVer.Version,
+                PortVersionNotes = string.IsNullOrWhiteSpace(portVer.Notes) ? null : portVer.Notes,
+                PortBinaryHash = binaryHash,
+                SaveRevision = saveRev.Revision,
+                SaveCompositeSha256 = saveRev.CompositeSha256,
                 IsNativePc = isNativePc,
                 HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
                 HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath) || !string.IsNullOrWhiteSpace(nativeExe),
@@ -270,6 +284,15 @@ public sealed class GolemBuildSyncService : IDisposable
             bool hasRom = !string.IsNullOrWhiteSpace(proj.RomFilePath) && File.Exists(proj.RomFilePath);
             (string? coverPath, string? heroPath) = ResolveArtworkPaths(null, proj);
             GameMetadataPayload? meta = BuildMetadataPayload(null, proj);
+            PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
+            string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
+            SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
+                ? SaveRevisionTracker.RefreshAndGetState(
+                    Path.Combine(portDir, "userdata", "memcard"),
+                    Path.Combine(portDir, "userdata", "save_revision.json"),
+                    gameId,
+                    "Golem")
+                : new SaveRevisionState { GameId = gameId };
 
             catalog.Add(new CatalogGameItem
             {
@@ -278,6 +301,11 @@ public sealed class GolemBuildSyncService : IDisposable
                 Title = proj.Snapshot.Title,
                 DisplayTitle = !string.IsNullOrWhiteSpace(meta?.DisplayTitle) ? meta!.DisplayTitle! : proj.Snapshot.Title,
                 Platform = proj.Snapshot.PlatformId,
+                PortVersion = portVer.Version,
+                PortVersionNotes = string.IsNullOrWhiteSpace(portVer.Notes) ? null : portVer.Notes,
+                PortBinaryHash = binaryHash,
+                SaveRevision = saveRev.Revision,
+                SaveCompositeSha256 = saveRev.CompositeSha256,
                 IsNativePc = string.Equals(proj.Snapshot.PlatformId, "pc", StringComparison.OrdinalIgnoreCase),
                 HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
                 HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath),
@@ -318,9 +346,10 @@ public sealed class GolemBuildSyncService : IDisposable
 
         (string? cover, string? hero) = ResolveArtworkPaths(entry, proj);
         GameMetadataPayload? meta = BuildMetadataPayload(entry, proj);
+        PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
 
         string tmpZip = Path.Combine(Path.GetTempPath(), $"golem_dl_{SyncPathHelper.SanitizeSegment(gameId)}_{Guid.NewGuid():N}.zip");
-        string version = $"rc-{DateTime.Now:yyyyMMdd-HHmmss}";
+        string version = PortVersionService.FormatDisplay(portVer.Version);
 
         await ReleaseBundlePacker.PackRcBundleAsync(
             title,
@@ -335,6 +364,8 @@ public sealed class GolemBuildSyncService : IDisposable
             coverImagePath: cover,
             heroImagePath: hero,
             nativeExePath: nativeExe,
+            portVersion: portVer.Version,
+            versionNotes: portVer.Notes,
             ct: ct).ConfigureAwait(false);
 
         return tmpZip;
@@ -402,6 +433,7 @@ public sealed class GolemBuildSyncService : IDisposable
             Path.Combine(portDir, "userdata", "memcard"),
             Path.Combine(portDir, "userdata", "saves_staging"),
             Path.Combine(portDir, "userdata", "saves_backup"),
+            Path.Combine(portDir, "userdata", "save_revision.json"),
             proj.Snapshot.Title,
             proj.Snapshot.PlatformId);
     }

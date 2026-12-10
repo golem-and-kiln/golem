@@ -112,6 +112,8 @@ public static class ReleaseBundlePacker
         string? coverImagePath = null,
         string? heroImagePath = null,
         string? nativeExePath = null,
+        string? portVersion = null,
+        string? versionNotes = null,
         CancellationToken ct = default)
     {
         PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
@@ -130,9 +132,19 @@ public static class ReleaseBundlePacker
         }
 
         string gameId = SyncPathHelper.SlugifyGameId(gameTitle);
-        string safeVersion = SyncPathHelper.SanitizeSegment(string.IsNullOrWhiteSpace(version)
-            ? $"rc-{DateTime.UtcNow:yyyyMMdd-HHmmss}"
-            : version);
+        PortVersionInfo? diskVer = !string.IsNullOrWhiteSpace(portDir)
+            ? PortVersionService.LoadOrDefault(portDir)
+            : null;
+        string normalizedPortVer = !string.IsNullOrWhiteSpace(portVersion)
+            ? PortVersionService.Normalize(portVersion)
+            : (diskVer?.Version ?? PortVersionService.DefaultVersion);
+        string? effectiveNotes = !string.IsNullOrWhiteSpace(versionNotes) ? versionNotes : diskVer?.Notes;
+
+        string rawDisplayVer = string.IsNullOrWhiteSpace(version)
+            ? PortVersionService.FormatDisplay(normalizedPortVer)
+            : version;
+        string safeVersion = SyncPathHelper.SanitizeSegment(rawDisplayVer);
+        string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
 
         string? romFileName = null;
         string? romSha = null;
@@ -155,6 +167,9 @@ public static class ReleaseBundlePacker
             GameTitle = gameTitle,
             Platform = platLower,
             Version = safeVersion,
+            PortVersion = normalizedPortVer,
+            VersionNotes = string.IsNullOrWhiteSpace(effectiveNotes) ? null : effectiveNotes,
+            BinaryHash = binaryHash,
             CreatedAtUtc = DateTime.UtcNow.ToString("O"),
             SourceDevice = sourceDevice,
             RomFileName = romFileName,

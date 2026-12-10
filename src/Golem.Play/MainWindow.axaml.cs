@@ -38,6 +38,9 @@ public partial class MainWindow : Window
     private List<CatalogGameItem> _catalog = [];
     private InstalledGameState? _selectedGame;
     private UpdateCheckResult? _pendingUpdate;
+    private List<(InstalledGameState Game, CatalogGameItem Catalog)> _pendingGameUpdates = [];
+    private List<(InstalledGameState Game, CatalogGameItem Catalog, SaveSyncDirection Direction)> _pendingSaveSyncs = [];
+    private CatalogGameItem? _selectedGameCatalogUpdate;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private int _activeDetailTab = DetailTabInfo;
     private bool _loadingUi;
@@ -161,6 +164,10 @@ public partial class MainWindow : Window
 
     public void ApplyCliViewArgs(string? viewArg, string? gameIdArg, string? detailTabArg)
     {
+        if (Program.PostUpdateArg)
+        {
+            ShowPostUpdateBanner();
+        }
         RefreshLibrary();
         string v = (viewArg ?? "").Trim().ToLowerInvariant();
         if (v == "downloads")
@@ -318,11 +325,18 @@ public partial class MainWindow : Window
             }
         });
 
-        if (game.PendingConflictCount > 0)
+        CatalogGameItem? catUpdate = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
+        bool hasUpdateBadge = catUpdate is not null && IsGameUpdateAvailable(game, catUpdate);
+        if (hasUpdateBadge || game.PendingConflictCount > 0)
         {
+            string badgeText = game.PendingConflictCount > 0
+                ? "SAVE CONFLICT"
+                : $"UPDATE {PortVersionService.FormatDisplay(catUpdate!.PortVersion)}";
+            string bgHex = game.PendingConflictCount > 0 ? "#9A3412" : "#0E7490";
+            string fgHex = game.PendingConflictCount > 0 ? "#FED7AA" : "#ECFEFF";
             posterPanel.Children.Add(new Border
             {
-                Background = Brush.Parse("#9A3412"),
+                Background = Brush.Parse(bgHex),
                 CornerRadius = new CornerRadius(5),
                 Padding = new Thickness(7, 2),
                 Margin = new Thickness(8),
@@ -330,10 +344,10 @@ public partial class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Top,
                 Child = new TextBlock
                 {
-                    Text = "SAVE CONFLICT",
+                    Text = badgeText,
                     FontSize = 9.5,
                     FontWeight = FontWeight.Bold,
-                    Foreground = Brush.Parse("#FED7AA")
+                    Foreground = Brush.Parse(fgHex)
                 }
             });
         }
@@ -356,9 +370,10 @@ public partial class MainWindow : Window
         string romTag = string.IsNullOrWhiteSpace(game.RomFileName)
             ? targetTag
             : (game.HasRom ? $"{targetTag} · Ready" : "Missing ROM");
+        string verLabel = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
         footer.Children.Add(new TextBlock
         {
-            Text = $"{game.ActiveVersion} · {romTag}",
+            Text = $"{verLabel} · {romTag}",
             FontSize = 11,
             Foreground = Brush.Parse(game.HasRom || string.IsNullOrWhiteSpace(game.RomFileName) ? "#94A3B8" : "#FCA5A5"),
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -386,7 +401,16 @@ public partial class MainWindow : Window
 
         DetailTitleText.Text = displayTitle;
         DetailPlatformText.Text = string.IsNullOrWhiteSpace(game.Platform) ? "PORT" : game.Platform.ToUpperInvariant();
-        DetailVersionBadgeText.Text = game.ActiveVersion;
+        DetailVersionBadgeText.Text = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
+
+        CatalogGameItem? catMatch = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
+        bool canUpdateGame = catMatch is not null && IsGameUpdateAvailable(game, catMatch);
+        _selectedGameCatalogUpdate = canUpdateGame ? catMatch : null;
+        UpdateGameBtn.IsVisible = canUpdateGame;
+        if (canUpdateGame && catMatch is not null)
+        {
+            UpdateGameBtn.Content = $"Update to {PortVersionService.FormatDisplay(catMatch.PortVersion)}";
+        }
 
         Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath);
         DetailCoverImage.Source = coverBmp;
@@ -814,11 +838,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        var installedIds = _games.Select(g => g.GameId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var installedById = _games.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
 
         foreach (CatalogGameItem item in filtered)
         {
-            bool installed = installedIds.Contains(item.GameId);
+            installedById.TryGetValue(item.GameId, out InstalledGameState? installedGame);
+            bool installed = installedGame is not null;
+            bool updateAvail = installedGame is not null && IsGameUpdateAvailable(installedGame, item);
             string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
             Bitmap? coverBmp = TryLoadBitmap(coverPath);
 
@@ -906,7 +932,7 @@ public partial class MainWindow : Window
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
 
-            var tags = new List<string>();
+            var tags = new List<string> { PortVersionService.FormatDisplay(item.PortVersion) };
             if (item.HasLinuxBinary) tags.Add("Linux");
             if (item.HasWindowsBinary) tags.Add(item.IsNativePc ? "Native PC" : "Win/Proton");
             if (item.HasRom) tags.Add(SyncPathHelper.FormatBytes(item.RomSizeBytes));
@@ -920,14 +946,16 @@ public partial class MainWindow : Window
 
             var dlBtn = new Button
             {
-                Classes = { installed ? "secondaryActionBtn" : "primaryActionBtn" },
-                Content = installed ? "Update Build" : "Download",
+                Classes = { updateAvail || !installed ? "primaryActionBtn" : "secondaryActionBtn" },
+                Content = updateAvail
+                    ? $"Update to {PortVersionService.FormatDisplay(item.PortVersion)}"
+                    : (installed ? "Reinstall Build" : "Download"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 Padding = new Thickness(10, 6),
                 FontSize = 12
             };
-            dlBtn.Click += (_, _) => _ = DownloadCatalogItemAsync(item);
+            dlBtn.Click += (_, _) => _ = DownloadCatalogItemAsync(item, showCompletionPopup: true);
             body.Children.Add(dlBtn);
 
             stack.Children.Add(body);
@@ -936,25 +964,31 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task DownloadCatalogItemAsync(CatalogGameItem item)
+    private async Task<bool> DownloadCatalogItemAsync(CatalogGameItem item, bool showCompletionPopup = true)
     {
-        if (_downloading) return;
+        if (_downloading) return false;
         (string Host, int Port)? target = ResolveBuildTarget();
         if (target is null)
         {
             StatusFooterText.Text = "No Golem Build PC connected.";
-            return;
+            return false;
         }
 
         _downloading = true;
         TransferProgressBar.IsVisible = true;
         TransferProgressBar.Value = 0;
+        if (showCompletionPopup)
+        {
+            ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Preparing {PortVersionService.FormatDisplay(item.PortVersion)}...", 0);
+        }
+
         string tmpZip = Path.Combine(_storage.ReleasesDir, $".dl_{Guid.NewGuid():N}.zip");
         try
         {
             var progress = new Progress<TransferProgress>(p =>
             {
                 TransferProgressBar.Value = p.Percentage;
+                UpdateProgressOverlayState($"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)", p.Percentage);
                 StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
             });
 
@@ -973,6 +1007,7 @@ public partial class MainWindow : Window
                 });
                 if (!chk.Exists)
                 {
+                    UpdateProgressOverlayState($"Downloading ROM '{item.RomFileName}'...", 0);
                     StatusFooterText.Text = $"Downloading ROM '{item.RomFileName}'...";
                     var (dlPath, fileName, plat, sha) = await _client.DownloadRomAsync(
                         target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, progress);
@@ -982,20 +1017,34 @@ public partial class MainWindow : Window
                 }
             }
 
-            StatusFooterText.Text = $"Downloading {item.DisplayTitle} RC build...";
+            string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
+            UpdateProgressOverlayState($"Downloading {item.DisplayTitle} ({verDisp})...", 0);
+            StatusFooterText.Text = $"Downloading {item.DisplayTitle} {verDisp}...";
             await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, progress);
             await using (var rcStream = File.OpenRead(tmpZip))
             {
                 await _storage.ReceiveReleaseZipAsync(rcStream);
             }
 
-            StatusFooterText.Text = $"Installed {item.DisplayTitle}!";
+            StatusFooterText.Text = $"Installed {item.DisplayTitle} ({verDisp})!";
             RefreshLibrary();
             RenderDownloadsCards();
+
+            if (showCompletionPopup)
+            {
+                HideProgressOverlay();
+                ShowUpdateCompletePopup("Update Complete", $"• {item.DisplayTitle}: installed {verDisp}");
+            }
+            return true;
         }
         catch (Exception ex)
         {
             StatusFooterText.Text = $"Download failed: {ex.Message}";
+            if (showCompletionPopup)
+            {
+                HideProgressOverlay();
+            }
+            return false;
         }
         finally
         {
@@ -1147,22 +1196,39 @@ public partial class MainWindow : Window
     private async void OnPlayProtonClicked(object? sender, RoutedEventArgs e)
         => await LaunchSelectedAsync(forceProton: true);
 
+    private async void OnUpdateSelectedGameClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_selectedGameCatalogUpdate is null) return;
+        await DownloadCatalogItemAsync(_selectedGameCatalogUpdate, showCompletionPopup: true);
+    }
+
     private async Task LaunchSelectedAsync(bool forceProton)
     {
         if (_launching || _selectedGame is null || _launcher is null) return;
+        InstalledGameState launchedGame = _selectedGame;
         _launching = true;
         PlayPrimaryBtn.IsEnabled = false;
         PlayProtonBtn.IsEnabled = false;
         try
         {
             LaunchResult res = await _launcher.LaunchGameAsync(
-                _selectedGame,
+                launchedGame,
                 forceProton,
                 _storage.Settings.DeveloperMode,
                 msg => Dispatcher.UIThread.Post(() => StatusFooterText.Text = msg));
 
             StatusFooterText.Text = res.Message;
             RefreshLibrary();
+
+            if (_storage.Settings.AutoUpdateOnLaunch)
+            {
+                (string Host, int Port)? target = ResolveBuildTarget();
+                if (target is not null)
+                {
+                    InstalledGameState? refreshed = _games.FirstOrDefault(g => string.Equals(g.GameId, launchedGame.GameId, StringComparison.OrdinalIgnoreCase)) ?? launchedGame;
+                    await PushSavesCoreAsync(refreshed, target.Value, silentIfEmpty: true);
+                }
+            }
         }
         finally
         {
@@ -1182,24 +1248,45 @@ public partial class MainWindow : Window
             return;
         }
 
+        await PushSavesCoreAsync(_selectedGame, target.Value, silentIfEmpty: false);
+    }
+
+    private async Task<bool> PushSavesCoreAsync(InstalledGameState game, (string Host, int Port) target, bool silentIfEmpty)
+    {
+        string memcardDir = _storage.GetGameMemcardDir(game.GameId);
+        if (silentIfEmpty && (!Directory.Exists(memcardDir) || !Directory.EnumerateFiles(memcardDir, "*", SearchOption.AllDirectories).Any()))
+        {
+            return false;
+        }
+
         string tmpZip = Path.Combine(_storage.SavesStagingDir, $".push_{Guid.NewGuid():N}.zip");
         try
         {
-            StatusFooterText.Text = $"Packing & pushing saves for {_selectedGame.GameTitle}...";
+            SaveRevisionState rev = _storage.RefreshSaveRevision(game.GameId, "Golem Play");
+            StatusFooterText.Text = $"Packing & pushing saves (r{rev.Revision}) for {game.GameTitle}...";
             await SaveStagingManager.CreateSaveZipAsync(
-                _storage.GetGameMemcardDir(_selectedGame.GameId),
-                _selectedGame.GameId,
-                _selectedGame.GameTitle,
-                _selectedGame.Platform,
+                memcardDir,
+                game.GameId,
+                game.GameTitle,
+                game.Platform,
                 _storage.Settings.DeviceAlias,
-                tmpZip);
+                tmpZip,
+                rev.Revision,
+                rev.LastSyncedRevision);
 
-            SaveSyncResponse? resp = await _client.PushSavesAsync(target.Value.Host, target.Value.Port, _selectedGame.GameId, tmpZip);
+            SaveSyncResponse? resp = await _client.PushSavesAsync(target.Host, target.Port, game.GameId, tmpZip);
+            if (resp is not null && resp.Status is SaveSyncStatus.AutoPromoted or SaveSyncStatus.Identical)
+            {
+                _storage.RecordSyncedSaveRevision(game.GameId, Math.Max(1, rev.Revision), "Golem Play");
+            }
             StatusFooterText.Text = resp is null ? "Saves pushed." : $"PC Save Sync: {resp.Status} — {resp.Message}";
+            RefreshLibrary();
+            return resp is not null && resp.Status == SaveSyncStatus.AutoPromoted;
         }
         catch (Exception ex)
         {
             StatusFooterText.Text = $"Push saves failed: {ex.Message}";
+            return false;
         }
         finally
         {
@@ -1217,31 +1304,42 @@ public partial class MainWindow : Window
             return;
         }
 
+        await PullSavesCoreAsync(_selectedGame, target.Value);
+    }
+
+    private async Task<bool> PullSavesCoreAsync(InstalledGameState game, (string Host, int Port) target)
+    {
         string tmpZip = Path.Combine(_storage.SavesStagingDir, $".pull_{Guid.NewGuid():N}.zip");
         try
         {
-            StatusFooterText.Text = $"Pulling saves for {_selectedGame.GameTitle} from Golem Build...";
-            await _client.PullSavesAsync(target.Value.Host, target.Value.Port, _selectedGame.GameId, tmpZip);
+            StatusFooterText.Text = $"Pulling saves for {game.GameTitle} from Golem Build...";
+            await _client.PullSavesAsync(target.Host, target.Port, game.GameId, tmpZip);
 
+            SaveRevisionState localRev = _storage.RefreshSaveRevision(game.GameId, "Golem Play");
             SaveSyncResponse resp = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
                 tmpZip,
-                _storage.GetGameMemcardDir(_selectedGame.GameId),
-                _storage.GetGameStagingDir(_selectedGame.GameId),
-                _storage.GetGameBackupDir(_selectedGame.GameId),
-                _selectedGame.GameId,
-                _selectedGame.GameTitle,
-                _selectedGame.Platform);
+                _storage.GetGameMemcardDir(game.GameId),
+                _storage.GetGameStagingDir(game.GameId),
+                _storage.GetGameBackupDir(game.GameId),
+                game.GameId,
+                game.GameTitle,
+                game.Platform,
+                localRev,
+                _storage.GetSaveRevisionPath(game.GameId),
+                "Golem");
 
             if (resp.Status == SaveSyncStatus.AutoPromoted)
             {
-                _storage.MarkAllCurrentSavesOrigin(_selectedGame.GameId, "Golem");
+                _storage.MarkAllCurrentSavesOrigin(game.GameId, "Golem");
             }
             StatusFooterText.Text = $"Save Pull: {resp.Status} — {resp.Message}";
             RefreshLibrary();
+            return resp.Status == SaveSyncStatus.AutoPromoted;
         }
         catch (Exception ex)
         {
             StatusFooterText.Text = $"Pull saves failed: {ex.Message}";
+            return false;
         }
         finally
         {
@@ -1423,8 +1521,8 @@ public partial class MainWindow : Window
         _storage.Settings.AutoUpdateOnLaunch = AutoUpdateToggle.IsChecked == true;
         _storage.SaveSettings(_storage.Settings);
         StatusFooterText.Text = _storage.Settings.AutoUpdateOnLaunch
-            ? "Auto-update on launch enabled."
-            : "Auto-update on launch disabled.";
+            ? "Automatic updates enabled (YES)."
+            : "Automatic updates disabled (NO — will ask before downloading).";
     }
 
     private async void OnCheckUpdatesClicked(object? sender, RoutedEventArgs e)
@@ -1432,12 +1530,30 @@ public partial class MainWindow : Window
 
     private async void OnInstallUpdateClicked(object? sender, RoutedEventArgs e)
     {
-        if (_pendingUpdate is null)
+        if (!HasAnyPendingUpdates())
         {
             await RunUpdateCheckAsync(isStartupAuto: false);
-            if (_pendingUpdate is null) return;
+            if (!HasAnyPendingUpdates()) return;
         }
-        await InstallPendingUpdateAsync();
+        await ExecuteAllPendingUpdatesAsync();
+    }
+
+    private async void OnPromptInstallClicked(object? sender, RoutedEventArgs e)
+    {
+        UpdatePromptOverlay.IsVisible = false;
+        await ExecuteAllPendingUpdatesAsync();
+    }
+
+    private void OnPromptCancelClicked(object? sender, RoutedEventArgs e)
+    {
+        UpdatePromptOverlay.IsVisible = false;
+        StatusFooterText.Text = "Updates postponed. Click Install Updates anytime in Settings.";
+    }
+
+    private void OnUpdateCompleteOkClicked(object? sender, RoutedEventArgs e)
+    {
+        UpdateCompleteOverlay.IsVisible = false;
+        StatusFooterText.Text = "Ready.";
     }
 
     private void OnDismissUpdateBannerClicked(object? sender, RoutedEventArgs e)
@@ -1445,6 +1561,16 @@ public partial class MainWindow : Window
 
     private void ShowPostUpdateBanner()
     {
+        UpdateStateRecord state = _storage.LoadUpdateState();
+        var items = new List<string>();
+        if (state.PendingCompleteItems is { Count: > 0 })
+        {
+            items.AddRange(state.PendingCompleteItems);
+            state.PendingCompleteItems.Clear();
+            _storage.SaveUpdateState(state);
+        }
+        items.Add($"Golem Play: updated to v{_currentBuild.Version} (build {_currentBuild.BuildId})");
+
         UpdateBanner.Background = Brush.Parse("#064E3B");
         UpdateBanner.BorderBrush = Brush.Parse("#10B981");
         UpdateBannerPill.Background = Brush.Parse("#059669");
@@ -1454,6 +1580,10 @@ public partial class MainWindow : Window
         BannerInstallUpdateBtn.IsVisible = false;
         UpdateBanner.IsVisible = true;
         UpdateStatusText.Text = $"Updated to v{_currentBuild.Version} (build {_currentBuild.BuildId}).";
+
+        ShowUpdateCompletePopup(
+            items.Count > 1 ? "Updates Complete" : "Update Complete",
+            string.Join("\n", items.Select(x => $"• {x}")));
     }
 
     private async Task RunStartupAutoUpdateAsync()
@@ -1463,63 +1593,144 @@ public partial class MainWindow : Window
         await Dispatcher.UIThread.InvokeAsync(() => RunUpdateCheckAsync(isStartupAuto: _storage.Settings.AutoUpdateOnLaunch));
     }
 
+    private bool HasAnyPendingUpdates()
+        => _pendingUpdate is not null || _pendingGameUpdates.Count > 0 || _pendingSaveSyncs.Count > 0;
+
+    private static bool IsGameUpdateAvailable(InstalledGameState game, CatalogGameItem cat)
+    {
+        string localVer = !string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion;
+        int cmp = PortVersionService.CompareVersions(cat.PortVersion, localVer);
+        if (cmp > 0) return true;
+        if (cmp == 0
+            && !string.IsNullOrWhiteSpace(cat.PortBinaryHash)
+            && !string.IsNullOrWhiteSpace(game.BinaryHash)
+            && !string.Equals(cat.PortBinaryHash, game.BinaryHash, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return false;
+    }
+
     private async Task RunUpdateCheckAsync(bool isStartupAuto)
     {
         if (_checkingUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
         _checkingUpdates = true;
         CheckUpdatesBtn.IsEnabled = false;
-        UpdateStatusText.Text = "Checking LAN Golem Build and GitHub Releases for updates...";
+        UpdateStatusText.Text = "Checking Golem Play, PC port versions, and game saves...";
 
         try
         {
             (string Host, int Port)? buildTarget = ResolveBuildTarget();
-            UpdateCheckResult res = await _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
-
+            UpdateCheckResult appRes = await _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
             if (_shuttingDown) return;
+
+            var gameUpdates = new List<(InstalledGameState Game, CatalogGameItem Catalog)>();
+            var saveSyncs = new List<(InstalledGameState Game, CatalogGameItem Catalog, SaveSyncDirection Direction)>();
+
+            if (buildTarget is not null)
+            {
+                try
+                {
+                    List<CatalogGameItem> cat = await _client.GetBuildCatalogAsync(buildTarget.Value.Host, buildTarget.Value.Port);
+                    _catalog = cat;
+
+                    foreach (InstalledGameState g in _games)
+                    {
+                        CatalogGameItem? match = cat.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));
+                        if (match is null) continue;
+
+                        if (IsGameUpdateAvailable(g, match))
+                        {
+                            gameUpdates.Add((g, match));
+                        }
+
+                        SaveRevisionState localRev = _storage.RefreshSaveRevision(g.GameId, "Golem Play");
+                        SaveSyncDirection dir = SaveRevisionTracker.EvaluateDirection(localRev, match.SaveRevision, match.SaveCompositeSha256);
+                        if (dir is SaveSyncDirection.PullFromRemote or SaveSyncDirection.PushToRemote)
+                        {
+                            saveSyncs.Add((g, match, dir));
+                        }
+                    }
+
+                    RefreshLibrary();
+                    if (_activePage == PageDownloads)
+                    {
+                        RenderDownloadsCards();
+                    }
+                }
+                catch
+                {
+                }
+            }
 
             UpdateStateRecord state = _storage.LoadUpdateState();
             state.LastCheckUtc = DateTime.UtcNow.ToString("O");
             _storage.SaveUpdateState(state);
 
-            UpdateStatusText.Text = res.Message;
+            bool appUpdateEligible = appRes.UpdateAvailable && appRes.Manifest is not null;
+            bool recentSameAppAttempt = appUpdateEligible
+                && string.Equals(state.LastAttemptedBuildId, appRes.Manifest!.BuildId, StringComparison.OrdinalIgnoreCase)
+                && DateTimeOffset.TryParse(state.LastAttemptUtc, out DateTimeOffset lastAttempt)
+                && (DateTimeOffset.UtcNow - lastAttempt) < TimeSpan.FromMinutes(5);
 
-            if (!res.UpdateAvailable || res.Manifest is null)
+            _pendingUpdate = appUpdateEligible ? appRes : null;
+            _pendingGameUpdates = gameUpdates;
+            _pendingSaveSyncs = saveSyncs;
+
+            bool anyUpdates = HasAnyPendingUpdates();
+            InstallUpdateBtn.IsVisible = anyUpdates;
+
+            if (!anyUpdates)
             {
-                _pendingUpdate = null;
-                InstallUpdateBtn.IsVisible = false;
+                UpdateStatusText.Text = appRes.Message;
                 if (!isStartupAuto)
                 {
-                    StatusFooterText.Text = res.Message;
+                    StatusFooterText.Text = "Everything (Golem Play, PC ports & saves) is up to date.";
                 }
                 return;
             }
 
-            _pendingUpdate = res;
-            InstallUpdateBtn.IsVisible = true;
-
-            bool recentSameAttempt = string.Equals(state.LastAttemptedBuildId, res.Manifest.BuildId, StringComparison.OrdinalIgnoreCase)
-                && DateTimeOffset.TryParse(state.LastAttemptUtc, out DateTimeOffset lastAttempt)
-                && (DateTimeOffset.UtcNow - lastAttempt) < TimeSpan.FromMinutes(5);
-
-            bool canAutoInstall = isStartupAuto
-                && _storage.Settings.AutoUpdateOnLaunch
-                && !AppVersionInfo.IsDevBinDirectory()
-                && !recentSameAttempt;
-
-            if (canAutoInstall)
+            var summaryLines = new List<string>();
+            foreach (var (g, c) in gameUpdates)
             {
-                await InstallPendingUpdateAsync();
+                string fromVer = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(g.PortVersion) ? g.PortVersion : g.ActiveVersion);
+                string toVer = PortVersionService.FormatDisplay(c.PortVersion);
+                string note = !string.IsNullOrWhiteSpace(c.PortVersionNotes) ? $" — {c.PortVersionNotes}" : "";
+                summaryLines.Add($"• {g.GameTitle} (PC Port): {fromVer} → {toVer}{note}");
+            }
+            foreach (var (g, c, dir) in saveSyncs)
+            {
+                string dirLabel = dir == SaveSyncDirection.PullFromRemote
+                    ? $"Pull newer Golem save (r{c.SaveRevision})"
+                    : $"Push newer Golem Play save (r{g.SaveRevision})";
+                summaryLines.Add($"• {g.GameTitle} (Saves): {dirLabel}");
+            }
+            if (_pendingUpdate?.Manifest is not null)
+            {
+                summaryLines.Add($"• Golem Play ({_pendingUpdate.Source}): v{_currentBuild.Version} → v{_pendingUpdate.Manifest.Version} (build {_pendingUpdate.Manifest.BuildId})");
+            }
+
+            UpdateStatusText.Text = $"{summaryLines.Count} update(s) ready.";
+
+            bool autoAppAllowed = _pendingUpdate is null || (!AppVersionInfo.IsDevBinDirectory() && !recentSameAppAttempt);
+            if (isStartupAuto && _storage.Settings.AutoUpdateOnLaunch)
+            {
+                if (gameUpdates.Count > 0 || saveSyncs.Count > 0 || (_pendingUpdate is not null && autoAppAllowed))
+                {
+                    if (!autoAppAllowed && gameUpdates.Count == 0 && saveSyncs.Count == 0)
+                    {
+                        ShowUpdatePromptModal(summaryLines);
+                    }
+                    else
+                    {
+                        await ExecuteAllPendingUpdatesAsync(allowAppSelfUpdate: autoAppAllowed);
+                    }
+                }
             }
             else
             {
-                UpdateBanner.Background = Brush.Parse("#172554");
-                UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
-                UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
-                UpdateBannerBadgeText.Text = "UPDATE READY";
-                UpdateBannerText.Text = $"Golem Play v{res.Manifest.Version} ({res.Manifest.BuildId}) available from {res.Source}.";
-                UpdateBannerProgress.IsVisible = false;
-                BannerInstallUpdateBtn.IsVisible = true;
-                UpdateBanner.IsVisible = true;
+                // Ask the user if they'd like to download the updated version(s)
+                ShowUpdatePromptModal(summaryLines);
             }
         }
         catch (Exception ex)
@@ -1533,52 +1744,168 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task InstallPendingUpdateAsync()
+    private void ShowUpdatePromptModal(List<string> summaryLines)
     {
-        if (_installingUpdate || _pendingUpdate is null || _shuttingDown) return;
+        UpdatePromptListText.Text = string.Join("\n", summaryLines);
+        UpdatePromptOverlay.IsVisible = true;
+        UpdatePromptInstallBtn.Focus();
+
+        UpdateBanner.Background = Brush.Parse("#172554");
+        UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
+        UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
+        UpdateBannerBadgeText.Text = "UPDATES READY";
+        UpdateBannerText.Text = $"{summaryLines.Count} update(s) ready to download.";
+        UpdateBannerProgress.IsVisible = false;
+        BannerInstallUpdateBtn.IsVisible = true;
+        UpdateBanner.IsVisible = true;
+    }
+
+    private async Task ExecuteAllPendingUpdatesAsync(bool allowAppSelfUpdate = true)
+    {
+        if (_installingUpdate || _shuttingDown) return;
         _installingUpdate = true;
         CheckUpdatesBtn.IsEnabled = false;
         InstallUpdateBtn.IsEnabled = false;
         BannerInstallUpdateBtn.IsVisible = false;
-        UpdateBanner.Background = Brush.Parse("#172554");
-        UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
-        UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
-        UpdateBannerBadgeText.Text = "UPDATING";
-        UpdateBannerText.Text = $"Downloading Golem Play v{_pendingUpdate.Manifest?.Version}...";
-        UpdateBannerProgress.Value = 0;
-        UpdateBannerProgress.IsVisible = true;
-        UpdateBanner.IsVisible = true;
+        UpdatePromptOverlay.IsVisible = false;
+
+        var gamesToUpdate = _pendingGameUpdates.ToList();
+        var savesToSync = _pendingSaveSyncs.ToList();
+        UpdateCheckResult? appUpdate = allowAppSelfUpdate ? _pendingUpdate : null;
+
+        int totalSteps = gamesToUpdate.Count + savesToSync.Count + (appUpdate is not null ? 1 : 0);
+        if (totalSteps == 0)
+        {
+            _installingUpdate = false;
+            CheckUpdatesBtn.IsEnabled = true;
+            InstallUpdateBtn.IsEnabled = true;
+            return;
+        }
+
+        int stepIdx = 0;
+        var completed = new List<string>();
+        var failed = new List<string>();
+
+        ShowProgressOverlay(
+            totalSteps == 1 ? "Updating..." : $"Installing Updates (0 of {totalSteps})",
+            "Starting updates...",
+            0);
 
         try
         {
-            var progress = new Progress<TransferProgress>(p =>
-            {
-                UpdateBannerProgress.Value = p.Percentage;
-                TransferProgressBar.IsVisible = true;
-                TransferProgressBar.Value = p.Percentage;
-                UpdateBannerText.Text = $"{p.Operation}: {p.Percentage:0.0}%";
-                StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
-            });
+            (string Host, int Port)? buildTarget = ResolveBuildTarget();
 
-            bool launchedSwapper = await _updater.DownloadAndInstallAsync(
-                _pendingUpdate,
-                _storage,
-                Program.ExplicitDataDir,
-                progress,
-                msg => Dispatcher.UIThread.Post(() =>
+            foreach (var (game, cat) in gamesToUpdate)
+            {
+                stepIdx++;
+                int capturedStep = stepIdx;
+                UpdateProgressTitleText.Text = $"Updating {game.GameTitle} ({capturedStep} of {totalSteps})";
+                UpdateProgressOverlayState($"Downloading {PortVersionService.FormatDisplay(cat.PortVersion)}...", ((capturedStep - 1) * 100.0) / totalSteps);
+
+                bool ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false);
+                if (ok)
                 {
-                    UpdateBannerText.Text = msg;
-                    UpdateStatusText.Text = msg;
-                    StatusFooterText.Text = msg;
-                }));
-
-            if (launchedSwapper)
-            {
-                Close();
+                    completed.Add($"{game.GameTitle}: updated to {PortVersionService.FormatDisplay(cat.PortVersion)}");
+                }
+                else
+                {
+                    failed.Add($"{game.GameTitle}: port update failed");
+                }
             }
+
+            if (buildTarget is not null)
+            {
+                foreach (var (game, cat, dir) in savesToSync)
+                {
+                    stepIdx++;
+                    double basePct = ((stepIdx - 1) * 100.0) / totalSteps;
+                    UpdateProgressTitleText.Text = $"Syncing Saves ({stepIdx} of {totalSteps})";
+                    UpdateProgressOverlayState($"{game.GameTitle}: syncing saves...", basePct + (50.0 / totalSteps));
+
+                    if (dir == SaveSyncDirection.PullFromRemote)
+                    {
+                        bool pulled = await PullSavesCoreAsync(game, buildTarget.Value);
+                        if (pulled) completed.Add($"{game.GameTitle} Saves: updated from Golem (r{cat.SaveRevision})");
+                    }
+                    else if (dir == SaveSyncDirection.PushToRemote)
+                    {
+                        bool pushed = await PushSavesCoreAsync(game, buildTarget.Value, silentIfEmpty: false);
+                        if (pushed) completed.Add($"{game.GameTitle} Saves: synced to Golem (r{game.SaveRevision})");
+                    }
+                }
+            }
+
+            if (appUpdate is not null && appUpdate.Manifest is not null)
+            {
+                stepIdx++;
+                int capturedStep = stepIdx;
+                UpdateProgressTitleText.Text = totalSteps > 1
+                    ? $"Updating Golem Play ({capturedStep} of {totalSteps})"
+                    : "Updating Golem Play";
+                UpdateProgressOverlayState($"Downloading v{appUpdate.Manifest.Version} ({appUpdate.Source})...", ((capturedStep - 1) * 100.0) / totalSteps);
+
+                if (completed.Count > 0)
+                {
+                    UpdateStateRecord st = _storage.LoadUpdateState();
+                    st.PendingCompleteItems = completed.ToList();
+                    _storage.SaveUpdateState(st);
+                }
+
+                var progress = new Progress<TransferProgress>(p =>
+                {
+                    double overall = (((capturedStep - 1) + (p.Percentage / 100.0)) * 100.0) / totalSteps;
+                    UpdateProgressOverlayState($"{p.Operation}: {p.Percentage:0.0}%", overall);
+                    UpdateBannerProgress.Value = p.Percentage;
+                    TransferProgressBar.IsVisible = true;
+                    TransferProgressBar.Value = p.Percentage;
+                    UpdateBannerText.Text = $"{p.Operation}: {p.Percentage:0.0}%";
+                    StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
+                });
+
+                bool launchedSwapper = await _updater.DownloadAndInstallAsync(
+                    appUpdate,
+                    _storage,
+                    Program.ExplicitDataDir,
+                    progress,
+                    msg => Dispatcher.UIThread.Post(() =>
+                    {
+                        UpdateProgressDetailText.Text = msg;
+                        UpdateBannerText.Text = msg;
+                        UpdateStatusText.Text = msg;
+                        StatusFooterText.Text = msg;
+                    }));
+
+                if (launchedSwapper)
+                {
+                    _pendingUpdate = null;
+                    Close();
+                    return;
+                }
+            }
+
+            _pendingGameUpdates.Clear();
+            _pendingSaveSyncs.Clear();
+            _pendingUpdate = null;
+            InstallUpdateBtn.IsVisible = false;
+            UpdateBanner.IsVisible = false;
+            HideProgressOverlay();
+
+            var lines = new List<string>();
+            lines.AddRange(completed.Select(x => $"• {x}"));
+            lines.AddRange(failed.Select(x => $"• {x}"));
+            if (lines.Count == 0)
+            {
+                lines.Add("• All checked items are already up to date.");
+            }
+
+            string title = lines.Count > 1 ? "Updates Complete" : "Update Complete";
+            ShowUpdateCompletePopup(title, string.Join("\n", lines));
+            UpdateStatusText.Text = $"{completed.Count} update(s) completed.";
+            RefreshLibrary();
         }
         catch (Exception ex)
         {
+            HideProgressOverlay();
             UpdateBannerProgress.IsVisible = false;
             TransferProgressBar.IsVisible = false;
             BannerInstallUpdateBtn.IsVisible = true;
@@ -1591,10 +1918,40 @@ public partial class MainWindow : Window
         }
         finally
         {
+            TransferProgressBar.IsVisible = false;
             _installingUpdate = false;
             CheckUpdatesBtn.IsEnabled = true;
             InstallUpdateBtn.IsEnabled = true;
         }
+    }
+
+    private void ShowProgressOverlay(string title, string detail, double pct)
+    {
+        UpdateProgressTitleText.Text = title;
+        UpdateProgressDetailText.Text = detail;
+        UpdateModalProgressBar.Value = Math.Clamp(pct, 0, 100);
+        UpdateProgressPercentText.Text = $"{Math.Clamp(pct, 0, 100):0}%";
+        UpdateProgressOverlay.IsVisible = true;
+    }
+
+    private void UpdateProgressOverlayState(string detail, double pct)
+    {
+        if (!UpdateProgressOverlay.IsVisible) return;
+        UpdateProgressDetailText.Text = detail;
+        double clamped = Math.Clamp(pct, 0, 100);
+        UpdateModalProgressBar.Value = clamped;
+        UpdateProgressPercentText.Text = $"{clamped:0}%";
+    }
+
+    private void HideProgressOverlay()
+        => UpdateProgressOverlay.IsVisible = false;
+
+    private void ShowUpdateCompletePopup(string title, string summary)
+    {
+        UpdateCompleteTitleText.Text = title;
+        UpdateCompleteSummaryText.Text = summary;
+        UpdateCompleteOverlay.IsVisible = true;
+        UpdateCompleteOkBtn.Focus();
     }
 
     private async void OnTestPcLinkClicked(object? sender, RoutedEventArgs e)
@@ -1630,6 +1987,24 @@ public partial class MainWindow : Window
 
     private void HandleGamepadAction(GamepadNavAction action)
     {
+        if (UpdateCompleteOverlay.IsVisible)
+        {
+            if (action is GamepadNavAction.Confirm or GamepadNavAction.Back)
+            {
+                OnUpdateCompleteOkClicked(this, new RoutedEventArgs());
+            }
+            return;
+        }
+
+        if (UpdatePromptOverlay.IsVisible)
+        {
+            if (action == GamepadNavAction.Back)
+            {
+                OnPromptCancelClicked(this, new RoutedEventArgs());
+                return;
+            }
+        }
+
         switch (action)
         {
             case GamepadNavAction.PrevTab:

@@ -712,12 +712,22 @@ public sealed class HandheldStorageManager
                 ? Directory.EnumerateFiles(inGameReportsDir, "*.zip", SearchOption.TopDirectoryOnly).Count()
                 : 0;
 
+            string resolvedPortVer = !string.IsNullOrWhiteSpace(manifest.PortVersion)
+                ? PortVersionService.Normalize(manifest.PortVersion)
+                : (!string.IsNullOrWhiteSpace(manifest.Version) && !manifest.Version.StartsWith("rc-", StringComparison.OrdinalIgnoreCase)
+                    ? PortVersionService.Normalize(manifest.Version)
+                    : activeVer);
+            SaveRevisionState revState = RefreshSaveRevision(gameId);
+
             results.Add(new InstalledGameState
             {
                 GameId = gameId,
                 GameTitle = manifest.GameTitle,
                 Platform = manifest.Platform,
                 ActiveVersion = activeVer,
+                PortVersion = resolvedPortVer,
+                BinaryHash = manifest.BinaryHash,
+                SaveRevision = revState.Revision,
                 InstalledVersions = versions,
                 ActiveReleaseDir = activeDir,
                 HasLinuxBinary = hasLinux,
@@ -870,6 +880,7 @@ public sealed class HandheldStorageManager
 
             SaveSaveOriginsLocked(gameId, store);
         }
+        RefreshSaveRevision(gameId, "Golem Play");
     }
 
     public void ScanAndMarkLocalPlaySaves(string gameId)
@@ -909,6 +920,7 @@ public sealed class HandheldStorageManager
 
             SaveSaveOriginsLocked(gameId, store);
         }
+        RefreshSaveRevision(gameId, "Golem Play");
     }
 
     public List<SaveFileViewItem> GetSaveEntriesWithOrigin(string gameId)
@@ -942,6 +954,21 @@ public sealed class HandheldStorageManager
 
     private string GetSaveOriginPath(string gameId)
         => Path.Combine(SettingsDir, SyncPathHelper.SanitizeSegment(gameId), "save_origin.json");
+
+    public string GetSaveRevisionPath(string gameId)
+        => Path.Combine(SettingsDir, SyncPathHelper.SanitizeSegment(gameId), "save_revision.json");
+
+    public SaveRevisionState RefreshSaveRevision(string gameId, string localOrigin = "Golem Play")
+    {
+        string safeId = SyncPathHelper.SanitizeSegment(gameId);
+        return SaveRevisionTracker.RefreshAndGetState(GetGameMemcardDir(safeId), GetSaveRevisionPath(safeId), safeId, localOrigin);
+    }
+
+    public SaveRevisionState RecordSyncedSaveRevision(string gameId, int syncedRevision, string origin)
+    {
+        string safeId = SyncPathHelper.SanitizeSegment(gameId);
+        return SaveRevisionTracker.RecordSyncedState(GetGameMemcardDir(safeId), GetSaveRevisionPath(safeId), safeId, syncedRevision, origin);
+    }
 
     private SaveOriginStore LoadSaveOriginsLocked(string gameId)
     {

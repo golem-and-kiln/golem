@@ -51,6 +51,9 @@ public sealed class ReleaseManifest
     public string GameTitle { get; set; } = "";
     public string Platform { get; set; } = "";
     public string Version { get; set; } = "";
+    public string PortVersion { get; set; } = "";
+    public string? VersionNotes { get; set; }
+    public string BinaryHash { get; set; } = "";
     public string CreatedAtUtc { get; set; } = "";
     public string SourceDevice { get; set; } = "";
     public string? LinuxRelativeExe { get; set; }
@@ -87,6 +90,11 @@ public sealed class CatalogGameItem
     public string Title { get; set; } = "";
     public string DisplayTitle { get; set; } = "";
     public string Platform { get; set; } = "";
+    public string PortVersion { get; set; } = PortVersionService.DefaultVersion;
+    public string? PortVersionNotes { get; set; }
+    public string PortBinaryHash { get; set; } = "";
+    public int SaveRevision { get; set; }
+    public string SaveCompositeSha256 { get; set; } = "";
     public bool IsNativePc { get; set; }
     public bool HasLinuxBinary { get; set; }
     public bool HasWindowsBinary { get; set; }
@@ -149,6 +157,9 @@ public sealed class InstalledGameState
     public string GameTitle { get; set; } = "";
     public string Platform { get; set; } = "";
     public string ActiveVersion { get; set; } = "";
+    public string PortVersion { get; set; } = "";
+    public string BinaryHash { get; set; } = "";
+    public int SaveRevision { get; set; }
     public List<string> InstalledVersions { get; set; } = [];
     public string ActiveReleaseDir { get; set; } = "";
     public bool HasLinuxBinary { get; set; }
@@ -213,6 +224,9 @@ public sealed class SaveManifest
     public string GameTitle { get; set; } = "";
     public string Platform { get; set; } = "";
     public string SourceDevice { get; set; } = "";
+    public int SaveRevision { get; set; }
+    public int BaseRevision { get; set; }
+    public string CompositeSha256 { get; set; } = "";
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
     public List<SaveFileEntry> Files { get; set; } = [];
 }
@@ -314,6 +328,7 @@ public sealed class UpdateStateRecord
     public string LastAttemptUtc { get; set; } = "";
     public string LastCheckUtc { get; set; } = "";
     public string LastSource { get; set; } = "";
+    public List<string> PendingCompleteItems { get; set; } = [];
 }
 
 public static class SyncPathHelper

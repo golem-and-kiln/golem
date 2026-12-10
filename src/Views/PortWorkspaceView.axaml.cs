@@ -11,6 +11,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using DecompObserver.Models;
 using DecompObserver.Services;
+using Golem.Sync;
 
 namespace DecompObserver.Views;
 
@@ -189,6 +190,7 @@ public partial class PortWorkspaceView : UserControl
             WiringRowsPanel.Children.Clear();
             LaunchPortBtn.IsEnabled = false;
             HybridPrepBanner.IsVisible = false;
+            if (PortVersionBadgeBorder is not null) PortVersionBadgeBorder.IsVisible = false;
             PopulatePortLog();
             if (PcDeployPanel is not null) PcDeployPanel.IsVisible = false;
             if (BannersPanel is not null) BannersPanel.IsVisible = false;
@@ -209,6 +211,7 @@ public partial class PortWorkspaceView : UserControl
         if (MainTabs is not null) MainTabs.IsVisible = !isPc;
 
         BindReportHeaderAndWiring();
+        LoadPortVersionUi();
         UpdatePcDeployPanel();
         RefreshPerGameScopeBars();
         if (!isPc)
@@ -2050,6 +2053,78 @@ public partial class PortWorkspaceView : UserControl
     private static long SafeLen(string path)
     {
         try { return new FileInfo(path).Length; } catch { return 0; }
+    }
+
+    private void LoadPortVersionUi()
+    {
+        string? portDir = !string.IsNullOrWhiteSpace(_snapshot?.PcPortDir)
+            ? _snapshot.PcPortDir
+            : _report.PortDir;
+        bool hasPort = !string.IsNullOrWhiteSpace(portDir) && Directory.Exists(portDir);
+
+        if (PortVersionBadgeBorder is not null)
+        {
+            PortVersionBadgeBorder.IsVisible = hasPort;
+        }
+        if (!hasPort)
+        {
+            if (PortVersionBox is not null) PortVersionBox.Text = PortVersionService.DefaultVersion;
+            if (PortVersionNotesBox is not null) PortVersionNotesBox.Text = "";
+            if (PortVersionStatusText is not null) PortVersionStatusText.Text = "";
+            return;
+        }
+
+        PortVersionInfo info = PortVersionService.LoadOrDefault(portDir);
+        if (PortVersionBadgeText is not null)
+        {
+            PortVersionBadgeText.Text = PortVersionService.FormatDisplay(info.Version);
+        }
+        if (PortVersionBox is not null) PortVersionBox.Text = info.Version;
+        if (PortVersionNotesBox is not null) PortVersionNotesBox.Text = info.Notes;
+        if (PortVersionStatusText is not null)
+        {
+            PortVersionStatusText.Text = !string.IsNullOrWhiteSpace(info.UpdatedUtc)
+                ? $"Saved in port_version.json ({info.UpdatedUtc})"
+                : $"Default label ({PortVersionService.FormatDisplay(info.Version)})";
+        }
+    }
+
+    private void OnBumpPatchClicked(object? sender, RoutedEventArgs e) => BumpAndSavePortVersion("patch");
+    private void OnBumpMinorClicked(object? sender, RoutedEventArgs e) => BumpAndSavePortVersion("minor");
+    private void OnBumpMajorClicked(object? sender, RoutedEventArgs e) => BumpAndSavePortVersion("major");
+
+    private void BumpAndSavePortVersion(string part)
+    {
+        if (PortVersionBox is null) return;
+        PortVersionBox.Text = PortVersionService.Bump(PortVersionBox.Text, part);
+        SavePortVersionFromUi();
+    }
+
+    private void OnSavePortVersionClicked(object? sender, RoutedEventArgs e) => SavePortVersionFromUi();
+
+    private void SavePortVersionFromUi()
+    {
+        string? portDir = !string.IsNullOrWhiteSpace(_snapshot?.PcPortDir)
+            ? _snapshot.PcPortDir
+            : _report.PortDir;
+        if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir))
+        {
+            if (PortVersionStatusText is not null) PortVersionStatusText.Text = "No PC port folder found.";
+            return;
+        }
+
+        var info = new PortVersionInfo
+        {
+            Version = PortVersionService.Normalize(PortVersionBox?.Text),
+            Notes = (PortVersionNotesBox?.Text ?? "").Trim()
+        };
+        PortVersionService.Save(portDir, info);
+
+        if (PortVersionBox is not null) PortVersionBox.Text = info.Version;
+        if (PortVersionBadgeText is not null) PortVersionBadgeText.Text = PortVersionService.FormatDisplay(info.Version);
+        if (PortVersionBadgeBorder is not null) PortVersionBadgeBorder.IsVisible = true;
+        if (PortVersionStatusText is not null) PortVersionStatusText.Text = $"Saved {PortVersionService.FormatDisplay(info.Version)} to port_version.json.";
+        SettingsSaved?.Invoke();
     }
 
     private static SolidColorBrush ParseBrush(string hex) => new(Color.Parse(hex));
