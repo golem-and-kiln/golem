@@ -1,0 +1,246 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+namespace Golem.Sync;
+
+public sealed class GolemSyncClient : IDisposable
+{
+    private readonly HttpClient _http;
+
+    public GolemSyncClient()
+    {
+        _http = new HttpClient
+        {
+            Timeout = TimeSpan.FromMinutes(30)
+        };
+    }
+
+    private static string BuildBaseUrl(string host, int port)
+    {
+        string trimmed = host.Trim();
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed.TrimEnd('/');
+        }
+        return $"http://{trimmed}:{port}";
+    }
+
+    public async Task<PeerAnnouncement?> ProbePeerAsync(string host, int port, CancellationToken ct = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+        string url = $"{BuildBaseUrl(host, port)}/api/info";
+        using HttpResponseMessage resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using Stream stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+        PeerAnnouncement? info = await JsonSerializer.DeserializeAsync<PeerAnnouncement>(stream, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false);
+        if (info is not null && string.IsNullOrWhiteSpace(info.HostIp))
+        {
+            info.HostIp = host;
+        }
+        return info;
+    }
+
+    public async Task<List<InstalledGameState>> GetRemoteGamesAsync(string host, int port, CancellationToken ct = default)
+    {
+        string url = $"{BuildBaseUrl(host, port)}/api/games";
+        using HttpResponseMessage resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<List<InstalledGameState>>(stream, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false) ?? [];
+    }
+
+    public async Task<(bool SkippedAlreadyExists, RomVaultEntry? Uploaded)> PushRomAsync(
+        string host,
+        int port,
+        string romPath,
+        string platform,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (!File.Exists(romPath))
+            throw new FileNotFoundException("ROM file not found.", romPath);
+
+        string fileName = Path.GetFileName(romPath);
+        long size = new FileInfo(romPath).Length;
+        progress?.Report(new TransferProgress { Operation = "Hashing ROM", FileName = fileName, BytesTransferred = 0, TotalBytes = size });
+        string sha256 = await SyncPathHelper.ComputeSha256Async(romPath, ct).ConfigureAwait(false);
+
+        string checkUrl = $"{BuildBaseUrl(host, port)}/api/roms/check";
+        var checkReq = new RomCheckRequest
+        {
+            Platform = platform,
+            FileName = fileName,
+            Sha256 = sha256,
+            SizeBytes = size
+        };
+        using (var content = new StringContent(JsonSerializer.Serialize(checkReq, GolemSyncDefaults.JsonOptions), Encoding.UTF8, "application/json"))
+        using (HttpResponseMessage checkResp = await _http.PostAsync(checkUrl, content, ct).ConfigureAwait(false))
+        {
+            checkResp.EnsureSuccessStatusCode();
+            await using Stream cs = await checkResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            RomCheckResponse? result = await JsonSerializer.DeserializeAsync<RomCheckResponse>(cs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (result?.Exists == true)
+            {
+                progress?.Report(new TransferProgress { Operation = "ROM already on handheld", FileName = fileName, BytesTransferred = size, TotalBytes = size });
+                return (true, null);
+            }
+        }
+
+        string pushUrl = $"{BuildBaseUrl(host, port)}/api/roms";
+        using var req = new HttpRequestMessage(HttpMethod.Post, pushUrl);
+        req.Headers.Add("X-Golem-Filename", WebUtility.UrlEncode(fileName));
+        req.Headers.Add("X-Golem-Sha256", sha256);
+        req.Headers.Add("X-Golem-Platform", platform);
+
+        await using var fs = new FileStream(romPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 256, useAsync: true);
+        req.Content = new ProgressStreamContent(fs, "Uploading ROM", fileName, size, progress);
+
+        using HttpResponseMessage pushResp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        pushResp.EnsureSuccessStatusCode();
+        await using Stream rs = await pushResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        RomVaultEntry? uploaded = await JsonSerializer.DeserializeAsync<RomVaultEntry>(rs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+        return (false, uploaded);
+    }
+
+    public async Task<ReleaseManifest?> PushReleaseAsync(
+        string host,
+        int port,
+        string rcZipPath,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        string fileName = Path.GetFileName(rcZipPath);
+        long size = new FileInfo(rcZipPath).Length;
+        string url = $"{BuildBaseUrl(host, port)}/api/releases";
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        await using var fs = new FileStream(rcZipPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 128, useAsync: true);
+        req.Content = new ProgressStreamContent(fs, "Uploading RC Build", fileName, size, progress);
+
+        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using Stream rs = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<ReleaseManifest>(rs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+    }
+
+    public async Task<SaveSyncResponse?> PushSavesAsync(
+        string host,
+        int port,
+        string gameId,
+        string saveZipPath,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        string fileName = Path.GetFileName(saveZipPath);
+        long size = new FileInfo(saveZipPath).Length;
+        string url = $"{BuildBaseUrl(host, port)}/api/saves/{Uri.EscapeDataString(gameId)}";
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        await using var fs = new FileStream(saveZipPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, useAsync: true);
+        req.Content = new ProgressStreamContent(fs, "Syncing Saves", fileName, size, progress);
+
+        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using Stream rs = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<SaveSyncResponse>(rs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+    }
+
+    public async Task<string> PullSavesAsync(
+        string host,
+        int port,
+        string gameId,
+        string destZipPath,
+        CancellationToken ct = default)
+    {
+        string url = $"{BuildBaseUrl(host, port)}/api/saves/{Uri.EscapeDataString(gameId)}";
+        using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+
+        string? parent = Path.GetDirectoryName(destZipPath);
+        if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+
+        await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var fs = new FileStream(destZipPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+        await src.CopyToAsync(fs, ct).ConfigureAwait(false);
+        return destZipPath;
+    }
+
+    public async Task<BugBundleUploadResult?> SendBugBundleAsync(
+        string host,
+        int port,
+        string gameId,
+        string gameTitle,
+        string zipPath,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        string fileName = Path.GetFileName(zipPath);
+        long size = new FileInfo(zipPath).Length;
+        string url = $"{BuildBaseUrl(host, port)}/api/bug-bundles";
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Headers.Add("X-Golem-Game-Id", gameId);
+        req.Headers.Add("X-Golem-Game-Title", WebUtility.UrlEncode(gameTitle));
+        req.Headers.Add("X-Golem-FileName", WebUtility.UrlEncode(fileName));
+
+        await using var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, useAsync: true);
+        req.Content = new ProgressStreamContent(fs, "Sending Bug Bundle", fileName, size, progress);
+
+        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using Stream rs = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<BugBundleUploadResult>(rs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+    }
+
+    public void Dispose() => _http.Dispose();
+
+    private sealed class ProgressStreamContent : HttpContent
+    {
+        private readonly Stream _source;
+        private readonly string _operation;
+        private readonly string _fileName;
+        private readonly long _totalBytes;
+        private readonly IProgress<TransferProgress>? _progress;
+
+        public ProgressStreamContent(Stream source, string operation, string fileName, long totalBytes, IProgress<TransferProgress>? progress)
+        {
+            _source = source;
+            _operation = operation;
+            _fileName = fileName;
+            _totalBytes = totalBytes;
+            _progress = progress;
+            Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            Headers.ContentLength = totalBytes;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            byte[] buffer = new byte[128 * 1024];
+            long sent = 0;
+            int read;
+            while ((read = await _source.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+            {
+                await stream.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+                sent += read;
+                _progress?.Report(new TransferProgress
+                {
+                    Operation = _operation,
+                    FileName = _fileName,
+                    BytesTransferred = sent,
+                    TotalBytes = _totalBytes
+                });
+            }
+            await stream.FlushAsync().ConfigureAwait(false);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _totalBytes;
+            return true;
+        }
+    }
+}

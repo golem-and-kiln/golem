@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DecompObserver.Models;
 
 namespace DecompObserver.Services;
 
@@ -60,8 +61,20 @@ public sealed class PcIntakeManifest
     [JsonPropertyName("main_exe_relative")]
     public string MainExeRelative { get; set; } = "";
 
+    [JsonPropertyName("launch_exe_relative")]
+    public string? LaunchExeRelative { get; set; }
+
+    [JsonPropertyName("launch_args")]
+    public string? LaunchArgs { get; set; }
+
     [JsonPropertyName("snapshotted_at_utc")]
     public string SnapshottedAtUtc { get; set; } = "";
+
+    [JsonPropertyName("estimated_code_bytes")]
+    public long? EstimatedCodeBytes { get; set; }
+
+    [JsonPropertyName("estimated_code_source")]
+    public string? EstimatedCodeSource { get; set; }
 
     [JsonPropertyName("binaries")]
     public List<PcIntakeBinaryRecord> Binaries { get; set; } = [];
@@ -150,6 +163,13 @@ public static class PcGameDeployService
         "unins", "setup", "redist", "vcredist", "dxsetup", "crash", "updater", "config", "launcher", "benchmark"
     ];
 
+    public static bool IsUtilityExeName(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return true;
+        string lower = Path.GetFileNameWithoutExtension(fileName).ToLowerInvariant();
+        return UtilityExeHints.Any(h => lower.Contains(h, StringComparison.Ordinal));
+    }
+
     private static readonly string[] PreferredExeDirs =
     [
         "bin32", "bin64", "bin", "system", "game", "win32", "win64"
@@ -220,7 +240,7 @@ public static class PcGameDeployService
     /// <summary>
     /// Scans an installed PC game directory for candidate executables and sibling engine DLLs.
     /// </summary>
-    public static PcGameScanResult ScanPcGameFolder(string folderPath)
+    public static PcGameScanResult ScanPcGameFolder(string folderPath, string? titleHint = null)
     {
         string fullRoot = Path.GetFullPath(folderPath.Trim().Trim('"'));
         if (!Directory.Exists(fullRoot))
@@ -229,7 +249,9 @@ public static class PcGameDeployService
         }
 
         string dirName = Path.GetFileName(fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        string suggestedTitle = string.IsNullOrWhiteSpace(dirName) ? "PC Game" : dirName;
+        string suggestedTitle = !string.IsNullOrWhiteSpace(titleHint)
+            ? titleHint.Trim()
+            : (string.IsNullOrWhiteSpace(dirName) ? "PC Game" : dirName);
 
         var exePaths = EnumerateExeCandidatesBounded(fullRoot, maxDepth: 2);
         var candidates = new List<PcBinaryCandidate>(exePaths.Count);
@@ -370,6 +392,10 @@ public static class PcGameDeployService
             });
         }
 
+        CodeSizeEstimate? codeEst = BinaryCodeEstimatorService.EstimatePcBinaries(
+            intakeDir,
+            records.Select(r => r.RelativePath).ToList());
+
         var manifest = new PcIntakeManifest
         {
             SchemaVersion = 1,
@@ -377,6 +403,8 @@ public static class PcGameDeployService
             InstallDir = fullInstall,
             MainExeRelative = normMain,
             SnapshottedAtUtc = DateTime.UtcNow.ToString("O"),
+            EstimatedCodeBytes = codeEst?.EstimatedCodeBytes,
+            EstimatedCodeSource = codeEst?.SourceLabel,
             Binaries = records
         };
 
@@ -397,6 +425,90 @@ public static class PcGameDeployService
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// If <paramref name="installDir"/> has been wrapped by Golem Mods into Vanilla/ + Modded/
+    /// (via <c>.golem_mod.json</c> or matching Vanilla/Modded folders), returns the Vanilla directory;
+    /// otherwise returns <paramref name="installDir"/>.
+    /// </summary>
+    public static string? ResolveEffectiveVanillaDir(string? installDir)
+    {
+        if (string.IsNullOrWhiteSpace(installDir) || !Directory.Exists(installDir))
+        {
+            return installDir;
+        }
+
+        try
+        {
+            string fullRoot = Path.GetFullPath(installDir.Trim().Trim('"'));
+            GolemModManifest? modManifest = ModWorkspaceService.TryReadModManifest(fullRoot);
+            if (modManifest is not null && !string.IsNullOrWhiteSpace(modManifest.VanillaPath))
+            {
+                string rawVanilla = modManifest.VanillaPath.Trim().Replace('/', Path.DirectorySeparatorChar);
+                string resolvedVanilla = Path.IsPathRooted(rawVanilla)
+                    ? Path.GetFullPath(rawVanilla)
+                    : Path.GetFullPath(Path.Combine(fullRoot, rawVanilla));
+                if (Directory.Exists(resolvedVanilla))
+                {
+                    return resolvedVanilla;
+                }
+            }
+
+            string candidateVanilla = Path.Combine(fullRoot, "Vanilla");
+            string candidateModded = Path.Combine(fullRoot, "Modded");
+            if (Directory.Exists(candidateVanilla) && Directory.Exists(candidateModded))
+            {
+                return candidateVanilla;
+            }
+
+            return fullRoot;
+        }
+        catch
+        {
+            return installDir;
+        }
+    }
+
+    public static string? ResolveLaunchExecutable(PcIntakeManifest? intake)
+    {
+        if (intake is null) return null;
+
+        static string? TryResolveCandidate(string? installDir, string? exeRelOrPath)
+        {
+            if (string.IsNullOrWhiteSpace(exeRelOrPath)) return null;
+            string normalized = exeRelOrPath.Trim().Replace('/', Path.DirectorySeparatorChar);
+            string fullPath = Path.IsPathRooted(normalized)
+                ? Path.GetFullPath(normalized)
+                : (!string.IsNullOrWhiteSpace(installDir)
+                    ? Path.GetFullPath(Path.Combine(installDir, normalized))
+                    : "");
+            return !string.IsNullOrWhiteSpace(fullPath) && File.Exists(fullPath) ? fullPath : null;
+        }
+
+        string? vanillaDir = ResolveEffectiveVanillaDir(intake.InstallDir);
+        return TryResolveCandidate(vanillaDir, intake.LaunchExeRelative)
+            ?? TryResolveCandidate(vanillaDir, intake.MainExeRelative)
+            ?? TryResolveCandidate(intake.InstallDir, intake.LaunchExeRelative)
+            ?? TryResolveCandidate(intake.InstallDir, intake.MainExeRelative);
+    }
+
+    public static bool SaveLaunchConfig(string semanticDir, string? launchExeRelative, string? launchArgs)
+    {
+        if (string.IsNullOrWhiteSpace(semanticDir)) return false;
+        string manifestPath = Path.Combine(semanticDir, "intake", IntakeManifestFileName);
+        PcIntakeManifest? manifest = TryReadIntakeManifest(semanticDir);
+        if (manifest is null) return false;
+
+        manifest.LaunchExeRelative = string.IsNullOrWhiteSpace(launchExeRelative)
+            ? null
+            : NormalizeRelPath(launchExeRelative.Trim());
+        manifest.LaunchArgs = string.IsNullOrWhiteSpace(launchArgs)
+            ? null
+            : launchArgs.Trim();
+
+        WriteJsonAtomic(manifestPath, manifest);
+        return true;
     }
 
     /// <summary>

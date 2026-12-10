@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="DecompObserver.Views.HomeWorkspaceView">
+  <Panel>
   <Grid RowDefinitions="Auto,*">
     <Button x:Name="MissingDepsBannerBtn"
             Grid.Row="0"
@@ -89,7 +90,7 @@
                      Foreground="#F8FAFC"
                      HorizontalAlignment="Center" />
           <TextBlock x:Name="EmptyStateDescText"
-                     Text="Connect your ROMs folder to copy or link games into Golem's semantic/ and pc port/ environment — your original ROMs folder is never modified."
+                     Text="Connect a game folder or collection to import console ROMs (N64/PS1/PS2) or link PC games into Golem's semantic/ and pc port/ environment — your original folders are never modified."
                      FontSize="12"
                      Foreground="#94A3B8"
                      TextWrapping="Wrap"
@@ -98,7 +99,7 @@
           <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,0">
             <Button x:Name="EmptyConnectBtn"
                     Classes="primaryPillBtn"
-                    Content="Connect ROMs Folder →"
+                    Content="Connect Game(s) →"
                     Click="OnEmptyConnectGamesClicked" />
             <Button x:Name="EmptyToolchainBtn"
                     Classes="secondaryPillBtn"
@@ -121,7 +122,7 @@
                   Background="#161924"
                   BorderBrush="#252834"
                   BorderThickness="0,0,0,1">
-            <Grid x:Name="ProjectsHeaderGrid" ColumnDefinitions="*,112,104,196,216">
+            <Grid x:Name="ProjectsHeaderGrid" ColumnDefinitions="*,112,104,196,232">
               <Border Grid.Column="0" BorderBrush="#222634" BorderThickness="0,0,1,0">
                 <Button x:Name="HeaderSortProjectBtn"
                         Classes="tableHeaderBtn"
@@ -298,4 +299,188 @@
       </ScrollViewer>
     </Panel>
   </Grid>
+
+    <!-- Register Community Port Modal -->
+    <Grid x:Name="CommunityPortModalOverlay"
+          IsVisible="False"
+          Background="#B807090E">
+      <Border Background="#13151D"
+              BorderBrush="#2E3548"
+              BorderThickness="1"
+              CornerRadius="12"
+              Padding="22,18"
+              Width="600"
+              MaxHeight="640"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="12">
+            <TextBlock Text="Register Community Port / Recomp"
+                       FontSize="16"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC" />
+            <TextBlock Text="Connect an existing community port or recomp once (e.g. Holyland or Mercenaries-Recompiled), then spawn one or more Mods from it without rewriting the base port."
+                       FontSize="11.5"
+                       Foreground="#94A3B8"
+                       TextWrapping="Wrap" />
+
+            <!-- Port Folder -->
+            <StackPanel Spacing="4">
+              <TextBlock Text="Port / Recomp Folder" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox x:Name="CommunityPortPathBox"
+                         Grid.Column="0"
+                         Background="#0D0F14"
+                         Foreground="#F8FAFC"
+                         BorderBrush="#2E3548"
+                         CornerRadius="6"
+                         FontSize="11.5"
+                         Margin="0,0,8,0"
+                         Padding="10,6" />
+                <Button Grid.Column="1"
+                        Classes="secondaryPillBtn"
+                        Content="Browse…"
+                        MinHeight="30"
+                        Click="OnBrowseCommunityPortFolderClicked" />
+              </Grid>
+              <TextBlock x:Name="CommunityPortInspectText"
+                         Text="Select the compiled port release folder or recomp directory."
+                         FontSize="11"
+                         Foreground="#94A3B8"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+
+            <!-- Title & Platform -->
+            <Grid ColumnDefinitions="*,140">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="Port Title" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                <TextBox x:Name="CommunityPortTitleBox"
+                         Background="#0D0F14"
+                         Foreground="#F8FAFC"
+                         BorderBrush="#2E3548"
+                         CornerRadius="6"
+                         FontSize="11.5"
+                         Padding="10,6" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4">
+                <TextBlock Text="Platform" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                <ComboBox x:Name="CommunityPortPlatformCombo"
+                          Classes="gameDropdown"
+                          MinHeight="30"
+                          SelectedIndex="0">
+                  <ComboBoxItem Tag="ps2" Content="PS2" />
+                  <ComboBoxItem Tag="n64" Content="N64" />
+                  <ComboBoxItem Tag="ps1" Content="PS1" />
+                  <ComboBoxItem Tag="xbox" Content="Xbox" />
+                  <ComboBoxItem Tag="pc" Content="PC" />
+                </ComboBox>
+              </StackPanel>
+            </Grid>
+
+            <!-- Tier & Mod Load Dir -->
+            <Grid ColumnDefinitions="*,180">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,10,0">
+                <TextBlock Text="Workflow Tier" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                <ComboBox x:Name="CommunityPortTierCombo"
+                          Classes="gameDropdown"
+                          MinHeight="30"
+                          SelectedIndex="0">
+                  <ComboBoxItem Tag="official_sdk" Content="Official Mod SDK (mods / .hlmod / manifest)" />
+                  <ComboBoxItem Tag="bare_recomp" Content="Bare-Bones Recomp / Port (source fork or binary hook)" />
+                </ComboBox>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Spacing="4">
+                <TextBlock Text="Mod Folder Name (optional)" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                <TextBox x:Name="CommunityPortModDirBox"
+                         Watermark="e.g. mods"
+                         Background="#0D0F14"
+                         Foreground="#E2E8F0"
+                         BorderBrush="#2E3548"
+                         CornerRadius="6"
+                         FontSize="11.5"
+                         Padding="10,6" />
+              </StackPanel>
+            </Grid>
+
+            <!-- Upstream GitHub URL -->
+            <StackPanel Spacing="4">
+              <TextBlock Text="Upstream GitHub / Release URL (optional)" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <TextBox x:Name="CommunityPortUpstreamBox"
+                       Watermark="https://github.com/owner/repo"
+                       Background="#0D0F14"
+                       Foreground="#E2E8F0"
+                       BorderBrush="#2E3548"
+                       CornerRadius="6"
+                       FontSize="11.5"
+                       Padding="10,6" />
+            </StackPanel>
+
+            <!-- Optional Source Repo -->
+            <StackPanel Spacing="4">
+              <TextBlock Text="Source Repo Folder (optional — for recomp forks)" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox x:Name="CommunityPortSourceBox"
+                         Grid.Column="0"
+                         Watermark="Local clone/source folder if different from Port Folder"
+                         Background="#0D0F14"
+                         Foreground="#E2E8F0"
+                         BorderBrush="#2E3548"
+                         CornerRadius="6"
+                         FontSize="11.5"
+                         Margin="0,0,8,0"
+                         Padding="10,6" />
+                <Button Grid.Column="1"
+                        Classes="secondaryPillBtn"
+                        Content="Browse…"
+                        MinHeight="30"
+                        Click="OnBrowseCommunityPortSourceClicked" />
+              </Grid>
+            </StackPanel>
+
+            <!-- Optional Attached Decomp / Reference SDK -->
+            <StackPanel Spacing="4">
+              <TextBlock Text="Attached Decomp / Reference SDK (optional, READ-ONLY)" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBox x:Name="CommunityPortSdkBox"
+                         Grid.Column="0"
+                         Watermark="Path to matching decomp/ or reference_library/ codebase"
+                         Background="#0D0F14"
+                         Foreground="#E2E8F0"
+                         BorderBrush="#2E3548"
+                         CornerRadius="6"
+                         FontSize="11.5"
+                         Margin="0,0,8,0"
+                         Padding="10,6" />
+                <Button Grid.Column="1"
+                        Classes="secondaryPillBtn"
+                        Content="Browse…"
+                        MinHeight="30"
+                        Click="OnBrowseCommunityPortSdkClicked" />
+              </Grid>
+            </StackPanel>
+
+            <TextBlock x:Name="CommunityPortErrorText"
+                       IsVisible="False"
+                       Text=""
+                       FontSize="11.5"
+                       Foreground="#F87171"
+                       TextWrapping="Wrap" />
+
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Classes="secondaryPillBtn"
+                      Content="Cancel"
+                      MinHeight="30"
+                      Padding="12,4"
+                      Click="OnCommunityPortCancelClicked" />
+              <Button Classes="primaryPillBtn"
+                      Content="Register Community Port"
+                      MinHeight="30"
+                      Padding="14,4"
+                      Click="OnCommunityPortSaveClicked" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Grid>
+  </Panel>
 </UserControl>

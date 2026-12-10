@@ -44,7 +44,7 @@
             <Button Classes="primaryPillBtn"
                     Background="#6D28D9"
                     BorderBrush="#A855F7"
-                    Content="+ Link Folder"
+                    Content="New Reference"
                     Click="OnAddFolderClicked" />
           </StackPanel>
         </StackPanel>

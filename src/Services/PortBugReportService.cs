@@ -20,6 +20,10 @@ public sealed class PortBugReportItem
     public string VBlank { get; set; } = "";
     public string PlayerNote { get; set; } = "";
     public string NotePreview { get; set; } = "";
+    public string Origin { get; set; } = "player";
+    public bool IsAutonomous { get; set; }
+    public bool RequiresUserInspection { get; set; }
+    public string InspectionReason { get; set; } = "";
     public string SystemSummary { get; set; } = "";
     public string SystemRaw { get; set; } = "";
     public List<(string Label, string Value)> SystemEntries { get; set; } = [];
@@ -53,6 +57,48 @@ public static class PortBugReportService
             return $"{kb} KB";
         }
         return "0 B";
+    }
+
+    public static bool IsAutonomousOrigin(string? origin) => (origin ?? "").Trim().ToLowerInvariant() switch
+    {
+        "autonomous" or "llm" or "agent" or "smoke" or "automated" or "system" => true,
+        _ => false
+    };
+
+    public static bool IsLegacyAutomatedSmokeNote(string? playerNote)
+    {
+        string trimmed = (playerNote ?? "").Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return false;
+        }
+
+        if (trimmed.StartsWith("Autonomous smoke", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("Automated smoke", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("smoke verification bundle", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("smoke test diagnostic capture", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("smoke bug-report bundle test", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Contains("smoke bug report test", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return trimmed.StartsWith("Automated ", StringComparison.OrdinalIgnoreCase)
+            && trimmed.Contains("smoke", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool ShouldAutoPurge(PortBugReportItem? item)
+    {
+        if (item is null)
+        {
+            return false;
+        }
+        bool isAuto = item.IsAutonomous || IsAutonomousOrigin(item.Origin) || IsLegacyAutomatedSmokeNote(item.PlayerNote);
+        if (!isAuto)
+        {
+            return false;
+        }
+        return !item.RequiresUserInspection || string.IsNullOrWhiteSpace(item.InspectionReason);
     }
 
     public static string NormalizeStatus(string? status) => (status ?? "").Trim().ToLowerInvariant() switch
@@ -119,6 +165,12 @@ public static class PortBugReportService
                 if (string.IsNullOrWhiteSpace(id)) continue;
                 zipById.TryGetValue(id, out string? zipPath);
                 PortBugReportItem item = ParseReportDirectory(id, dir, zipPath, statusMap);
+                item.PcPortDir = portDir;
+                if (ShouldAutoPurge(item))
+                {
+                    DeleteReport(item);
+                    continue;
+                }
                 items.Add(item);
             }
         }
@@ -452,8 +504,18 @@ public static class PortBugReportService
         {
             sb.AppendLine($"- **System:** {report.SystemSummary}");
         }
+        if (report.IsAutonomous)
+        {
+            sb.AppendLine(report.RequiresUserInspection
+                ? "- **Origin:** Autonomous (requires user inspection)"
+                : "- **Origin:** Autonomous");
+            if (!string.IsNullOrWhiteSpace(report.InspectionReason))
+            {
+                sb.AppendLine($"- **Why Inspection Is Needed:** {report.InspectionReason.Trim()}");
+            }
+        }
         sb.AppendLine();
-        sb.AppendLine("## Player Note");
+        sb.AppendLine(report.IsAutonomous ? "## Autonomous Report Note" : "## Player Note");
         sb.AppendLine(string.IsNullOrWhiteSpace(report.PlayerNote) ? "(No note recorded)" : report.PlayerNote.Trim());
         sb.AppendLine();
         sb.AppendLine("## Captured Files (Read Directly From Disk)");
@@ -625,6 +687,16 @@ public static class PortBugReportService
             }
 
             bool hasInlineNote = !string.IsNullOrWhiteSpace(r.PlayerNote);
+            if (r.IsAutonomous)
+            {
+                sb.AppendLine(r.RequiresUserInspection
+                    ? "   - Origin: Autonomous (requires user inspection)"
+                    : "   - Origin: Autonomous");
+                if (!string.IsNullOrWhiteSpace(r.InspectionReason))
+                {
+                    sb.AppendLine($"   - Why Inspection Is Needed: {r.InspectionReason.Trim()}");
+                }
+            }
             sb.AppendLine($"   - Note: {(hasInlineNote ? r.PlayerNote.Trim() : "(No note recorded)")}");
 
             if (!allSameSystem && !string.IsNullOrWhiteSpace(r.SystemSummary))
@@ -711,6 +783,16 @@ public static class PortBugReportService
             {
                 sb.AppendLine($"- **System:** {r.SystemSummary}");
             }
+            if (r.IsAutonomous)
+            {
+                sb.AppendLine(r.RequiresUserInspection
+                    ? "- **Origin:** Autonomous (requires user inspection)"
+                    : "- **Origin:** Autonomous");
+                if (!string.IsNullOrWhiteSpace(r.InspectionReason))
+                {
+                    sb.AppendLine($"- **Why Inspection Is Needed:** {r.InspectionReason.Trim()}");
+                }
+            }
             sb.AppendLine("- **Note:**");
             sb.AppendLine(string.IsNullOrWhiteSpace(r.PlayerNote) ? "  (No note recorded)" : r.PlayerNote.Trim());
             if (r.Files.Count > 0)
@@ -782,6 +864,16 @@ public static class PortBugReportService
             {
                 sb.AppendLine($"- **System:** {r.SystemSummary}");
             }
+            if (r.IsAutonomous)
+            {
+                sb.AppendLine(r.RequiresUserInspection
+                    ? "- **Origin:** Autonomous (requires user inspection)"
+                    : "- **Origin:** Autonomous");
+                if (!string.IsNullOrWhiteSpace(r.InspectionReason))
+                {
+                    sb.AppendLine($"- **Why Inspection Is Needed:** {r.InspectionReason.Trim()}");
+                }
+            }
             sb.AppendLine("- **Note:**");
             sb.AppendLine(string.IsNullOrWhiteSpace(r.PlayerNote) ? "  (No note recorded)" : r.PlayerNote.Trim());
             if (r.Files.Count > 0)
@@ -850,7 +942,17 @@ public static class PortBugReportService
 
         string noteRaw = SafeReadText(notePath);
         string sysRaw = SafeReadText(systemPath);
-        (string ts, string vb, string playerNote) = ParseNoteText(noteRaw);
+        (string ts, string vb, string playerNote, AutonomousReportMeta noteMeta) = ParseNoteTextWithMeta(noteRaw);
+        AutonomousReportMeta stateMeta = TryReadStateJsonAutonomousMeta(dir);
+
+        bool? explicitAuto = stateMeta.ExplicitAutonomous ?? noteMeta.ExplicitAutonomous;
+        bool isAutonomous = explicitAuto ?? IsLegacyAutomatedSmokeNote(playerNote);
+        bool requiresUserInspection = isAutonomous && (stateMeta.RequiresUserInspection ?? noteMeta.RequiresUserInspection ?? false);
+        string inspectionReason = !string.IsNullOrWhiteSpace(stateMeta.InspectionReason)
+            ? stateMeta.InspectionReason.Trim()
+            : (!string.IsNullOrWhiteSpace(noteMeta.InspectionReason) ? noteMeta.InspectionReason.Trim() : "");
+        string origin = isAutonomous ? "autonomous" : "player";
+
         string sysSummary = BuildSystemSummary(sysRaw);
 
         List<string> files = [];
@@ -936,6 +1038,10 @@ public static class PortBugReportService
             VBlank = vb,
             PlayerNote = playerNote,
             NotePreview = MakePreview(playerNote),
+            Origin = origin,
+            IsAutonomous = isAutonomous,
+            RequiresUserInspection = requiresUserInspection,
+            InspectionReason = inspectionReason,
             SystemSummary = sysSummary,
             SystemRaw = sysRaw.Trim(),
             SystemEntries = sysEntries,
@@ -1021,15 +1127,94 @@ public static class PortBugReportService
         }
     }
 
-    private static (string Timestamp, string VBlank, string PlayerNote) ParseNoteText(string raw)
+    private readonly record struct AutonomousReportMeta(
+        bool? ExplicitAutonomous,
+        bool? RequiresUserInspection,
+        string? InspectionReason);
+
+    private static bool? ParseBoolFlag(string? value)
+    {
+        return (value ?? "").Trim().ToLowerInvariant() switch
+        {
+            "true" or "yes" or "1" => true,
+            "false" or "no" or "0" => false,
+            _ => null
+        };
+    }
+
+    private static AutonomousReportMeta TryReadStateJsonAutonomousMeta(string dir)
+    {
+        string statePath = Path.Combine(dir, "state.json");
+        if (!File.Exists(statePath))
+        {
+            return default;
+        }
+
+        try
+        {
+            JsonNode? root = JsonNode.Parse(File.ReadAllText(statePath));
+            if (root is not JsonObject obj)
+            {
+                return default;
+            }
+
+            bool? explicitAuto = null;
+            if (obj["origin"] is JsonValue originVal && originVal.TryGetValue(out string? originStr)
+                && !string.IsNullOrWhiteSpace(originStr))
+            {
+                explicitAuto = IsAutonomousOrigin(originStr);
+            }
+            if (explicitAuto is null && obj["autonomous"] is JsonValue autoVal)
+            {
+                if (autoVal.TryGetValue(out bool autoBool))
+                {
+                    explicitAuto = autoBool;
+                }
+                else if (autoVal.TryGetValue(out string? autoStr))
+                {
+                    explicitAuto = ParseBoolFlag(autoStr);
+                }
+            }
+
+            bool? reqInspect = null;
+            if (obj["requires_user_inspection"] is JsonValue reqVal)
+            {
+                if (reqVal.TryGetValue(out bool reqBool))
+                {
+                    reqInspect = reqBool;
+                }
+                else if (reqVal.TryGetValue(out string? reqStr))
+                {
+                    reqInspect = ParseBoolFlag(reqStr);
+                }
+            }
+
+            string? reason = null;
+            if (obj["inspection_reason"] is JsonValue reasonVal && reasonVal.TryGetValue(out string? reasonStr))
+            {
+                reason = reasonStr;
+            }
+
+            return new AutonomousReportMeta(explicitAuto, reqInspect, reason);
+        }
+        catch
+        {
+            return default;
+        }
+    }
+
+    private static (string Timestamp, string VBlank, string PlayerNote, AutonomousReportMeta Meta) ParseNoteTextWithMeta(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return ("", "", "");
+            return ("", "", "", default);
         }
 
         string ts = "";
         string vb = "";
+        bool? explicitAuto = null;
+        bool? reqInspect = null;
+        string? inspectionReason = null;
         var bodyLines = new List<string>();
         bool inPlayerNote = false;
         bool sawMarker = raw.Contains("--- Player Note ---", StringComparison.Ordinal);
@@ -1052,6 +1237,34 @@ public static class PortBugReportService
                     {
                         vb = line["VBlank:".Length..].Trim();
                     }
+                    else if (line.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string originStr = line["Origin:".Length..].Trim();
+                        if (!string.IsNullOrWhiteSpace(originStr))
+                        {
+                            explicitAuto = IsAutonomousOrigin(originStr);
+                        }
+                    }
+                    else if (line.StartsWith("Autonomous:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        explicitAuto ??= ParseBoolFlag(line["Autonomous:".Length..]);
+                    }
+                    else if (line.StartsWith("Requires-User-Inspection:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reqInspect = ParseBoolFlag(line["Requires-User-Inspection:".Length..]);
+                    }
+                    else if (line.StartsWith("Requires User Inspection:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reqInspect = ParseBoolFlag(line["Requires User Inspection:".Length..]);
+                    }
+                    else if (line.StartsWith("Inspection-Reason:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inspectionReason = line["Inspection-Reason:".Length..].Trim();
+                    }
+                    else if (line.StartsWith("Inspection Reason:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        inspectionReason = line["Inspection Reason:".Length..].Trim();
+                    }
                     else if (line.Trim() == "--- Player Note ---")
                     {
                         inPlayerNote = true;
@@ -1066,7 +1279,7 @@ public static class PortBugReportService
             }
         }
 
-        return (ts, vb, string.Join("\n", bodyLines).Trim());
+        return (ts, vb, string.Join("\n", bodyLines).Trim(), new AutonomousReportMeta(explicitAuto, reqInspect, inspectionReason));
     }
 
     private static string BuildSystemSummary(string sysRaw)
@@ -1320,6 +1533,73 @@ public static class PortBugReportService
                 || Directory.EnumerateFileSystemEntries(reportsDir).Any())
             {
                 throw new InvalidOperationException("PortBugReportService DeleteReport left files behind on disk.");
+            }
+
+            // 1) Legacy autonomous smoke bundle -> auto-purged
+            string legacySmokeZip = Path.Combine(reportsDir, "golem_br-test_game-11111.zip");
+            using (ZipArchive zip = ZipFile.Open(legacySmokeZip, ZipArchiveMode.Create))
+            {
+                AddTextEntry(zip, "note.txt", "Autonomous smoke verification bundle\n");
+                AddTextEntry(zip, "state.json", "{\"frames\": 100}\n");
+            }
+            List<PortBugReportItem> legacyScan = ScanAndUnpackReports(tempRoot, "Test Game");
+            if (legacyScan.Count != 0 || File.Exists(legacySmokeZip) || Directory.Exists(Path.Combine(reportsDir, "unpacked")))
+            {
+                throw new InvalidOperationException("PortBugReportService failed to auto-purge legacy autonomous smoke report.");
+            }
+
+            // 2) Explicit autonomous report without user inspection -> auto-purged
+            string autoTransientZip = Path.Combine(reportsDir, "golem_br-test_game-22222.zip");
+            using (ZipArchive zip = ZipFile.Open(autoTransientZip, ZipArchiveMode.Create))
+            {
+                AddTextEntry(zip, "note.txt", "Checked camera yaw after hook change\n");
+                AddTextEntry(zip, "state.json", "{\"origin\":\"autonomous\",\"requires_user_inspection\":false}\n");
+            }
+            List<PortBugReportItem> transientScan = ScanAndUnpackReports(tempRoot, "Test Game");
+            if (transientScan.Count != 0 || File.Exists(autoTransientZip) || Directory.Exists(Path.Combine(reportsDir, "unpacked")))
+            {
+                throw new InvalidOperationException("PortBugReportService failed to auto-purge transient autonomous report.");
+            }
+
+            // 3) Autonomous report claiming inspection=true but missing reason -> auto-purged
+            string autoMissingReasonZip = Path.Combine(reportsDir, "golem_br-test_game-33333.zip");
+            using (ZipArchive zip = ZipFile.Open(autoMissingReasonZip, ZipArchiveMode.Create))
+            {
+                AddTextEntry(zip, "note.txt", "Missing reason test\n");
+                AddTextEntry(zip, "state.json", "{\"origin\":\"llm\",\"requires_user_inspection\":true,\"inspection_reason\":\"   \"}\n");
+            }
+            List<PortBugReportItem> missingReasonScan = ScanAndUnpackReports(tempRoot, "Test Game");
+            if (missingReasonScan.Count != 0 || File.Exists(autoMissingReasonZip) || Directory.Exists(Path.Combine(reportsDir, "unpacked")))
+            {
+                throw new InvalidOperationException("PortBugReportService failed to auto-purge autonomous report lacking inspection_reason.");
+            }
+
+            // 4) Autonomous report with requires_user_inspection=true + inspection_reason -> retained & surfaced
+            const string expectedReason = "Verify Mission 1 skybox seam after widescreen patch";
+            string autoInspectZip = Path.Combine(reportsDir, "golem_br-test_game-44444.zip");
+            using (ZipArchive zip = ZipFile.Open(autoInspectZip, ZipArchiveMode.Create))
+            {
+                AddTextEntry(zip, "note.txt", "Timestamp: 2026-12-06 19:30:00\n\n--- Player Note ---\nCaptured right after spawning into Mission 1\n");
+                AddTextEntry(zip, "state.json", $"{{\"origin\":\"autonomous\",\"requires_user_inspection\":true,\"inspection_reason\":\"{expectedReason}\"}}\n");
+            }
+            List<PortBugReportItem> inspectScan = ScanAndUnpackReports(tempRoot, "Test Game");
+            if (inspectScan.Count != 1
+                || !inspectScan[0].IsAutonomous
+                || inspectScan[0].Origin != "autonomous"
+                || !inspectScan[0].RequiresUserInspection
+                || inspectScan[0].InspectionReason != expectedReason)
+            {
+                throw new InvalidOperationException("PortBugReportService failed to retain autonomous report requiring user inspection.");
+            }
+            string autoPrompt = BuildPromptForReport("Test Game", "n64", tempRoot, null, inspectScan[0]);
+            if (!autoPrompt.Contains("Why Inspection Is Needed", StringComparison.Ordinal)
+                || !autoPrompt.Contains(expectedReason, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("PortBugReportService prompt missing autonomous inspection reason.");
+            }
+            if (!DeleteReport(inspectScan[0]) || Directory.EnumerateFileSystemEntries(reportsDir).Any())
+            {
+                throw new InvalidOperationException("PortBugReportService failed to clean up autonomous inspection self-test report.");
             }
         }
         finally

@@ -486,5 +486,92 @@
     <Style Selector="Button.stepCardBtn:pressed Border.guideRow">
       <Setter Property="Background" Value="#191F2E" />
     </Style>
+
+    <!-- sheesh.gg Cedar-Style Settings TOC Buttons -->
+    <Style Selector="Button.settingsTocBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,8" />
+      <Setter Property="MinHeight" Value="34" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.settingsTocBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D1F27" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+    </Style>
+    <Style Selector="Button.settingsTocBtn.active">
+      <Setter Property="Background" Value="#172544" />
+      <Setter Property="BorderBrush" Value="#2E5AA8" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.settingsTocBtn.active:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D2F57" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <!-- Game Library 2:3 Cover Card Styles -->
+    <Style Selector="Button.gameCoverCardBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <Style Selector="Border.gameCoverSurface">
+      <Setter Property="Background" Value="#131620" />
+      <Setter Property="BorderBrush" Value="#252938" />
+    </Style>
+    <Style Selector="Border.gameCoverSurface.disconnected">
+      <Setter Property="Background" Value="#1B1115" />
+      <Setter Property="BorderBrush" Value="#7F1D1D" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pointerover Border.gameCoverSurface">
+      <Setter Property="Background" Value="#1A1F2E" />
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pressed Border.gameCoverSurface">
+      <Setter Property="Background" Value="#202638" />
+    </Style>
+
+    <!-- Game Detail 4-Tab Bar Styles -->
+    <Style Selector="Button.gameDetailTabBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#94A3B8" />
+      <Setter Property="BorderThickness" Value="0,0,0,2" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Padding" Value="14,9" />
+      <Setter Property="MinHeight" Value="38" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.gameDetailTabBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1A1E2B" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+    </Style>
+    <Style Selector="Button.gameDetailTabBtn.active">
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="FontWeight" Value="Bold" />
+    </Style>
   </Application.Styles>
 </Application>

@@ -54,15 +54,16 @@
               BorderThickness="1"
               CornerRadius="8"
               Padding="14,12">
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <Grid>
-            <TextBlock x:Name="BugEmptyDetailText"
-                       Text="No F12 bug reports found yet. Press F12 in-game to capture a bug report bundle — Golem unpacks every game's reports automatically here."
-                       FontSize="12"
-                       Foreground="#94A3B8"
-                       TextWrapping="Wrap"
-                       Margin="8" />
+        <Grid>
+          <TextBlock x:Name="BugEmptyDetailText"
+                     Text="No bug reports"
+                     FontSize="13.5"
+                     Foreground="#64748B"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     TextAlignment="Center" />
 
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel x:Name="BugDetailPanel" Spacing="12" IsVisible="False">
               <!-- Clean 2-Row Detail Header -->
               <Border Background="#0D1017" BorderBrush="#252834" BorderThickness="1" CornerRadius="7" Padding="12,10">
@@ -112,11 +113,50 @@
                 </StackPanel>
               </Border>
 
+              <!-- Autonomous Report Inspection Callout (only shown when system flags a report for user review) -->
+              <Border x:Name="BugInspectionCard"
+                      Background="#1C1408"
+                      BorderBrush="#D97706"
+                      BorderThickness="1"
+                      CornerRadius="7"
+                      Padding="12,10"
+                      IsVisible="False">
+                <StackPanel Spacing="6">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0"
+                               Text="AUTONOMOUS REPORT — WHY YOUR INSPECTION IS NEEDED"
+                               FontSize="10"
+                               FontWeight="Bold"
+                               Foreground="#FBBF24"
+                               LetterSpacing="0.5"
+                               VerticalAlignment="Center" />
+                    <Border Grid.Column="1"
+                            Background="#451A03"
+                            BorderBrush="#F59E0B"
+                            BorderThickness="1"
+                            CornerRadius="4"
+                            Padding="6,1">
+                      <TextBlock Text="Needs Inspection"
+                                 FontSize="9.5"
+                                 FontWeight="Bold"
+                                 Foreground="#FDE68A" />
+                    </Border>
+                  </Grid>
+                  <TextBlock x:Name="BugInspectionReasonText"
+                             Text=""
+                             FontSize="12.5"
+                             LineHeight="19"
+                             Foreground="#FEF3C7"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+
               <!-- Collapsible Player Note Card (3 lines by default + Show more / Show less) -->
               <Border Background="#0D1017" BorderBrush="#252834" BorderThickness="1" CornerRadius="7" Padding="12,10">
                 <StackPanel Spacing="6">
                   <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Grid.Column="0"
+                    <TextBlock x:Name="BugNoteSectionTitle"
+                               Grid.Column="0"
                                Text="PLAYER NOTE"
                                FontSize="10"
                                FontWeight="Bold"
@@ -214,8 +254,8 @@
                 </StackPanel>
               </Border>
             </StackPanel>
-          </Grid>
-        </ScrollViewer>
+          </ScrollViewer>
+        </Grid>
       </Border>
 
     </Grid>

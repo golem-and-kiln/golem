@@ -1,12 +1,11 @@
-using System.Text.RegularExpressions;
+using System.Text;
+using System.Text.Json;
 using DecompObserver.Models;
 
 namespace DecompObserver.Services;
 
 public static class PortBoilerplateAuditor
 {
-    private static readonly Regex BlockCommentRegex = new(@"/\*.*?\*/", RegexOptions.Singleline | RegexOptions.Compiled);
-    private static readonly Regex LineCommentRegex = new(@"//.*", RegexOptions.Compiled);
     private static readonly string[] ExcludeExeSubstrs = ["test", "compiler", "tool", "glslang", "bench", "sampler", "replay", "a.exe"];
 
     public const int Ps2StandardCapabilityCount = 12;
@@ -26,7 +25,10 @@ public static class PortBoilerplateAuditor
             };
         }
 
-        string gameCode = ReadCodeTree(Path.Combine(portDir, "game"), Path.Combine(portDir, "patches"));
+        HashSet<string> gameTokens = ScanCodeTreeForTokens(
+            [Path.Combine(portDir, "patches"), Path.Combine(portDir, "game")],
+            ["port_widescreen(", "applyViewScreenMatrix(", "scePadRead", "sceMcGetInfo", "port_quick_write(", "port_sdrdrv"],
+            out _);
         string overlayTxt = SafeReadText(Path.Combine(portDir, "port", "overlay", "overlay.cpp"));
         string videoTxt = SafeReadText(Path.Combine(portDir, "port", "platform", "video.c"));
         string kernelTxt = SafeReadText(Path.Combine(portDir, "port", "platform", "kernel.c"));
@@ -38,11 +40,19 @@ public static class PortBoilerplateAuditor
         bool overlayTextInputSafe = !(overlayHasTextInput && sdlStopsTextInput) || overlayStartsTextInput;
         bool overlayMultilineWrapSafe = !overlayHasMultiline || overlayTxt.Contains("CallbackEdit", StringComparison.Ordinal);
         bool hasDecompDir = Directory.Exists(Path.Combine(portDir, "decomp"));
+        bool hasLinkedGameCode = HasLinkedPs2GameCode(portDir);
         string? mainExe = FindMainExe(portDir);
+
+        PortCapabilityItem Ps2Check(string cat, string name, bool rawOk, string okDetail, string needs)
+            => hasLinkedGameCode
+                ? Check(cat, name, rawOk, okDetail, needs)
+                : Check(cat, name, false, okDetail, rawOk
+                    ? "Link real game code (decomp/src/game/*.c or game/recomp_bridge/) — runtime boilerplate alone is a Step-0 scaffold"
+                    : needs);
 
         var caps = new List<PortCapabilityItem>
         {
-            Check("Display", "Display mode & Render resolution",
+            Ps2Check("Display", "Display mode & Render resolution",
                 File.Exists(Path.Combine(portDir, "port", "platform", "present_vk.cpp"))
                 && (overlayTxt.Contains("Display mode", StringComparison.OrdinalIgnoreCase)
                     || overlayTxt.Contains("Resolution", StringComparison.OrdinalIgnoreCase)
@@ -50,36 +60,36 @@ public static class PortBoilerplateAuditor
                 "present_vk.cpp + display mode & render resolution",
                 "Add display mode, render resolution & Vulkan presenter"),
 
-            Check("Display", "Frame rate & VSync",
+            Ps2Check("Display", "Frame rate & VSync",
                 File.Exists(Path.Combine(portDir, "port", "platform", "video.c"))
                 && (overlayTxt.Contains("Frame rate", StringComparison.OrdinalIgnoreCase)
                     || overlayTxt.Contains("Pictures a second", StringComparison.Ordinal)),
                 "video.c + Native/30/60/120/240 FPS & VSync",
                 "Wire video.c frame pacing & VSync"),
 
-            Check("Graphics", "Hardware PC renderer (Res / MSAA)",
+            Ps2Check("Graphics", "Hardware PC renderer (Res / MSAA)",
                 File.Exists(Path.Combine(portDir, "port", "gs", "pc", "pcr.cpp"))
                 && overlayTxt.Contains("Resolution", StringComparison.OrdinalIgnoreCase)
                 && overlayTxt.Contains("MSAA", StringComparison.OrdinalIgnoreCase),
                 "pcr.cpp + render resolution & MSAA",
                 "Enable port/gs/pc/pcr.cpp + resolution & MSAA options"),
 
-            Check("Graphics", "Widescreen (16:9)",
+            Ps2Check("Graphics", "Widescreen (16:9)",
                 (overlayTxt.Contains("Widescreen", StringComparison.OrdinalIgnoreCase)
                     || settingsH.Contains("widescreen", StringComparison.OrdinalIgnoreCase))
-                && (gameCode.Contains("port_widescreen(", StringComparison.Ordinal)
-                    || gameCode.Contains("applyViewScreenMatrix(", StringComparison.Ordinal)),
+                && (gameTokens.Contains("port_widescreen(")
+                    || gameTokens.Contains("applyViewScreenMatrix(")),
                 "port_widescreen / aspect projection wired",
                 "Hook port_widescreen() into game projection matrix"),
 
-            Check("Controls", "Gamepad mapping (XInput / DirectInput)",
+            Ps2Check("Controls", "Gamepad mapping (XInput / DirectInput)",
                 File.Exists(Path.Combine(portDir, "port", "sdk", "controls.c"))
-                && (gameCode.Contains("scePadRead", StringComparison.Ordinal)
+                && (gameTokens.Contains("scePadRead")
                     || (hasDecompDir && File.Exists(Path.Combine(portDir, "patches", "game", "input.patch")))),
                 "controls.c + standard PS2↔Gamepad scePadRead",
                 "Route scePadRead through port/sdk/controls.c (XInput / DirectInput)"),
 
-            Check("Controls", "In-game Settings Overlay (F1)",
+            Ps2Check("Controls", "In-game Settings Overlay (F1)",
                 File.Exists(Path.Combine(portDir, "port", "overlay", "overlay.cpp"))
                 && !string.IsNullOrWhiteSpace(overlayTxt)
                 && overlayTextInputSafe
@@ -91,48 +101,52 @@ public static class PortBoilerplateAuditor
                         ? "Add word-wrap ImGuiInputTextFlags_CallbackEdit callback to InputTextMultiline (e.g. F12 Bug Report note) in overlay.cpp"
                         : "Wire F1 settings overlay in port/overlay/overlay.cpp"),
 
-            Check("Saves & MC", "8 MB Folder Memory Card (libmc)",
+            Ps2Check("Saves & MC", "8 MB Folder Memory Card (libmc)",
                 File.Exists(Path.Combine(portDir, "port", "sdk", "libmc.c"))
-                && (gameCode.Contains("sceMcGetInfo", StringComparison.Ordinal)
+                && (gameTokens.Contains("sceMcGetInfo")
                     || File.Exists(Path.Combine(portDir, "patches", "game", "core.patch"))),
                 "8,000-cluster folder libmc + sceMcGetInfo wired",
                 "Wire sceMc* calls to port/sdk/libmc.c"),
 
-            Check("Saves & MC", "Quick Save / Quick Load (F5 / F9)",
+            Ps2Check("Saves & MC", "Quick Save / Quick Load (F5 / F9)",
                 File.Exists(Path.Combine(portDir, "port", "platform", "savestate.c"))
                 || File.Exists(Path.Combine(portDir, "game", "quicksave.c"))
-                || gameCode.Contains("port_quick_write(", StringComparison.Ordinal),
+                || gameTokens.Contains("port_quick_write("),
                 "Single-slot F5 Quick Save / F9 Quick Load wired",
                 "Wire single-slot Quick Save (F5) / Quick Load (F9)"),
 
-            Check("System", "Audio driver + Volume / Mute",
+            Ps2Check("System", "Audio driver + Volume / Mute",
                 File.Exists(Path.Combine(portDir, "port", "audio", "output.c"))
                 && overlayTxt.Contains("Audio", StringComparison.Ordinal)
-                && (gameCode.Contains("port_sdrdrv", StringComparison.Ordinal)
+                && (gameTokens.Contains("port_sdrdrv")
                     || File.Exists(Path.Combine(portDir, "patches", "game", "core.patch"))),
                 "SPU2/SDR audio output + Master Volume / Mute",
                 "Wire game IOP/SDR audio calls to port/audio/"),
 
-            Check("System", "Portable settings.json & Auto-ISO",
+            Ps2Check("System", "Portable settings.json & Auto-ISO",
                 settingsH.Contains("port_default_disc_path", StringComparison.Ordinal)
                 && File.Exists(Path.Combine(portDir, "port", "overlay", "settings.c")),
                 "settings.c + port_default_disc_path()",
                 "Wire port/overlay/settings.c & port_default_disc_path()"),
 
-            Check("System", "Fast-Forward (F8)",
+            Ps2Check("System", "Fast-Forward (F8)",
                 kernelTxt.Contains("port_fast_forward", StringComparison.Ordinal)
                 && overlayTxt.Contains("port_fast_forward", StringComparison.Ordinal),
                 "F8 3x EE clock fast-forward + F1 speed/audio controls",
                 "Wire F8 emulator-style fast-forward (kernel EE clock, video present throttle, audio lockstep, F1 speed/audio)"),
 
             Check("System", "Built PC executable",
-                mainExe is not null,
+                hasLinkedGameCode && mainExe is not null,
                 mainExe is not null ? Path.GetFileName(mainExe) : "None",
-                "Build PC port executable under out/")
+                !hasLinkedGameCode && mainExe is not null
+                    ? $"Link real game code into {Path.GetFileName(mainExe)} (currently a Step-0 bootstrap stub only)"
+                    : "Build PC port executable under out/")
         };
 
         string settingsJson = Path.Combine(portDir, "userdata", "settings.json");
         string memcardDir = Path.Combine(portDir, "userdata", "memcard");
+        string? vanillaExe = FindVanillaExe(portDir);
+        ReadGameplayModsManifest(portDir, out string? modsManifest, out List<string> modNames);
 
         return new PortBoilerplateReport
         {
@@ -142,7 +156,12 @@ public static class PortBoilerplateAuditor
             PortDir = portDir,
             SettingsJsonPath = settingsJson,
             MemcardDir = memcardDir,
-            ExePath = mainExe,
+            PortLogPath = PortLogService.ResolveLogPath(portDir),
+            ExePath = hasLinkedGameCode ? mainExe : null,
+            VanillaExePath = hasLinkedGameCode ? vanillaExe : null,
+            ModsManifestPath = modsManifest,
+            GameplayModCount = modNames.Count,
+            GameplayModNames = modNames,
             WiredCount = caps.Count(c => c.IsWired),
             TotalCount = caps.Count,
             Capabilities = caps
@@ -163,7 +182,10 @@ public static class PortBoilerplateAuditor
             };
         }
 
-        string srcCode = ReadCodeTree(Path.Combine(portDir, "src"), Path.Combine(portDir, "include"));
+        HashSet<string> srcTokens = ScanCodeTreeForTokens(
+            [Path.Combine(portDir, "src"), Path.Combine(portDir, "include")],
+            ["pc_wide"],
+            out _);
         string pcConfig = SafeReadText(Path.Combine(portDir, "src", "pc_config.c"));
         string psyxRender = SafeReadText(Path.Combine(portDir, "PsyCross", "src", "render", "PsyX_render.cpp"));
         string psyxPad = SafeReadText(Path.Combine(portDir, "PsyCross", "src", "pad", "PsyX_pad.cpp"));
@@ -175,12 +197,16 @@ public static class PortBoilerplateAuditor
             Check("Display", "Borderless / Fullscreen window", pcConfig.Contains("fullscreen", StringComparison.Ordinal), "pc_config.c fullscreen/window", "Add window & fullscreen config"),
             Check("Display", "VSync & Frame Rate cap", pcConfig.Contains("fpsCap", StringComparison.Ordinal) && pcConfig.Contains("vsync", StringComparison.Ordinal), "pc_config.c vsync + fpsCap", "Add vsync & FPS cap options"),
             Check("Graphics", "Hardware PC renderer (PsyCross)", !string.IsNullOrEmpty(psyxRender) && Directory.Exists(Path.Combine(portDir, "PsyCross")), "PsyCross OpenGL backend", "Connect PsyCross renderer"),
-            Check("Graphics", "Widescreen (16:9)", pcConfig.Contains("widescreenMode", StringComparison.Ordinal) || srcCode.Contains("pc_wide", StringComparison.Ordinal), "Hor+ widescreen projection", "Add Hor+ widescreen hooks"),
+            Check("Graphics", "Widescreen (16:9)", pcConfig.Contains("widescreenMode", StringComparison.Ordinal) || srcTokens.Contains("pc_wide"), "Hor+ widescreen projection", "Add Hor+ widescreen hooks"),
             Check("Controls", "Gamepad / SDL controller", !string.IsNullOrEmpty(psyxPad) && pcConfig.Contains("controllerMovement", StringComparison.Ordinal), "PsyX_pad + analog/dpad controller", "Route controller input via PsyX_pad"),
             Check("Saves & MC", "Quick Save / Quick Load", File.Exists(Path.Combine(portDir, "src", "pc_quicksave.c")), "src/pc_quicksave.c", "Wire pc_quicksave.c"),
             Check("System", "Audio / XA / FMV volume config", File.Exists(Path.Combine(portDir, "src", "pc_audio_config.c")) && pcConfig.Contains("xaVolume", StringComparison.Ordinal), "pc_audio_config.c + XA/FMV volume", "Wire pc_audio_config"),
             Check("System", "Settings / Launcher & Build", Directory.Exists(Path.Combine(portDir, "launcher")) && (hasExe || Directory.Exists(Path.Combine(portDir, "cmake"))), "launcher + CMakeLists", "Configure CMake/launcher build")
         };
+
+        string? mainExe = FindMainExe(portDir);
+        string? vanillaExe = FindVanillaExe(portDir);
+        ReadGameplayModsManifest(portDir, out string? modsManifest, out List<string> modNames);
 
         return new PortBoilerplateReport
         {
@@ -188,6 +214,12 @@ public static class PortBoilerplateAuditor
             PlatformLabel = "PS1 Native PC Port (PsyCross Standard)",
             PortName = Path.GetFileName(portDir),
             PortDir = portDir,
+            PortLogPath = PortLogService.ResolveLogPath(portDir),
+            ExePath = mainExe,
+            VanillaExePath = vanillaExe,
+            ModsManifestPath = modsManifest,
+            GameplayModCount = modNames.Count,
+            GameplayModNames = modNames,
             WiredCount = caps.Count(c => c.IsWired),
             TotalCount = caps.Count,
             Capabilities = caps
@@ -209,44 +241,101 @@ public static class PortBoilerplateAuditor
         }
 
         string cmakeTxt = SafeReadText(Path.Combine(portDir, "CMakeLists.txt"));
-        string portCode = ReadCodeTree(Path.Combine(portDir, "port"));
-        string recompCode = ReadCodeTree(Path.Combine(portDir, "recomp"));
-        string testCode = ReadCodeTree(Path.Combine(portDir, "tests"));
+        string portSubdir = Path.Combine(portDir, "port");
+        string recompSubdir = Path.Combine(portDir, "recomp");
+        string testsSubdir = Path.Combine(portDir, "tests");
+
+        HashSet<string> portTokens = ScanCodeTreeForTokens(
+            [portSubdir],
+            [
+                "recomp::start",
+                "recomp::register_game",
+                "recomp::overlays::register_overlays",
+                "ultramodern::renderer::RendererContext",
+                "RendererContext",
+                "RT64::Application",
+                "send_dl",
+                "update_screen",
+                "recomp::rsp::set_callbacks",
+                "get_rsp_microcode",
+                "RspUcodeFunc",
+                "RspExitReason",
+                "audio_callbacks_t",
+                "SDL_OpenAudioDevice",
+                "ultramodern::input::callbacks_t",
+                "swap_z_and_l",
+                "swap_left_stick_and_dpad",
+                "\"Retro N64\"",
+                "\"default\"",
+                "TwineControls_MapXboxToN64",
+                "\"Custom\"",
+                "TWINE_PROFILE_CUSTOM",
+                "set_rom_contents",
+                "port_default_rom_path",
+                "select_rom",
+                ".v64",
+                "InputText",
+                "SDL_StartTextInput",
+                "SDL_StopTextInput",
+                "SDLK_F1",
+                "SDL_SCANCODE_F1",
+                "ImGui",
+                "SDLK_F5",
+                "SDL_SCANCODE_F5",
+                "SDLK_F8",
+                "SDL_SCANCODE_F8",
+                "SDLK_F9",
+                "SDL_SCANCODE_F9",
+                "SDLK_F11",
+                "SDL_SCANCODE_F11",
+                "SDLK_F12",
+                "SDL_SCANCODE_F12",
+                "savestate_capture_rdram",
+                "savestate_restore_rdram",
+                "set_speed_multiplier",
+                "userdata/memcard",
+                "SaveType",
+                "change_save_file"
+            ],
+            out _);
+
+        bool hasOverlayFileOrOverlayCode = File.Exists(Path.Combine(portDir, "recomp", "generated", "recomp_overlays.inl"))
+            || File.Exists(Path.Combine(portDir, "recomp", "recomp_overlays.inl"))
+            || HasCodeFiles(recompSubdir);
 
         bool hasCmakeLinks = cmakeTxt.Contains("ultramodern", StringComparison.Ordinal)
             && cmakeTxt.Contains("librecomp", StringComparison.Ordinal)
             && cmakeTxt.Contains("rt64", StringComparison.Ordinal);
 
-        bool hasRuntime = (portCode.Contains("recomp::start", StringComparison.Ordinal)
-                && portCode.Contains("recomp::register_game", StringComparison.Ordinal)
-                && portCode.Contains("recomp::overlays::register_overlays", StringComparison.Ordinal))
-            && (File.Exists(Path.Combine(portDir, "recomp", "generated", "recomp_overlays.inl"))
-                || File.Exists(Path.Combine(portDir, "recomp", "recomp_overlays.inl"))
-                || !string.IsNullOrEmpty(recompCode));
+        bool hasRuntime = (portTokens.Contains("recomp::start")
+                && portTokens.Contains("recomp::register_game")
+                && portTokens.Contains("recomp::overlays::register_overlays"))
+            && hasOverlayFileOrOverlayCode;
 
-        bool hasRt64 = (portCode.Contains("ultramodern::renderer::RendererContext", StringComparison.Ordinal)
-                || portCode.Contains("RendererContext", StringComparison.Ordinal))
-            && (portCode.Contains("RT64::Application", StringComparison.Ordinal)
-                || portCode.Contains("send_dl", StringComparison.Ordinal))
-            && portCode.Contains("update_screen", StringComparison.Ordinal);
+        bool hasRt64 = (portTokens.Contains("ultramodern::renderer::RendererContext")
+                || portTokens.Contains("RendererContext"))
+            && (portTokens.Contains("RT64::Application")
+                || portTokens.Contains("send_dl"))
+            && portTokens.Contains("update_screen");
 
-        bool hasRspUcode = (portCode.Contains("recomp::rsp::set_callbacks", StringComparison.Ordinal)
-                || portCode.Contains("get_rsp_microcode", StringComparison.Ordinal))
-            && (portCode.Contains("RspUcodeFunc", StringComparison.Ordinal)
-                || recompCode.Contains("RspExitReason", StringComparison.Ordinal)
-                || portCode.Contains("RspExitReason", StringComparison.Ordinal));
+        bool hasRspCallbacks = portTokens.Contains("recomp::rsp::set_callbacks")
+            || portTokens.Contains("get_rsp_microcode");
+        bool hasRspUcode = hasRspCallbacks
+            && (portTokens.Contains("RspUcodeFunc")
+                || portTokens.Contains("RspExitReason")
+                || ScanCodeTreeForTokens([recompSubdir], ["RspExitReason"], out _).Contains("RspExitReason"));
 
-        bool hasAudio = portCode.Contains("audio_callbacks_t", StringComparison.Ordinal)
-            && portCode.Contains("SDL_OpenAudioDevice", StringComparison.Ordinal);
+        bool hasAudio = portTokens.Contains("audio_callbacks_t")
+            && portTokens.Contains("SDL_OpenAudioDevice");
 
-        bool hasControls = portCode.Contains("ultramodern::input::callbacks_t", StringComparison.Ordinal)
-            && portCode.Contains("swap_z_and_l", StringComparison.Ordinal)
-            && portCode.Contains("swap_left_stick_and_dpad", StringComparison.Ordinal)
-            && (portCode.Contains("\"Retro N64\"", StringComparison.Ordinal)
-                || portCode.Contains("\"default\"", StringComparison.Ordinal)
-                || portCode.Contains("TwineControls_MapXboxToN64", StringComparison.Ordinal))
-            && (portCode.Contains("\"Custom\"", StringComparison.Ordinal)
-                || portCode.Contains("TWINE_PROFILE_CUSTOM", StringComparison.Ordinal));
+        bool hasControls = portTokens.Contains("ultramodern::input::callbacks_t")
+            && portTokens.Contains("swap_z_and_l")
+            && portTokens.Contains("swap_left_stick_and_dpad")
+            && (portTokens.Contains("\"Retro N64\"")
+                || portTokens.Contains("\"default\"")
+                || portTokens.Contains("TwineControls_MapXboxToN64"))
+            && (portTokens.Contains("\"Custom\"")
+                || portTokens.Contains("TWINE_PROFILE_CUSTOM"));
 
         bool noRetailRomCopied = !Directory.EnumerateFiles(portDir, "*.*", SearchOption.AllDirectories)
             .Any(f =>
@@ -255,37 +344,36 @@ public static class PortBoilerplateAuditor
                 return ext is ".z64" or ".v64" or ".n64";
             });
         bool hasRomLoader = noRetailRomCopied
-            && portCode.Contains("set_rom_contents", StringComparison.Ordinal)
-            && (portCode.Contains("port_default_rom_path", StringComparison.Ordinal)
-                || portCode.Contains("select_rom", StringComparison.Ordinal)
-                || portCode.Contains(".v64", StringComparison.Ordinal));
+            && portTokens.Contains("set_rom_contents")
+            && (portTokens.Contains("port_default_rom_path")
+                || portTokens.Contains("select_rom")
+                || portTokens.Contains(".v64"));
 
-        bool overlayHasTextInput = portCode.Contains("InputText", StringComparison.Ordinal);
-        bool overlayStartsTextInput = portCode.Contains("SDL_StartTextInput", StringComparison.Ordinal);
-        bool overlayStopsTextInput = portCode.Contains("SDL_StopTextInput", StringComparison.Ordinal);
+        bool overlayHasTextInput = portTokens.Contains("InputText");
+        bool overlayStartsTextInput = portTokens.Contains("SDL_StartTextInput");
+        bool overlayStopsTextInput = portTokens.Contains("SDL_StopTextInput");
         bool overlayTextSafe = !overlayHasTextInput || (overlayStartsTextInput && overlayStopsTextInput);
-        bool hasOverlay = (portCode.Contains("SDLK_F1", StringComparison.Ordinal)
-                || portCode.Contains("SDL_SCANCODE_F1", StringComparison.Ordinal)
-                || portCode.Contains("ImGui", StringComparison.Ordinal))
+        bool hasOverlay = (portTokens.Contains("SDLK_F1")
+                || portTokens.Contains("SDL_SCANCODE_F1")
+                || portTokens.Contains("ImGui"))
             && overlayTextSafe;
 
-        bool hasHotkeys = (portCode.Contains("SDLK_F5", StringComparison.Ordinal) || portCode.Contains("SDL_SCANCODE_F5", StringComparison.Ordinal))
-            && (portCode.Contains("SDLK_F8", StringComparison.Ordinal) || portCode.Contains("SDL_SCANCODE_F8", StringComparison.Ordinal))
-            && (portCode.Contains("SDLK_F9", StringComparison.Ordinal) || portCode.Contains("SDL_SCANCODE_F9", StringComparison.Ordinal))
-            && (portCode.Contains("SDLK_F11", StringComparison.Ordinal) || portCode.Contains("SDL_SCANCODE_F11", StringComparison.Ordinal))
-            && (portCode.Contains("SDLK_F12", StringComparison.Ordinal) || portCode.Contains("SDL_SCANCODE_F12", StringComparison.Ordinal))
-            && portCode.Contains("savestate_capture_rdram", StringComparison.Ordinal)
-            && portCode.Contains("savestate_restore_rdram", StringComparison.Ordinal)
-            && portCode.Contains("set_speed_multiplier", StringComparison.Ordinal);
+        bool hasHotkeys = (portTokens.Contains("SDLK_F5") || portTokens.Contains("SDL_SCANCODE_F5"))
+            && (portTokens.Contains("SDLK_F8") || portTokens.Contains("SDL_SCANCODE_F8"))
+            && (portTokens.Contains("SDLK_F9") || portTokens.Contains("SDL_SCANCODE_F9"))
+            && (portTokens.Contains("SDLK_F11") || portTokens.Contains("SDL_SCANCODE_F11"))
+            && (portTokens.Contains("SDLK_F12") || portTokens.Contains("SDL_SCANCODE_F12"))
+            && portTokens.Contains("savestate_capture_rdram")
+            && portTokens.Contains("savestate_restore_rdram")
+            && portTokens.Contains("set_speed_multiplier");
 
         bool hasPersistence = File.Exists(Path.Combine(portDir, "userdata", "settings.json"))
-            && (portCode.Contains("userdata/memcard", StringComparison.Ordinal)
-                || portCode.Contains("SaveType", StringComparison.Ordinal)
-                || portCode.Contains("change_save_file", StringComparison.Ordinal));
+            && (portTokens.Contains("userdata/memcard")
+                || portTokens.Contains("SaveType")
+                || portTokens.Contains("change_save_file"));
 
-        bool hasTests = !string.IsNullOrEmpty(testCode)
-            && (testCode.Contains("swap_z_and_l", StringComparison.Ordinal)
-                || testCode.Contains("ASSERT", StringComparison.Ordinal));
+        HashSet<string> testTokens = ScanCodeTreeForTokens([testsSubdir], ["swap_z_and_l", "ASSERT"], out _);
+        bool hasTests = testTokens.Contains("swap_z_and_l") || testTokens.Contains("ASSERT");
 
         string? mainExe = FindMainExe(portDir);
         bool hasSdlDll = File.Exists(Path.Combine(portDir, "out", "SDL2.dll"));
@@ -357,6 +445,8 @@ public static class PortBoilerplateAuditor
 
         string settingsJson = Path.Combine(portDir, "userdata", "settings.json");
         string memcardDir = Path.Combine(portDir, "userdata", "memcard");
+        string? vanillaExe = FindVanillaExe(portDir);
+        ReadGameplayModsManifest(portDir, out string? modsManifest, out List<string> modNames);
 
         return new PortBoilerplateReport
         {
@@ -366,11 +456,33 @@ public static class PortBoilerplateAuditor
             PortDir = portDir,
             SettingsJsonPath = settingsJson,
             MemcardDir = memcardDir,
+            PortLogPath = PortLogService.ResolveLogPath(portDir),
             ExePath = mainExe,
+            VanillaExePath = vanillaExe,
+            ModsManifestPath = modsManifest,
+            GameplayModCount = modNames.Count,
+            GameplayModNames = modNames,
             WiredCount = caps.Count(c => c.IsWired),
             TotalCount = caps.Count,
             Capabilities = caps
         };
+    }
+
+    private static bool HasLinkedPs2GameCode(string portDir)
+    {
+        return HasSourceFiles(Path.Combine(portDir, "game", "recomp_bridge"), ".c", ".cpp")
+            || HasSourceFiles(Path.Combine(portDir, "game", "recomp_src"), ".c", ".cpp")
+            || HasSourceFiles(Path.Combine(portDir, "recomp", "src"), ".c", ".cpp")
+            || HasSourceFiles(Path.Combine(portDir, "decomp", "src", "game"), ".c")
+            || HasSourceFiles(Path.Combine(portDir, "game", "decomp"), ".c")
+            || HasSourceFiles(Path.Combine(portDir, "patches", "game"), ".patch");
+    }
+
+    private static bool HasSourceFiles(string dir, params string[] exts)
+    {
+        if (!Directory.Exists(dir)) return false;
+        return Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories)
+            .Any(f => exts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase));
     }
 
     private static PortCapabilityItem Check(string cat, string name, bool ok, string okDetail, string needs) => new()
@@ -382,24 +494,204 @@ public static class PortBoilerplateAuditor
         NeedsWhat = needs
     };
 
-    private static string ReadCodeTree(params string[] dirs)
+    private static bool IsCodeExtension(string path)
     {
-        var chunks = new List<string>();
+        string ext = Path.GetExtension(path);
+        return ext.Equals(".c", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".cpp", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".h", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".hpp", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".patch", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ShouldSkipCodeScanDir(string name)
+        => name.Equals(".git", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("build", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("out", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("CMakeFiles", StringComparison.OrdinalIgnoreCase);
+
+    private static int GetDirScanPriority(string dirName)
+    {
+        if (dirName.Equals("patches", StringComparison.OrdinalIgnoreCase)
+            || dirName.Equals("port", StringComparison.OrdinalIgnoreCase)
+            || dirName.Equals("src", StringComparison.OrdinalIgnoreCase)
+            || dirName.Equals("include", StringComparison.OrdinalIgnoreCase))
+        {
+            return 0;
+        }
+        if (dirName.Equals("decomp", StringComparison.OrdinalIgnoreCase)
+            || dirName.Equals("recomp_bridge", StringComparison.OrdinalIgnoreCase))
+        {
+            return 1;
+        }
+        if (dirName.Equals("recomp_src", StringComparison.OrdinalIgnoreCase)
+            || dirName.Equals("generated", StringComparison.OrdinalIgnoreCase))
+        {
+            return 3;
+        }
+        return 2;
+    }
+
+    private static bool HasCodeFiles(params string[] dirs)
+    {
+        var stack = new Stack<string>();
         foreach (string dir in dirs)
         {
-            if (!Directory.Exists(dir)) continue;
-            foreach (string f in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories))
+            if (Directory.Exists(dir)) stack.Push(dir);
+        }
+
+        while (stack.Count > 0)
+        {
+            string cur = stack.Pop();
+            try
             {
-                string ext = Path.GetExtension(f).ToLowerInvariant();
-                if (ext is ".c" or ".cpp" or ".h" or ".hpp" or ".patch")
+                foreach (string f in Directory.EnumerateFiles(cur))
                 {
-                    chunks.Add(SafeReadText(f));
+                    if (IsCodeExtension(f)) return true;
+                }
+                foreach (string sub in Directory.EnumerateDirectories(cur))
+                {
+                    if (!ShouldSkipCodeScanDir(Path.GetFileName(sub)))
+                    {
+                        stack.Push(sub);
+                    }
+                }
+            }
+            catch { }
+        }
+        return false;
+    }
+
+    private static HashSet<string> ScanCodeTreeForTokens(string[] dirs, string[] tokens, out bool hasAnyCodeFile)
+    {
+        hasAnyCodeFile = false;
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        if (tokens.Length == 0)
+        {
+            hasAnyCodeFile = HasCodeFiles(dirs);
+            return found;
+        }
+
+        var remaining = new List<string>(tokens.Length);
+        var seenTok = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string t in tokens)
+        {
+            if (!string.IsNullOrEmpty(t) && seenTok.Add(t))
+            {
+                remaining.Add(t);
+            }
+        }
+
+        var pending = new Stack<string>();
+        for (int i = dirs.Length - 1; i >= 0; i--)
+        {
+            if (Directory.Exists(dirs[i]))
+            {
+                pending.Push(dirs[i]);
+            }
+        }
+
+        var lineSb = new StringBuilder(256);
+        while (pending.Count > 0 && remaining.Count > 0)
+        {
+            string cur = pending.Pop();
+            try
+            {
+                List<string> subdirs = [];
+                foreach (string sub in Directory.EnumerateDirectories(cur))
+                {
+                    if (!ShouldSkipCodeScanDir(Path.GetFileName(sub)))
+                    {
+                        subdirs.Add(sub);
+                    }
+                }
+                if (subdirs.Count > 1)
+                {
+                    subdirs.Sort((a, b) => GetDirScanPriority(Path.GetFileName(a)).CompareTo(GetDirScanPriority(Path.GetFileName(b))));
+                }
+                for (int i = subdirs.Count - 1; i >= 0; i--)
+                {
+                    pending.Push(subdirs[i]);
+                }
+
+                foreach (string f in Directory.EnumerateFiles(cur))
+                {
+                    if (!IsCodeExtension(f)) continue;
+                    hasAnyCodeFile = true;
+                    if (remaining.Count == 0) break;
+
+                    try
+                    {
+                        ScanFileLinesForTokens(f, remaining, found, lineSb);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        return found;
+    }
+
+    private static void ScanFileLinesForTokens(string path, List<string> remaining, HashSet<string> found, StringBuilder lineSb)
+    {
+        using var sr = new StreamReader(path);
+        bool inBlockComment = false;
+        string? rawLine;
+        while (remaining.Count > 0 && (rawLine = sr.ReadLine()) is not null)
+        {
+            lineSb.Clear();
+            int len = rawLine.Length;
+            int i = 0;
+            while (i < len)
+            {
+                if (inBlockComment)
+                {
+                    int endIdx = rawLine.IndexOf("*/", i, StringComparison.Ordinal);
+                    if (endIdx < 0)
+                    {
+                        i = len;
+                    }
+                    else
+                    {
+                        inBlockComment = false;
+                        i = endIdx + 2;
+                    }
+                }
+                else
+                {
+                    char ch = rawLine[i];
+                    if (ch == '/' && i + 1 < len)
+                    {
+                        char next = rawLine[i + 1];
+                        if (next == '/')
+                        {
+                            break;
+                        }
+                        if (next == '*')
+                        {
+                            inBlockComment = true;
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    lineSb.Append(ch);
+                    i++;
+                }
+            }
+
+            if (lineSb.Length == 0) continue;
+            string cleanLine = lineSb.ToString();
+            for (int t = remaining.Count - 1; t >= 0; t--)
+            {
+                string tok = remaining[t];
+                if (cleanLine.Contains(tok, StringComparison.Ordinal))
+                {
+                    found.Add(tok);
+                    remaining.RemoveAt(t);
                 }
             }
         }
-        string raw = string.Join('\n', chunks);
-        raw = BlockCommentRegex.Replace(raw, "");
-        return LineCommentRegex.Replace(raw, "");
     }
 
     private static string SafeReadText(string path)
@@ -408,15 +700,81 @@ public static class PortBoilerplateAuditor
         catch { return ""; }
     }
 
-    private static string? FindMainExe(string portDir)
+    private static List<string> EnumerateOutExes(string portDir)
     {
         string outDir = Path.Combine(portDir, "out");
-        if (!Directory.Exists(outDir)) return null;
-        return Directory.EnumerateFiles(outDir, "*.exe", SearchOption.AllDirectories)
-            .FirstOrDefault(f =>
+        if (!Directory.Exists(outDir)) return [];
+        try
+        {
+            return Directory.EnumerateFiles(outDir, "*.exe", SearchOption.AllDirectories)
+                .Where(f =>
+                {
+                    string low = Path.GetFileName(f).ToLowerInvariant();
+                    return !ExcludeExeSubstrs.Any(bad => low.Contains(bad, StringComparison.Ordinal));
+                })
+                .ToList();
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static string? FindMainExe(string portDir)
+    {
+        List<string> exes = EnumerateOutExes(portDir);
+        if (exes.Count == 0) return null;
+        return exes.FirstOrDefault(f => !Path.GetFileNameWithoutExtension(f).Contains("_vanilla", StringComparison.OrdinalIgnoreCase))
+            ?? exes[0];
+    }
+
+    private static string? FindVanillaExe(string portDir)
+    {
+        List<string> exes = EnumerateOutExes(portDir);
+        return exes.FirstOrDefault(f => Path.GetFileNameWithoutExtension(f).Contains("_vanilla", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void ReadGameplayModsManifest(string portDir, out string? manifestPath, out List<string> modNames)
+    {
+        modNames = [];
+        List<SiloedModEntry> siloed = ModWorkspaceService.DiscoverSiloedMods(portDir);
+        if (siloed.Count > 0)
+        {
+            manifestPath = Path.Combine(portDir, "mods");
+            foreach (SiloedModEntry sm in siloed)
             {
-                string low = Path.GetFileName(f).ToLowerInvariant();
-                return !ExcludeExeSubstrs.Any(bad => low.Contains(bad, StringComparison.Ordinal));
-            });
+                modNames.Add($"[#{sm.LoadOrder}] {sm.Name} (mods/{sm.FolderName}/)");
+            }
+            return;
+        }
+
+        string cand = Path.Combine(portDir, "port", "mods", "mods_manifest.json");
+        if (!File.Exists(cand))
+        {
+            manifestPath = null;
+            return;
+        }
+        manifestPath = cand;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(cand));
+            if (doc.RootElement.TryGetProperty("mods", out JsonElement modsArr) && modsArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement item in modsArr.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    string? name = item.TryGetProperty("name", out JsonElement nameEl) && nameEl.ValueKind == JsonValueKind.String
+                        ? nameEl.GetString()
+                        : null;
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        modNames.Add(name.Trim());
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
     }
 }

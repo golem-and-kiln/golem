@@ -15,6 +15,8 @@
     <ApplicationIcon>Assets\golem.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Release' and '$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Golem.Sync\**;Golem.Play\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
@@ -26,5 +28,9 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.2.4" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.4" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.2.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="Golem.Sync\Golem.Sync.csproj" />
   </ItemGroup>
 </Project>

@@ -19,9 +19,9 @@
   },
   {
     "ToolId": "jdk",
-    "LatestVersion": "jdk-21.0.13.1\u002B2",
-    "AssetSizeBytes": 205447663,
-    "CheckedAtUtc": "2026-11-28T22:57:45.0487178Z"
+    "LatestVersion": "jdk-25.0.5.1.2",
+    "AssetSizeBytes": 222137952,
+    "CheckedAtUtc": "2026-12-04T21:00:33.4582988Z"
   },
   {
     "ToolId": "llvm-mingw",

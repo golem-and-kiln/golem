@@ -46,6 +46,8 @@ semantic/<RomName>/
 
 > **Next phase — Native PC Port:** Do **not** start wiring the native PC port until Steps 03 and 04 are complete (full decompilation gives noticeably better port performance and cleaner HAL wiring). When ready, follow [PC_PORT_WORKFLOW.md](PC_PORT_WORKFLOW.md).
 
+> **Post-Decompilation GDDS Harvest:** Once Stages 04–05 pass `--strict --require-polish`, log any newly proven, reusable compiler/ABI quirks, SDK/overlay patterns, recompiler fallthrough/multi-entry traps, or engine specifications into the matching GDDS shelf under [`agent_docs/extras/codex/`](extras/codex/) and update its `000` index + [GDDS.md](GDDS.md) (never write into read-only `reference_library/`).
+
 ## Bulk Semantic Pipeline & Anti-Cheat Gate
 
 When running a bulk semantic decompilation pass, follow these rules so every unit produces genuinely readable, typed C99 (matching `007 The World Is Not Enough` / `Evergrace` quality):
@@ -71,14 +73,14 @@ When running a bulk semantic decompilation pass, follow these rules so every uni
 
 ## Pre-Sorting & Module Organization Standard
 
-Before authoring C99 units under `decomp/src/game/`, **pre-sort functions into canonical game subsystems** and place each topic into a descriptive folder/file (`src/game/<subsystem>/<topic>.c` with matching `include/<subsystem>/<topic>.h`, e.g. `boot/`, `core/`, `render/`, `camera/`, `field/`, `player/`, `combat/`, `ai/`, `menu/`, `equip/`, `audio/`, `util/`).
+Before authoring C99 units under `decomp/src/game/`, **pre-sort functions into canonical game subsystems** and place each topic into a descriptive folder/file (`src/game/<subsystem>/<topic>.c` with matching `include/<subsystem>/<topic>.h`, e.g. `boot/`, `core/`, `render/`, `camera/`, `field/`, `player/`, `combat/`, `ai/`, `menu/`, `equip/`, `audio/`, `util/`). Subdivide large subsystems by responsibility during Step 01/02 pre-sorting (e.g., `menu_layout.c`, `menu_widgets.c`, `menu_input.c` or `*_core.c`, `*_render.c`, `*_physics.c`) and append each 5–10 function batch into its matching feature file rather than spawning a new numbered file per batch.
 
-- **Banned file naming:** Never name translation units by hex address band or lifting wave/batch (`*_band_XX_wY.c`, `*_w1.c`).
-- **Banned symbol naming:** Never embed batch or wave markers (`*_w10_*`) inside helper functions, globals, or include guards.
+- **Banned file naming:** Never name translation units by hex address band, lifting wave/batch, or numbered slice (`*_band_XX_wY.c`, `*_w1.c`, `*_part01.c`, `*_chunk01.c`, `*_batch01.c`, `*_slice01.c`).
+- **Banned symbol naming & per-part headers:** Never embed batch or wave markers (`*_w10_*`) or numbered per-file struct copies (`SwarmPart09MenuItem` vs. `SwarmPart10MenuItem`) inside helper functions, globals, structs, or include guards.
 - **Shared core types (`include/types/`):** Define shared math, entity, rendering, and save structs once in canonical headers under `include/types/` (e.g. `math.h`, `entity.h`, `render.h`) instead of duplicating `Vec4` or `SceneNode` per file.
 - **Plain-English file headers:** Start each authored `.c` file with a concise 1–2 line comment describing what gameplay/engine behavior that file controls.
 - **Keep exports clutter-free:** Never copy foreign template directories (`include/kf4/`, `kf4_*` on non-KF4 games) or splat shims (`include_asm.h`, `*.inc`, `undefined_*_auto.txt`). Golem's Publish exporter strips those automatically and generates a human-readable `docs/GUIDE.md` + Subsystem Map in `README.md`.
-- **Automated lint & user notes:** `semantic_verify.py` automatically flags `batch-filename` violations. Always read `golem_context.json` → `agent_notes.source_organization` and `agent_notes.user_notes` before starting work.
+- **Automated lint & user notes:** `semantic_verify.py` automatically flags `batch-filename` and `part-filename` violations on all new projects (existing legacy repos opt out via `config/verify_config.json` with `"allow_part_filenames": true`). Always read `golem_context.json` → `agent_notes.source_organization` and `agent_notes.user_notes` before starting work.
 
 ## Observer Telemetry Contract (`decomp/docs/progress/summary.json`)
 

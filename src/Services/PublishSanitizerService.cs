@@ -1036,6 +1036,69 @@ public static partial class PublishSanitizerService
         return sb.ToString().Replace("\r\n", "\n");
     }
 
+    private static int MeasureBadgeSegmentWidth(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return 28;
+        double sum = 0.0;
+        foreach (char ch in text)
+        {
+            if ("iIl1.,:;|!'".Contains(ch))
+                sum += 4.0;
+            else if ("mwMW@%".Contains(ch))
+                sum += 9.5;
+            else if (char.IsUpper(ch))
+                sum += 7.5;
+            else
+                sum += 6.5;
+        }
+        return Math.Max(28, (int)Math.Ceiling(sum) + 12);
+    }
+
+    private static string EscapeXml(string text)
+        => text
+            .Replace("&", "&amp;", StringComparison.Ordinal)
+            .Replace("<", "&lt;", StringComparison.Ordinal)
+            .Replace(">", "&gt;", StringComparison.Ordinal)
+            .Replace("\"", "&quot;", StringComparison.Ordinal)
+            .Replace("'", "&apos;", StringComparison.Ordinal);
+
+    private static string BuildBadgeSvg(string label, string value, string hexColor)
+    {
+        int lw = MeasureBadgeSegmentWidth(label);
+        int vw = MeasureBadgeSegmentWidth(value);
+        int totalW = lw + vw;
+        string lx = (lw / 2.0).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        string vx = (lw + (vw / 2.0)).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+        string safeLabel = EscapeXml(label);
+        string safeValue = EscapeXml(value);
+        string safeColor = EscapeXml(hexColor);
+        string title = $"{safeLabel}: {safeValue}";
+
+        return $"""
+            <svg xmlns="http://www.w3.org/2000/svg" width="{totalW}" height="20" role="img" aria-label="{title}">
+              <title>{title}</title>
+              <linearGradient id="s" x2="0" y2="100%">
+                <stop offset="0" stop-color="#bbb" stop-opacity=".1"/>
+                <stop offset="1" stop-opacity=".1"/>
+              </linearGradient>
+              <clipPath id="r">
+                <rect width="{totalW}" height="20" rx="3" fill="#fff"/>
+              </clipPath>
+              <g clip-path="url(#r)">
+                <rect width="{lw}" height="20" fill="#555"/>
+                <rect x="{lw}" width="{vw}" height="20" fill="{safeColor}"/>
+                <rect width="{totalW}" height="20" fill="url(#s)"/>
+              </g>
+              <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+                <text x="{lx}" y="15" fill="#010101" fill-opacity=".3">{safeLabel}</text>
+                <text x="{lx}" y="14">{safeLabel}</text>
+                <text x="{vx}" y="15" fill="#010101" fill-opacity=".3">{safeValue}</text>
+                <text x="{vx}" y="14">{safeValue}</text>
+              </g>
+            </svg>
+            """.Replace("\r\n", "\n") + "\n";
+    }
+
     private static string BuildCleanReadme(
         SanitizeExportOptions opts,
         string exportDir,
@@ -1083,15 +1146,33 @@ public static partial class PublishSanitizerService
 
         if (hasSummary)
         {
-            string progColor = codePct >= 100.0 ? "brightgreen" : (codePct > 0 ? "blue" : "lightgrey");
-            sb.AppendLine($"![Progress Status](https://img.shields.io/badge/Progress%20Status-{codePct:0.#}%25-{progColor})");
+            string progressDir = Path.Combine(exportDir, "docs", "progress");
+            Directory.CreateDirectory(progressDir);
+            UTF8Encoding utf8NoBom = new(false);
+
+            string pctText = $"{codePct:0.#}%";
+            string progHex = codePct >= 100.0 ? "#4c1" : (codePct > 0 ? "#007ec6" : "#9f9f9f");
+            File.WriteAllText(
+                Path.Combine(progressDir, "badge-progress.svg"),
+                BuildBadgeSvg("Progress Status", pctText, progHex),
+                utf8NoBom);
+            sb.AppendLine("![Progress Status](docs/progress/badge-progress.svg)");
+
             if (namedFns > 0)
             {
-                sb.AppendLine("![Named Symbols](https://img.shields.io/badge/Named%20Symbols-100%25-brightgreen)");
+                File.WriteAllText(
+                    Path.Combine(progressDir, "badge-named.svg"),
+                    BuildBadgeSvg("Named Symbols", "100%", "#4c1"),
+                    utf8NoBom);
+                sb.AppendLine("![Named Symbols](docs/progress/badge-named.svg)");
             }
             if (structs > 0)
             {
-                sb.AppendLine("![Structs](https://img.shields.io/badge/Structs-100%25-brightgreen)");
+                File.WriteAllText(
+                    Path.Combine(progressDir, "badge-structs.svg"),
+                    BuildBadgeSvg("Structs", "100%", "#4c1"),
+                    utf8NoBom);
+                sb.AppendLine("![Structs](docs/progress/badge-structs.svg)");
             }
         }
         if (preservedCreditLines is not null)

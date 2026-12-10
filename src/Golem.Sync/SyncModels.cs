@@ -1,0 +1,326 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Golem.Sync;
+
+public static class GolemSyncDefaults
+{
+    public const string MulticastAddress = "224.0.0.167";
+    public const int DiscoveryPort = 53317;
+    public const int DefaultPlayPort = 53318;
+    public const int DefaultBuildPort = 53319;
+    public const string ProtocolId = "golem-sync-v1";
+
+    public static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    public static readonly JsonSerializerOptions CompactJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+}
+
+public sealed class PeerAnnouncement
+{
+    public string Protocol { get; set; } = GolemSyncDefaults.ProtocolId;
+    public string PeerId { get; set; } = "";
+    public string Alias { get; set; } = "";
+    public string Role { get; set; } = "play"; // "play" or "build"
+    public string Platform { get; set; } = "";
+    public string HostIp { get; set; } = "";
+    public int HttpPort { get; set; } = GolemSyncDefaults.DefaultPlayPort;
+    public bool DeveloperMode { get; set; }
+    public long FreeSpaceBytes { get; set; }
+    public bool Announce { get; set; }
+    public DateTime LastSeenUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class ReleaseManifest
+{
+    public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string Version { get; set; } = "";
+    public string CreatedAtUtc { get; set; } = "";
+    public string SourceDevice { get; set; } = "";
+    public string? LinuxRelativeExe { get; set; }
+    public string? WindowsRelativeExe { get; set; }
+    public string? RomFileName { get; set; }
+    public string? RomSha256 { get; set; }
+    public long RomSizeBytes { get; set; }
+    public string RomArgFlag { get; set; } = "--rom";
+    public string? MemcardArgFlag { get; set; }
+    public string? WorkingDirectoryRel { get; set; }
+    public List<string> ModFolders { get; set; } = [];
+    public List<string> ExtraArgs { get; set; } = [];
+}
+
+public sealed class InstalledGameState
+{
+    public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string ActiveVersion { get; set; } = "";
+    public List<string> InstalledVersions { get; set; } = [];
+    public string ActiveReleaseDir { get; set; } = "";
+    public bool HasLinuxBinary { get; set; }
+    public bool HasWindowsBinary { get; set; }
+    public string? LinuxRelativeExe { get; set; }
+    public string? WindowsRelativeExe { get; set; }
+    public string? RomFileName { get; set; }
+    public string? RomSha256 { get; set; }
+    public bool HasRom { get; set; }
+    public string? ResolvedRomPath { get; set; }
+    public int ModCount { get; set; }
+    public List<string> ModFolders { get; set; } = [];
+    public int PendingConflictCount { get; set; }
+    public int PendingBugReportCount { get; set; }
+    public string? LastLaunchUtc { get; set; }
+    public string? LastLaunchMode { get; set; }
+    public int? LastExitCode { get; set; }
+    public ReleaseManifest? Manifest { get; set; }
+}
+
+public sealed class RomCheckRequest
+{
+    public string Platform { get; set; } = "";
+    public string FileName { get; set; } = "";
+    public string Sha256 { get; set; } = "";
+    public long SizeBytes { get; set; }
+}
+
+public sealed class RomCheckResponse
+{
+    public bool Exists { get; set; }
+    public string? StoredPath { get; set; }
+    public string? Sha256 { get; set; }
+}
+
+public sealed class RomVaultEntry
+{
+    public string Platform { get; set; } = "";
+    public string FileName { get; set; } = "";
+    public string RelativePath { get; set; } = "";
+    public string Sha256 { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public string AddedAtUtc { get; set; } = "";
+}
+
+public sealed class SaveFileEntry
+{
+    public string RelativePath { get; set; } = "";
+    public string Sha256 { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public DateTime LastWriteUtc { get; set; }
+}
+
+public sealed class SaveManifest
+{
+    public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string SourceDevice { get; set; } = "";
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+    public List<SaveFileEntry> Files { get; set; } = [];
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum SaveSyncStatus
+{
+    Identical,
+    AutoPromoted,
+    ConflictHeld
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum SaveConflictResolution
+{
+    KeepLocal,
+    UseIncoming,
+    KeepBoth
+}
+
+public sealed class SaveFileDiff
+{
+    public string RelativePath { get; set; } = "";
+    public string Reason { get; set; } = "";
+    public DateTime? LocalWriteUtc { get; set; }
+    public DateTime? IncomingWriteUtc { get; set; }
+    public long LocalSize { get; set; }
+    public long IncomingSize { get; set; }
+}
+
+public sealed class SaveConflictRecord
+{
+    public string ConflictId { get; set; } = "";
+    public string StagingDir { get; set; } = "";
+    public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string SourceDevice { get; set; } = "";
+    public string ReceivedUtc { get; set; } = "";
+    public string Summary { get; set; } = "";
+    public List<SaveFileDiff> Diffs { get; set; } = [];
+}
+
+public sealed class SaveSyncResponse
+{
+    public SaveSyncStatus Status { get; set; }
+    public string GameId { get; set; } = "";
+    public string Message { get; set; } = "";
+    public int FilesUpdated { get; set; }
+    public string? BackupDir { get; set; }
+    public SaveConflictRecord? Conflict { get; set; }
+}
+
+public sealed class BugBundleUploadResult
+{
+    public bool Accepted { get; set; }
+    public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string SavedPath { get; set; } = "";
+    public string Message { get; set; } = "";
+}
+
+public sealed class TransferProgress
+{
+    public string Operation { get; set; } = "";
+    public string FileName { get; set; } = "";
+    public long BytesTransferred { get; set; }
+    public long TotalBytes { get; set; }
+    public double Percentage => TotalBytes > 0 ? Math.Clamp(BytesTransferred * 100.0 / TotalBytes, 0.0, 100.0) : 0.0;
+}
+
+public static class SyncPathHelper
+{
+    private static readonly HashSet<string> RetailMediaExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".z64", ".v64", ".n64", ".iso", ".chd", ".bin", ".cue", ".img"
+    };
+
+    public static bool IsRetailMediaFile(string path)
+    {
+        string ext = Path.GetExtension(path);
+        return !string.IsNullOrEmpty(ext) && RetailMediaExtensions.Contains(ext);
+    }
+
+    public static string NormalizeForwardSlashes(string path)
+        => path.Replace('\\', '/').TrimStart('/');
+
+    public static string SanitizeSegment(string raw, string fallback = "item")
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var invalid = Path.GetInvalidFileNameChars().ToHashSet();
+        var sb = new StringBuilder(raw.Length);
+        foreach (char c in raw.Trim())
+        {
+            if (invalid.Contains(c) || c == '/' || c == '\\')
+                sb.Append('_');
+            else
+                sb.Append(c);
+        }
+        string result = sb.ToString().Trim('.', ' ');
+        return string.IsNullOrWhiteSpace(result) ? fallback : result;
+    }
+
+    public static string SlugifyGameId(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return "game";
+        var sb = new StringBuilder(title.Length);
+        bool prevDash = false;
+        foreach (char ch in title.Trim().ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(ch);
+                prevDash = false;
+            }
+            else if (!prevDash && sb.Length > 0)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+        }
+        string slug = sb.ToString().Trim('-');
+        return string.IsNullOrEmpty(slug) ? "game" : slug;
+    }
+
+    public static string GetSafeSubPath(string rootDir, string relativePath)
+    {
+        string normalized = NormalizeForwardSlashes(relativePath);
+        string[] parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        foreach (string part in parts)
+        {
+            if (part is "." or "..")
+                throw new InvalidOperationException($"Unsafe relative path segment: {relativePath}");
+        }
+        string fullRoot = Path.GetFullPath(rootDir);
+        string combined = Path.GetFullPath(Path.Combine(new[] { fullRoot }.Concat(parts).ToArray()));
+        string rootWithSep = fullRoot.EndsWith(Path.DirectorySeparatorChar)
+            ? fullRoot
+            : fullRoot + Path.DirectorySeparatorChar;
+        if (!combined.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(combined, fullRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Path escapes root: {relativePath}");
+        }
+        return combined;
+    }
+
+    public static async Task<string> ComputeSha256Async(string filePath, CancellationToken ct = default)
+    {
+        await using var fs = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite,
+            bufferSize: 1024 * 1024,
+            useAsync: true);
+        using var sha = SHA256.Create();
+        byte[] hash = await sha.ComputeHashAsync(fs, ct).ConfigureAwait(false);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    public static string ComputeSha256(string filePath)
+    {
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 1024);
+        using var sha = SHA256.Create();
+        return Convert.ToHexString(sha.ComputeHash(fs)).ToLowerInvariant();
+    }
+
+    public static bool IsElfBinary(string filePath)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            Span<byte> magic = stackalloc byte[4];
+            return fs.Read(magic) == 4
+                && magic[0] == 0x7F
+                && magic[1] == (byte)'E'
+                && magic[2] == (byte)'L'
+                && magic[3] == (byte)'F';
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.0} KB";
+        if (bytes < 1024L * 1024 * 1024) return $"{bytes / (1024.0 * 1024.0):0.0} MB";
+        return $"{bytes / (1024.0 * 1024.0 * 1024.0):0.00} GB";
+    }
+}

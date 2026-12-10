@@ -1,0 +1,337 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DecompObserver.Views.BlueprintsWorkspaceView">
+  <UserControl.Styles>
+    <Style Selector="ComboBoxItem">
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="Padding" Value="10,7" />
+    </Style>
+  </UserControl.Styles>
+  <Grid>
+    <Grid RowDefinitions="Auto,*">
+
+      <!-- Row 0: Compact Filter & Search Bar aligned with Master-Detail panes -->
+      <Border Grid.Row="0"
+              Background="#13151D"
+              BorderBrush="#252834"
+              BorderThickness="1"
+              CornerRadius="8"
+              Padding="10,10"
+              Margin="0,0,0,10">
+        <Grid ColumnDefinitions="320,14,*" VerticalAlignment="Center">
+          <Grid Grid.Column="0" ColumnDefinitions="*,8,*" VerticalAlignment="Center">
+            <ComboBox x:Name="ConsoleFilterCombo"
+                      Grid.Column="0"
+                      HorizontalAlignment="Stretch"
+                      Height="34"
+                      MinHeight="34"
+                      FontSize="13.5"
+                      VerticalAlignment="Center"
+                      VerticalContentAlignment="Center"
+                      SelectionChanged="OnConsoleFilterChanged" />
+            <ComboBox x:Name="TypeFilterCombo"
+                      Grid.Column="2"
+                      HorizontalAlignment="Stretch"
+                      Height="34"
+                      MinHeight="34"
+                      FontSize="13.5"
+                      VerticalAlignment="Center"
+                      VerticalContentAlignment="Center"
+                      SelectionChanged="OnTypeFilterChanged" />
+          </Grid>
+
+          <Grid Grid.Column="2" VerticalAlignment="Center">
+            <TextBox x:Name="SearchBox"
+                     Width="300"
+                     Height="34"
+                     MinHeight="34"
+                     Padding="12,0"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     VerticalContentAlignment="Center"
+                     FontSize="13.5"
+                     Background="#0D1017"
+                     Foreground="#F8FAFC"
+                     BorderBrush="#272A35"
+                     CornerRadius="6"
+                     Watermark="Search blueprints, types, tags..."
+                     TextChanged="OnSearchTextChanged" />
+            <TextBlock x:Name="StatusToastText"
+                       Text=""
+                       FontSize="12"
+                       FontWeight="SemiBold"
+                       Foreground="#6EE7B7"
+                       HorizontalAlignment="Right"
+                       VerticalAlignment="Center" />
+          </Grid>
+        </Grid>
+      </Border>
+
+      <!-- Row 1: Master-Detail Body -->
+      <Grid Grid.Row="1" ColumnDefinitions="320,14,*">
+
+        <!-- Left Column: Blueprint List -->
+        <Border Grid.Column="0"
+                Background="#13151D"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="10">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="BlueprintListPanel" Spacing="8" />
+          </ScrollViewer>
+        </Border>
+
+        <!-- Right Column: Selected Blueprint Inspector -->
+        <Border Grid.Column="2"
+                Background="#13151D"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="18,16">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid>
+              <TextBlock x:Name="EmptyDetailText"
+                         Text="No blueprints found. Click 'New Blueprint' above to save a reusable PC port blueprint."
+                         FontSize="12"
+                         Foreground="#94A3B8"
+                         TextWrapping="Wrap"
+                         Margin="8" />
+
+              <StackPanel x:Name="BlueprintDetailPanel" Spacing="14" IsVisible="False">
+
+                <!-- Header: Title + Console & Type Pills + Edit -->
+                <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
+                  <SelectableTextBlock x:Name="DetailTitleText"
+                                       Grid.Column="0"
+                                       Text=""
+                                       FontSize="17"
+                                       FontWeight="Bold"
+                                       Foreground="#F8FAFC"
+                                       SelectionBrush="#2563EB"
+                                       TextWrapping="Wrap"
+                                       VerticalAlignment="Center" />
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="10,0,0,0" VerticalAlignment="Center">
+                    <Border x:Name="DetailPlatformBadge"
+                            Background="#083344"
+                            BorderBrush="#06B6D4"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="8,3"
+                            VerticalAlignment="Center">
+                      <TextBlock x:Name="DetailPlatformText"
+                                 Text=""
+                                 FontSize="10.5"
+                                 FontWeight="Bold"
+                                 Foreground="#67E8F9" />
+                    </Border>
+                    <Border x:Name="DetailGenreBadge"
+                            Background="#161924"
+                            BorderBrush="#272A35"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="8,3"
+                            VerticalAlignment="Center">
+                      <TextBlock x:Name="DetailGenreText"
+                                 Text=""
+                                 FontSize="10.5"
+                                 FontWeight="SemiBold"
+                                 Foreground="#A5F3FC" />
+                    </Border>
+                    <Button x:Name="DetailEditBtn"
+                            Classes="secondaryPillBtn"
+                            Content="Edit"
+                            Height="26"
+                            MinHeight="26"
+                            Padding="10,2"
+                            FontSize="11"
+                            VerticalAlignment="Center"
+                            Click="OnEditBlueprintClicked" />
+                  </StackPanel>
+                </Grid>
+
+                <!-- Checklist directly underneath (for built-in structured blueprints) -->
+                <StackPanel x:Name="ChecklistSection" IsVisible="False">
+                  <TextBlock Text="BLUEPRINT CHECKLIST"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             Foreground="#38BDF8"
+                             LetterSpacing="0.6" />
+                  <StackPanel x:Name="ChecklistPanel" Spacing="10" Margin="0,10,0,0" />
+                </StackPanel>
+
+                <!-- Prompt directly underneath (for custom blueprints) -->
+                <StackPanel x:Name="PromptSection" IsVisible="False">
+                  <TextBlock Text="PROMPT"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             Foreground="#38BDF8"
+                             LetterSpacing="0.6" />
+                  <SelectableTextBlock x:Name="DetailPromptText"
+                                       Text=""
+                                       FontSize="13"
+                                       LineHeight="20"
+                                       Foreground="#CBD5E1"
+                                       SelectionBrush="#2563EB"
+                                       TextWrapping="Wrap"
+                                       Margin="0,10,0,0" />
+                </StackPanel>
+
+              </StackPanel>
+            </Grid>
+          </ScrollViewer>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- New / Edit Blueprint Modal Overlay -->
+    <Border x:Name="NewBlueprintModalOverlay"
+            Background="#AA090B10"
+            IsVisible="False"
+            ZIndex="40"
+            Padding="24">
+      <Border Background="#13151D"
+              BorderBrush="#06B6D4"
+              BorderThickness="1"
+              CornerRadius="10"
+              Width="560"
+              MaxWidth="580"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Padding="20,18">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Spacing="12">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock x:Name="BlueprintModalTitleText"
+                         Grid.Column="0"
+                         Text="Create New Blueprint"
+                         FontSize="16"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC" />
+              <Button Grid.Column="1"
+                      Classes="chromeBtn"
+                      Width="28"
+                      Height="28"
+                      Content="✕"
+                      Click="OnCloseNewModalClicked" />
+            </Grid>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Blueprint Title" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <TextBox x:Name="NewTitleBox"
+                       Background="#0D1017"
+                       Foreground="#F8FAFC"
+                       BorderBrush="#272A35" />
+            </StackPanel>
+
+            <StackPanel Spacing="5">
+              <TextBlock Text="Console(s)" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <WrapPanel Orientation="Horizontal">
+                <CheckBox x:Name="NewPlatAllCheck"
+                          Content="All"
+                          Margin="0,0,14,0"
+                          IsCheckedChanged="OnNewPlatformCheckChanged" />
+                <CheckBox x:Name="NewPlatN64Check"
+                          Content="N64"
+                          IsChecked="True"
+                          Margin="0,0,14,0"
+                          IsCheckedChanged="OnNewPlatformCheckChanged" />
+                <CheckBox x:Name="NewPlatPs2Check"
+                          Content="PS2"
+                          Margin="0,0,14,0"
+                          IsCheckedChanged="OnNewPlatformCheckChanged" />
+                <CheckBox x:Name="NewPlatPs1Check"
+                          Content="PS1"
+                          Margin="0,0,14,0"
+                          IsCheckedChanged="OnNewPlatformCheckChanged" />
+                <CheckBox x:Name="NewPlatPcCheck"
+                          Content="PC"
+                          IsCheckedChanged="OnNewPlatformCheckChanged" />
+              </WrapPanel>
+            </StackPanel>
+
+            <StackPanel Spacing="6">
+              <TextBlock Text="Type" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <Grid ColumnDefinitions="*,8,Auto">
+                <ComboBox x:Name="NewTypeCombo"
+                          Grid.Column="0"
+                          HorizontalAlignment="Stretch"
+                          Height="34"
+                          MinHeight="34"
+                          FontSize="13"
+                          VerticalContentAlignment="Center" />
+                <Button x:Name="AddNewTypeBtn"
+                        Grid.Column="2"
+                        Classes="secondaryPillBtn"
+                        Content="Add New"
+                        Height="34"
+                        MinHeight="34"
+                        Padding="12,4"
+                        Click="OnToggleAddNewTypeClicked" />
+              </Grid>
+              <Grid x:Name="AddNewTypePanel"
+                    ColumnDefinitions="*,8,Auto"
+                    IsVisible="False">
+                <TextBox x:Name="NewCustomTypeBox"
+                         Grid.Column="0"
+                         Height="32"
+                         MinHeight="32"
+                         Background="#0D1017"
+                         Foreground="#F8FAFC"
+                         BorderBrush="#272A35"
+                         KeyDown="OnNewCustomTypeBoxKeyDown" />
+                <Button Grid.Column="2"
+                        Classes="primaryPillBtn"
+                        Background="#0E7490"
+                        BorderBrush="#06B6D4"
+                        Foreground="#ECFEFF"
+                        Content="Add"
+                        Height="32"
+                        MinHeight="32"
+                        Padding="12,4"
+                        Click="OnConfirmAddNewTypeClicked" />
+              </Grid>
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Summary" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <TextBox x:Name="NewSummaryBox"
+                       Background="#0D1017"
+                       Foreground="#F8FAFC"
+                       BorderBrush="#272A35" />
+            </StackPanel>
+
+            <StackPanel Spacing="4">
+              <TextBlock Text="Prompt" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+              <TextBox x:Name="NewNotesBox"
+                       AcceptsReturn="True"
+                       TextWrapping="Wrap"
+                       MinHeight="120"
+                       MaxHeight="220"
+                       Background="#0D1017"
+                       Foreground="#F8FAFC"
+                       BorderBrush="#272A35" />
+            </StackPanel>
+
+            <TextBlock x:Name="NewModalErrorText"
+                       Text=""
+                       FontSize="11.5"
+                       Foreground="#FCA5A5"
+                       IsVisible="False" />
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,4,0,0">
+              <Button Classes="secondaryPillBtn" Content="Cancel" Click="OnCloseNewModalClicked" />
+              <Button x:Name="BlueprintModalSubmitBtn"
+                      Classes="primaryPillBtn"
+                      Background="#0E7490"
+                      BorderBrush="#06B6D4"
+                      Foreground="#ECFEFF"
+                      Content="Create Blueprint"
+                      Click="OnCreateBlueprintConfirmedClicked" />
+            </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+    </Border>
+  </Grid>
+</UserControl>

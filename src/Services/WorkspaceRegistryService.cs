@@ -52,10 +52,46 @@ public sealed class WorkspaceRegistryService
     public string SemanticRoot => Path.Combine(GolemRoot, "semantic");
     public string PcPortRoot => Path.Combine(GolemRoot, "pc port");
     public string ReferenceLibraryRoot => Path.Combine(GolemRoot, "reference_library");
+    public string BlueprintsRoot => Path.Combine(GolemRoot, "blueprints");
     public string VaultRoot => Path.Combine(GolemRoot, "vault");
     public string ForAgentsPath => Path.Combine(GolemRoot, "FOR_AGENTS.md");
     public string ConfigFilePath => Path.Combine(GolemRoot, ConfigFileName);
     public string ContextFilePath => Path.Combine(GolemRoot, ContextFileName);
+    public string ReferenceCachePath => Path.Combine(GolemRoot, "userdata", "golem_reference_cache.json");
+    public string ProjectCachePath => Path.Combine(GolemRoot, "userdata", "golem_project_cache.json");
+    public string MediaRoot => Path.Combine(GolemRoot, "userdata", "media");
+    public string GameMetadataFilePath => Path.Combine(GolemRoot, "userdata", "game_metadata.json");
+
+    private sealed class ReferenceScanCacheEntry
+    {
+        public string Path { get; set; } = "";
+        public long RootWriteUtcTicks { get; set; }
+        public int TopEntryCount { get; set; }
+        public string? LabelOverride { get; set; }
+        public string? CategoryHint { get; set; }
+        public string? PlatformOverride { get; set; }
+        public bool IsLinkedExternal { get; set; }
+        public ReferenceLibraryEntry Entry { get; set; } = new();
+    }
+
+    private readonly object _configCacheLock = new();
+    private GolemWorkspaceConfig? _cachedReadOnlyConfig;
+    private long _cachedConfigWriteTicks;
+    private long _cachedConfigLength = -1;
+
+    private sealed class ProjectScanCacheEntry
+    {
+        public int CacheVersion { get; set; } = 1;
+        public string Key { get; set; } = "";
+        public string Fingerprint { get; set; } = "";
+        public GameCanvasSnapshot Snapshot { get; set; } = new();
+    }
+
+    private readonly object _referenceCacheLock = new();
+    private Dictionary<string, ReferenceScanCacheEntry>? _referenceScanCache;
+    private readonly object _projectCacheLock = new();
+    private Dictionary<string, ProjectScanCacheEntry>? _projectScanCache;
+    private static readonly JsonSerializerOptions CompactJsonOptions = new() { WriteIndented = false };
 
     public string GetRomsConsoleDir(string platformId)
     {
@@ -74,7 +110,9 @@ public sealed class WorkspaceRegistryService
         Directory.CreateDirectory(Path.Combine(RomsRoot, PlatformIds.Ps2));
         Directory.CreateDirectory(SemanticRoot);
         Directory.CreateDirectory(PcPortRoot);
+        Directory.CreateDirectory(BlueprintsRoot);
         Directory.CreateDirectory(ReferenceLibraryRoot);
+        Directory.CreateDirectory(MediaRoot);
     }
 
     public WorkspaceRegistryService(string? golemRootOverride = null)
@@ -101,6 +139,44 @@ public sealed class WorkspaceRegistryService
         }
     }
 
+    public GolemWorkspaceConfig LoadConfigReadOnly()
+    {
+        lock (_configCacheLock)
+        {
+            if (!File.Exists(ConfigFilePath))
+            {
+                _cachedReadOnlyConfig = null;
+                _cachedConfigWriteTicks = 0;
+                _cachedConfigLength = -1;
+                return new GolemWorkspaceConfig();
+            }
+
+            try
+            {
+                var fi = new FileInfo(ConfigFilePath);
+                long ticks = fi.LastWriteTimeUtc.Ticks;
+                long len = fi.Length;
+                if (_cachedReadOnlyConfig is not null
+                    && ticks == _cachedConfigWriteTicks
+                    && len == _cachedConfigLength)
+                {
+                    return _cachedReadOnlyConfig;
+                }
+
+                GolemWorkspaceConfig loaded = JsonSerializer.Deserialize<GolemWorkspaceConfig>(File.ReadAllText(ConfigFilePath))
+                    ?? new GolemWorkspaceConfig();
+                _cachedReadOnlyConfig = loaded;
+                _cachedConfigWriteTicks = ticks;
+                _cachedConfigLength = len;
+                return loaded;
+            }
+            catch
+            {
+                return _cachedReadOnlyConfig ?? new GolemWorkspaceConfig();
+            }
+        }
+    }
+
     public void SaveConfig(GolemWorkspaceConfig config)
     {
         Directory.CreateDirectory(GolemRoot);
@@ -108,9 +184,15 @@ public sealed class WorkspaceRegistryService
         string tmp = ConfigFilePath + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(config, JsonOptions) + "\n");
         File.Move(tmp, ConfigFilePath, overwrite: true);
+        lock (_configCacheLock)
+        {
+            _cachedReadOnlyConfig = null;
+            _cachedConfigWriteTicks = 0;
+            _cachedConfigLength = -1;
+        }
     }
 
-    public string GetLlmNotes() => LoadConfig().LlmNotes ?? "";
+    public string GetLlmNotes() => LoadConfigReadOnly().LlmNotes ?? "";
 
     public void SetLlmNotes(string? notes)
     {
@@ -633,7 +715,348 @@ public sealed class WorkspaceRegistryService
         });
     }
 
-    public static RomFolderScanResult ScanRomsFolder(string folderPath, GolemWorkspaceConfig? existingConfig = null)
+    public bool GetSearchFoldersRecursively()
+        => LoadConfigReadOnly().SearchFoldersRecursively;
+
+    public void SetSearchFoldersRecursively(bool enabled)
+    {
+        GolemWorkspaceConfig cfg = LoadConfig();
+        if (cfg.SearchFoldersRecursively == enabled) return;
+        cfg.SearchFoldersRecursively = enabled;
+        SaveConfig(cfg);
+    }
+
+    public bool GetDownloadToolsAsNeeded()
+        => LoadConfigReadOnly().DownloadToolsAsNeeded;
+
+    public void SetDownloadToolsAsNeeded(bool enabled)
+    {
+        GolemWorkspaceConfig cfg = LoadConfig();
+        if (cfg.DownloadToolsAsNeeded == enabled) return;
+        cfg.DownloadToolsAsNeeded = enabled;
+        SaveConfig(cfg);
+    }
+
+    public bool GetPinCustomToolchainFirst()
+        => LoadConfigReadOnly().PinCustomToolchainFirst;
+
+    public void SetPinCustomToolchainFirst(bool pinFirst)
+    {
+        GolemWorkspaceConfig cfg = LoadConfig();
+        if (cfg.PinCustomToolchainFirst == pinFirst) return;
+        cfg.PinCustomToolchainFirst = pinFirst;
+        SaveConfig(cfg);
+    }
+
+    public int GetModSnapshotStalenessDays()
+        => Math.Clamp(LoadConfigReadOnly().ModSnapshotStalenessDays, 1, 365);
+
+    public void SetModSnapshotStalenessDays(int days)
+    {
+        int clamped = Math.Clamp(days, 1, 365);
+        GolemWorkspaceConfig cfg = LoadConfig();
+        if (cfg.ModSnapshotStalenessDays == clamped) return;
+        cfg.ModSnapshotStalenessDays = clamped;
+        SaveConfig(cfg);
+    }
+
+    public string GetSteamGridDbApiKey()
+        => (LoadConfigReadOnly().SteamGridDbApiKey ?? "").Trim();
+
+    public void SetSteamGridDbApiKey(string? apiKey)
+    {
+        string? normalized = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey.Trim();
+        GolemWorkspaceConfig cfg = LoadConfig();
+        if (string.Equals(cfg.SteamGridDbApiKey, normalized, StringComparison.Ordinal)) return;
+        cfg.SteamGridDbApiKey = normalized;
+        SaveConfig(cfg);
+    }
+
+    public IReadOnlyList<CustomToolchainItem> GetCustomToolchainItems()
+        => LoadConfigReadOnly().CustomToolchainItems ?? [];
+
+    public CustomToolchainItem SaveCustomToolchainItem(CustomToolchainItem item)
+    {
+        GolemWorkspaceConfig cfg = LoadConfig();
+        cfg.CustomToolchainItems ??= [];
+
+        string cleanName = (item.Name ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(cleanName))
+        {
+            throw new ArgumentException("Tool name cannot be empty.", nameof(item));
+        }
+
+        string cleanId = (item.Id ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(cleanId))
+        {
+            string baseSlug = SlugifyToolId(cleanName);
+            cleanId = $"custom-{baseSlug}";
+            int suffix = 2;
+            while (cfg.CustomToolchainItems.Any(x => string.Equals(x.Id, cleanId, StringComparison.OrdinalIgnoreCase)))
+            {
+                cleanId = $"custom-{baseSlug}-{suffix++}";
+            }
+        }
+
+        var normalized = new CustomToolchainItem
+        {
+            Id = cleanId,
+            Name = cleanName,
+            Description = (item.Description ?? "").Trim(),
+            SourceKind = string.IsNullOrWhiteSpace(item.SourceKind) ? "local" : item.SourceKind.Trim().ToLowerInvariant(),
+            LocalPath = (item.LocalPath ?? "").Trim().Trim('"'),
+            GitHubRepo = CustomToolchainItem.NormalizeGitHubRepo(item.GitHubRepo),
+            AssetRegex = (item.AssetRegex ?? "").Trim(),
+            DirectDownloadUrl = (item.DirectDownloadUrl ?? "").Trim(),
+            PipPackages = (item.PipPackages ?? "").Trim(),
+            WebsiteUrl = (item.WebsiteUrl ?? "").Trim(),
+            AddedAtUtc = string.IsNullOrWhiteSpace(item.AddedAtUtc) ? DateTime.UtcNow.ToString("O") : item.AddedAtUtc
+        };
+
+        int existingIdx = cfg.CustomToolchainItems.FindIndex(x => string.Equals(x.Id, cleanId, StringComparison.OrdinalIgnoreCase));
+        if (existingIdx >= 0)
+        {
+            cfg.CustomToolchainItems[existingIdx] = normalized;
+        }
+        else
+        {
+            cfg.CustomToolchainItems.Add(normalized);
+        }
+
+        SaveConfig(cfg);
+        return normalized;
+    }
+
+    public bool RemoveCustomToolchainItem(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        GolemWorkspaceConfig cfg = LoadConfig();
+        if (cfg.CustomToolchainItems is null || cfg.CustomToolchainItems.Count == 0) return false;
+        int removed = cfg.CustomToolchainItems.RemoveAll(x => string.Equals(x.Id, id.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (removed <= 0) return false;
+        SaveConfig(cfg);
+        return true;
+    }
+
+    private static string SlugifyToolId(string name)
+    {
+        var sb = new System.Text.StringBuilder(name.Length);
+        bool prevDash = false;
+        foreach (char ch in name.ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterOrDigit(ch))
+            {
+                sb.Append(ch);
+                prevDash = false;
+            }
+            else if (!prevDash && sb.Length > 0)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+        }
+        string result = sb.ToString().Trim('-');
+        return string.IsNullOrWhiteSpace(result) ? "tool" : result;
+    }
+
+    private static readonly HashSet<string> StandardPcInternalSubdirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bin", "bin32", "bin64", "binaries", "system", "game", "win32", "win64",
+        "x86", "x64", "vanilla", "modded", "engine", "exe", "client", "retail",
+        "unrealengine3", "release", "shipping"
+    };
+
+    private static readonly HashSet<string> SkipPcSmartScanDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "semantic", "recomp", "decomp", "pc port", "roms", "reference_library",
+        "toolchain", "mods", "node_modules", ".git", ".vs", "__pycache__",
+        "_CommonRedist", "redist", "DirectX", "DotNet", "Support", "__Installer",
+        PcGameDeployService.BackupFolderName
+    };
+
+    private static PcGameScanResult? TryDetectSinglePcGameRoot(string dir)
+    {
+        try
+        {
+            PcGameScanResult scan = PcGameDeployService.ScanPcGameFolder(dir);
+            if (scan.CandidateExes.Count == 0) return null;
+
+            bool IsStandardInternalPath(string relPath)
+            {
+                string[] parts = relPath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length <= 1) return true;
+                for (int i = 0; i < parts.Length - 1; i++)
+                {
+                    if (!StandardPcInternalSubdirs.Contains(parts[i]))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            PcBinaryCandidate? gameExe = scan.CandidateExes.FirstOrDefault(c =>
+                !PcGameDeployService.IsUtilityExeName(c.FileName) && IsStandardInternalPath(c.RelativePath));
+            if (gameExe is null) return null;
+
+            // Prefer the non-utility internal executable as recommended if Ranked #1 was outside internal subdirs
+            if (scan.RecommendedExe is null || !IsStandardInternalPath(scan.RecommendedExe.RelativePath)
+                || PcGameDeployService.IsUtilityExeName(scan.RecommendedExe.FileName))
+            {
+                scan.RecommendedExe = gameExe;
+                scan.EngineDlls = PcGameDeployService.DiscoverSiblingDlls(scan.InstallDir, gameExe.RelativePath);
+                scan.TotalDefaultBytes = gameExe.SizeBytes + scan.EngineDlls.Where(d => d.SelectedByDefault).Sum(d => d.SizeBytes);
+            }
+            return scan;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static SmartGameFolderScanResult ScanGamesFolderSmart(
+        string folderPath,
+        GolemWorkspaceConfig? existingConfig = null,
+        bool? recursiveOverride = null)
+    {
+        string fullRoot = Path.GetFullPath(folderPath.Trim().Trim('"'));
+        if (!Directory.Exists(fullRoot))
+        {
+            throw new DirectoryNotFoundException($"Folder does not exist: {fullRoot}");
+        }
+
+        bool recursive = recursiveOverride ?? (existingConfig?.SearchFoldersRecursively ?? false);
+        var existingPcDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var existingExePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (existingConfig is not null)
+        {
+            foreach (ConnectedRomEntry cr in existingConfig.ConnectedRoms)
+            {
+                if (!string.Equals(NormalizePlatformId(cr.Platform), PlatformIds.Pc, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!string.IsNullOrWhiteSpace(cr.SourceFolderPath)) existingPcDirs.Add(NormalizePathKey(cr.SourceFolderPath));
+                if (!string.IsNullOrWhiteSpace(cr.OriginalSourcePath)) existingExePaths.Add(NormalizePathKey(cr.OriginalSourcePath));
+                if (!string.IsNullOrWhiteSpace(cr.RomFilePath)) existingExePaths.Add(NormalizePathKey(cr.RomFilePath));
+            }
+        }
+
+        bool hadSubdirs = false;
+        try
+        {
+            foreach (string sub in Directory.GetDirectories(fullRoot))
+            {
+                string name = Path.GetFileName(sub);
+                if (!SkipRomScanDirs.Contains(name) && !SkipPcSmartScanDirs.Contains(name) && !name.StartsWith(".", StringComparison.Ordinal))
+                {
+                    hadSubdirs = true;
+                    break;
+                }
+            }
+        }
+        catch { }
+
+        var pcCandidates = new List<DiscoveredPcGameCandidate>();
+        var pcGameDirKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddPcCandidate(PcGameScanResult pcScan)
+        {
+            PcBinaryCandidate mainExe = pcScan.RecommendedExe ?? pcScan.CandidateExes[0];
+            var selectedBins = new List<string> { mainExe.RelativePath };
+            selectedBins.AddRange(pcScan.EngineDlls.Where(d => d.SelectedByDefault).Select(d => d.RelativePath));
+
+            string relDisplay = Path.GetRelativePath(fullRoot, pcScan.InstallDir);
+            if (string.IsNullOrWhiteSpace(relDisplay) || relDisplay == ".")
+            {
+                relDisplay = Path.GetFileName(pcScan.InstallDir);
+            }
+
+            string installKey = NormalizePathKey(pcScan.InstallDir);
+            string exeFullKey = NormalizePathKey(mainExe.FullPath);
+            pcCandidates.Add(new DiscoveredPcGameCandidate
+            {
+                Title = pcScan.SuggestedTitle,
+                InstallDir = pcScan.InstallDir,
+                RelativeDisplayPath = relDisplay,
+                MainExeRelative = mainExe.RelativePath,
+                SelectedBinaries = selectedBins,
+                Architecture = mainExe.Architecture,
+                SizeBytes = pcScan.TotalDefaultBytes > 0 ? pcScan.TotalDefaultBytes : mainExe.SizeBytes,
+                AlreadyConnected = existingPcDirs.Contains(installKey) || existingExePaths.Contains(exeFullKey),
+                ScanResult = pcScan
+            });
+
+            pcGameDirKeys.Add(installKey);
+            try
+            {
+                foreach (string sub in Directory.EnumerateDirectories(pcScan.InstallDir, "*", SearchOption.AllDirectories))
+                {
+                    pcGameDirKeys.Add(NormalizePathKey(sub));
+                }
+            }
+            catch { }
+        }
+
+        PcGameScanResult? rootPc = TryDetectSinglePcGameRoot(fullRoot);
+        if (rootPc is not null)
+        {
+            AddPcCandidate(rootPc);
+        }
+        else if (recursive)
+        {
+            var pcQueue = new Queue<(string Dir, int Depth)>();
+            pcQueue.Enqueue((fullRoot, 0));
+            while (pcQueue.Count > 0)
+            {
+                (string dir, int depth) = pcQueue.Dequeue();
+                if (depth >= 4) continue;
+                string[] subs;
+                try { subs = Directory.GetDirectories(dir); }
+                catch { continue; }
+
+                foreach (string sub in subs.OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    string name = Path.GetFileName(sub);
+                    if (SkipRomScanDirs.Contains(name) || SkipPcSmartScanDirs.Contains(name) || name.StartsWith(".", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    PcGameScanResult? pcSub = TryDetectSinglePcGameRoot(sub);
+                    if (pcSub is not null)
+                    {
+                        AddPcCandidate(pcSub);
+                    }
+                    else
+                    {
+                        pcQueue.Enqueue((sub, depth + 1));
+                    }
+                }
+            }
+        }
+
+        RomFolderScanResult romScan = ScanRomsFolder(
+            fullRoot,
+            existingConfig,
+            recursive: recursive && rootPc is null,
+            pcGameDirKeys: pcGameDirKeys);
+
+        return new SmartGameFolderScanResult
+        {
+            FolderPath = fullRoot,
+            RecursiveUsed = recursive,
+            HadSubdirectories = hadSubdirs,
+            RomCandidates = romScan.Candidates,
+            PcGameCandidates = pcCandidates
+                .OrderBy(p => p.Title, StringComparer.OrdinalIgnoreCase)
+                .ToList(),
+            IgnoredFileCount = romScan.IgnoredNonRomCount
+        };
+    }
+
+    public static RomFolderScanResult ScanRomsFolder(
+        string folderPath,
+        GolemWorkspaceConfig? existingConfig = null,
+        bool recursive = false,
+        IReadOnlySet<string>? pcGameDirKeys = null)
     {
         string fullRoot = Path.GetFullPath(folderPath.Trim().Trim('"'));
         if (!Directory.Exists(fullRoot))
@@ -652,23 +1075,26 @@ public sealed class WorkspaceRegistryService
         }
 
         var allDirs = new List<string> { fullRoot };
-        var dirQueue = new Queue<(string Dir, int Depth)>();
-        dirQueue.Enqueue((fullRoot, 0));
-        while (dirQueue.Count > 0)
+        if (recursive)
         {
-            (string dir, int depth) = dirQueue.Dequeue();
-            if (depth >= 4) continue;
-            try
+            var dirQueue = new Queue<(string Dir, int Depth)>();
+            dirQueue.Enqueue((fullRoot, 0));
+            while (dirQueue.Count > 0)
             {
-                foreach (string sub in Directory.GetDirectories(dir))
+                (string dir, int depth) = dirQueue.Dequeue();
+                if (depth >= 4) continue;
+                try
                 {
-                    string name = Path.GetFileName(sub);
-                    if (SkipRomScanDirs.Contains(name) || name.StartsWith(".", StringComparison.Ordinal)) continue;
-                    allDirs.Add(sub);
-                    dirQueue.Enqueue((sub, depth + 1));
+                    foreach (string sub in Directory.GetDirectories(dir))
+                    {
+                        string name = Path.GetFileName(sub);
+                        if (SkipRomScanDirs.Contains(name) || name.StartsWith(".", StringComparison.Ordinal)) continue;
+                        allDirs.Add(sub);
+                        dirQueue.Enqueue((sub, depth + 1));
+                    }
                 }
+                catch { }
             }
-            catch { }
         }
 
         var candidates = new List<DiscoveredRomCandidate>();
@@ -676,6 +1102,7 @@ public sealed class WorkspaceRegistryService
 
         foreach (string dir in allDirs)
         {
+            bool isInsidePcGame = pcGameDirKeys is not null && pcGameDirKeys.Contains(NormalizePathKey(dir));
             string[] files;
             try { files = Directory.GetFiles(dir); }
             catch { continue; }
@@ -716,6 +1143,14 @@ public sealed class WorkspaceRegistryService
                 if (ext.Equals(".cue", StringComparison.OrdinalIgnoreCase)) continue;
 
                 if (!StrictRomScanExts.Contains(ext))
+                {
+                    ignoredCount++;
+                    continue;
+                }
+
+                if (isInsidePcGame
+                    && (ext.Equals(".bin", StringComparison.OrdinalIgnoreCase)
+                        || ext.Equals(".img", StringComparison.OrdinalIgnoreCase)))
                 {
                     ignoredCount++;
                     continue;
@@ -900,6 +1335,12 @@ public sealed class WorkspaceRegistryService
             entry.IsCopiedToGolem = false;
             entry.CompanionFiles = cand.CompanionFiles.Select(Path.GetFullPath).ToList();
             entry.SizeBytes = cand.SizeBytes;
+            CodeSizeEstimate? est = BinaryCodeEstimatorService.EstimateForRom(plat, candFull, entry.CompanionFiles);
+            if (est is not null && est.EstimatedCodeBytes > 0)
+            {
+                entry.EstimatedCodeBytes = est.EstimatedCodeBytes;
+                entry.EstimatedCodeSource = est.SourceLabel;
+            }
             entry.SemanticDir = semDir;
             entry.PcPortDir = portDir;
             entry.AddedAtUtc ??= now;
@@ -911,6 +1352,111 @@ public sealed class WorkspaceRegistryService
         SaveConfig(cfg);
         return added;
     }
+
+    public async Task<List<ConnectedRomEntry>> LinkRomsInPlaceAsync(
+        string sourceFolderPath,
+        IReadOnlyList<DiscoveredRomCandidate> selectedCandidates,
+        IProgress<RomCopyProgress>? progress,
+        CancellationToken ct)
+    {
+        string fullSource = Path.GetFullPath(sourceFolderPath.Trim().Trim('"'));
+        RememberRomSourceFolder(fullSource);
+        EnsureWorkingEnvironmentDirs();
+
+        GolemWorkspaceConfig cfg = LoadConfig();
+        var added = new List<ConnectedRomEntry>();
+        string now = DateTime.UtcNow.ToString("O");
+        int totalCount = Math.Max(1, selectedCandidates.Count);
+
+        for (int i = 0; i < selectedCandidates.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            DiscoveredRomCandidate cand = selectedCandidates[i];
+            string candKey = NormalizePathKey(cand.FullPath);
+            string plat = NormalizePlatformId(cand.DetectedPlatform) ?? PlatformIds.Ps2;
+
+            progress?.Report(new RomCopyProgress(
+                i + 1,
+                totalCount,
+                cand.FileName,
+                Math.Clamp(100.0 * (i + 0.2) / totalCount, 0, 99),
+                $"Linking {cand.RomName} ({i + 1}/{totalCount})...",
+                ItemKey: candKey,
+                ItemPercent: 20,
+                ItemPhase: "Linking..."));
+
+            string uniqueStem = ResolveUniqueRomStem(cfg, cand);
+            (string semDir, string portDir) = EnsureGameWorkingDirs(uniqueStem, plat);
+
+            string candFull = Path.GetFullPath(cand.FullPath);
+            ConnectedRomEntry? existing = cfg.ConnectedRoms.FirstOrDefault(r =>
+                string.Equals(NormalizePathKey(r.OriginalSourcePath), NormalizePathKey(candFull), StringComparison.OrdinalIgnoreCase)
+                || string.Equals(NormalizePathKey(r.RomFilePath), NormalizePathKey(candFull), StringComparison.OrdinalIgnoreCase));
+
+            var entry = existing ?? new ConnectedRomEntry();
+            entry.Id = string.IsNullOrWhiteSpace(entry.Id) ? BuildProjectId(plat, Path.GetFileName(candFull)) : entry.Id;
+            entry.RomName = uniqueStem;
+            entry.Title = uniqueStem;
+            entry.Platform = plat;
+            entry.RomFilePath = candFull;
+            entry.OriginalSourcePath = candFull;
+            entry.SourceFolderPath = fullSource;
+            entry.IsCopiedToGolem = false;
+            entry.CompanionFiles = cand.CompanionFiles.Select(Path.GetFullPath).ToList();
+            entry.SizeBytes = cand.SizeBytes;
+            entry.SemanticDir = semDir;
+            entry.PcPortDir = portDir;
+            entry.AddedAtUtc ??= now;
+
+            progress?.Report(new RomCopyProgress(
+                i + 1,
+                totalCount,
+                cand.FileName,
+                Math.Clamp(100.0 * (i + 0.5) / totalCount, 0, 99),
+                $"Estimating code size for {cand.RomName} ({i + 1}/{totalCount})...",
+                ItemKey: candKey,
+                ItemPercent: 50,
+                ItemPhase: "Estimating code size..."));
+
+            CodeSizeEstimate? est = await Task.Run(
+                () => BinaryCodeEstimatorService.EstimateForRom(plat, candFull, entry.CompanionFiles),
+                ct).ConfigureAwait(false);
+            if (est is not null && est.EstimatedCodeBytes > 0)
+            {
+                entry.EstimatedCodeBytes = est.EstimatedCodeBytes;
+                entry.EstimatedCodeSource = est.SourceLabel;
+            }
+
+            if (existing is null) cfg.ConnectedRoms.Add(entry);
+            added.Add(entry);
+
+            string donePhase = est is not null && est.EstimatedCodeBytes > 0
+                ? $"Done · ~{ToolchainManagerService.FormatBytes(est.EstimatedCodeBytes)} code"
+                : "Done";
+            progress?.Report(new RomCopyProgress(
+                i + 1,
+                totalCount,
+                cand.FileName,
+                Math.Clamp(100.0 * (i + 1) / totalCount, 0, 100),
+                $"Linked {cand.RomName} ({i + 1}/{totalCount})",
+                ItemKey: candKey,
+                ItemPercent: 100,
+                ItemPhase: donePhase,
+                EstimatedCodeBytes: est?.EstimatedCodeBytes));
+        }
+
+        SaveConfig(cfg);
+        progress?.Report(new RomCopyProgress(selectedCandidates.Count, selectedCandidates.Count, "", 100,
+            $"Linked {added.Count} ROM(s) into Golem."));
+        return added;
+    }
+
+    public Task<ConnectedRomEntry> ConnectPcGameFolderAsync(
+        string installDir,
+        string title,
+        string mainExeRelativePath,
+        IReadOnlyList<string> selectedRelativeBinaries)
+        => Task.Run(() => ConnectPcGameFolder(installDir, title, mainExeRelativePath, selectedRelativeBinaries));
 
     public ConnectedRomEntry ConnectPcGameFolder(
         string installDir,
@@ -960,6 +1506,11 @@ public sealed class WorkspaceRegistryService
             .Select(b => Path.GetFullPath(Path.Combine(fullInstall, b.RelativePath.Replace('/', Path.DirectorySeparatorChar))))
             .ToList();
         entry.SizeBytes = totalBytes;
+        if (intake.EstimatedCodeBytes is > 0)
+        {
+            entry.EstimatedCodeBytes = intake.EstimatedCodeBytes.Value;
+            entry.EstimatedCodeSource = intake.EstimatedCodeSource;
+        }
         entry.SemanticDir = semDir;
         entry.PcPortDir = portDir;
         entry.AddedAtUtc ??= DateTime.UtcNow.ToString("O");
@@ -993,6 +1544,9 @@ public sealed class WorkspaceRegistryService
         {
             ct.ThrowIfCancellationRequested();
             DiscoveredRomCandidate cand = selectedCandidates[i];
+            string candKey = NormalizePathKey(cand.FullPath);
+            long candTotalBytes = Math.Max(1L, cand.SizeBytes);
+            long candCopiedBytes = 0L;
             string plat = NormalizePlatformId(cand.DetectedPlatform) ?? PlatformIds.Ps2;
             string uniqueStem = ResolveUniqueRomStem(cfg, cand);
             (string semDir, string portDir) = EnsureGameWorkingDirs(uniqueStem, plat);
@@ -1011,10 +1565,17 @@ public sealed class WorkspaceRegistryService
                 await CopySingleFileAtomicAsync(cand.FullPath, destMainPath, (delta) =>
                 {
                     double pct = 100.0 * (completedBytes + delta) / totalBytes;
+                    double itemPct = 85.0 * (candCopiedBytes + delta) / candTotalBytes;
+                    double rawPct = 100.0 * (candCopiedBytes + delta) / candTotalBytes;
                     progress?.Report(new RomCopyProgress(i + 1, selectedCandidates.Count, cand.FileName, Math.Clamp(pct, 0, 100),
-                        $"Copying {cand.FileName} ({i + 1}/{selectedCandidates.Count})..."));
+                        $"Copying {cand.FileName} ({i + 1}/{selectedCandidates.Count})...",
+                        ItemKey: candKey,
+                        ItemPercent: Math.Clamp(itemPct, 0, 85),
+                        ItemPhase: $"Copying {Math.Clamp(rawPct, 0, 100):0}%..."));
                 }, ct).ConfigureAwait(false);
-                completedBytes += SafeFileLength(cand.FullPath);
+                long mainLen = SafeFileLength(cand.FullPath);
+                completedBytes += mainLen;
+                candCopiedBytes += mainLen;
 
                 foreach (string compSrc in cand.CompanionFiles)
                 {
@@ -1022,10 +1583,17 @@ public sealed class WorkspaceRegistryService
                     await CopySingleFileAtomicAsync(compSrc, compDst, (delta) =>
                     {
                         double pct = 100.0 * (completedBytes + delta) / totalBytes;
+                        double itemPct = 85.0 * (candCopiedBytes + delta) / candTotalBytes;
+                        double rawPct = 100.0 * (candCopiedBytes + delta) / candTotalBytes;
                         progress?.Report(new RomCopyProgress(i + 1, selectedCandidates.Count, Path.GetFileName(compSrc), Math.Clamp(pct, 0, 100),
-                            $"Copying {Path.GetFileName(compSrc)} ({i + 1}/{selectedCandidates.Count})..."));
+                            $"Copying {Path.GetFileName(compSrc)} ({i + 1}/{selectedCandidates.Count})...",
+                            ItemKey: candKey,
+                            ItemPercent: Math.Clamp(itemPct, 0, 85),
+                            ItemPhase: $"Copying {Math.Clamp(rawPct, 0, 100):0}%..."));
                     }, ct).ConfigureAwait(false);
-                    completedBytes += SafeFileLength(compSrc);
+                    long compLen = SafeFileLength(compSrc);
+                    completedBytes += compLen;
+                    candCopiedBytes += compLen;
                     destCompanions.Add(compDst);
                 }
             }
@@ -1035,10 +1603,17 @@ public sealed class WorkspaceRegistryService
                 await CopySingleFileAtomicAsync(cand.FullPath, destMainPath, (delta) =>
                 {
                     double pct = 100.0 * (completedBytes + delta) / totalBytes;
+                    double itemPct = 85.0 * (candCopiedBytes + delta) / candTotalBytes;
+                    double rawPct = 100.0 * (candCopiedBytes + delta) / candTotalBytes;
                     progress?.Report(new RomCopyProgress(i + 1, selectedCandidates.Count, cand.FileName, Math.Clamp(pct, 0, 100),
-                        $"Copying {cand.FileName} ({i + 1}/{selectedCandidates.Count})..."));
+                        $"Copying {cand.FileName} ({i + 1}/{selectedCandidates.Count})...",
+                        ItemKey: candKey,
+                        ItemPercent: Math.Clamp(itemPct, 0, 85),
+                        ItemPhase: $"Copying {Math.Clamp(rawPct, 0, 100):0}%..."));
                 }, ct).ConfigureAwait(false);
-                completedBytes += SafeFileLength(cand.FullPath);
+                long mainLen = SafeFileLength(cand.FullPath);
+                completedBytes += mainLen;
+                candCopiedBytes += mainLen;
             }
 
             string candFull = Path.GetFullPath(cand.FullPath);
@@ -1061,14 +1636,99 @@ public sealed class WorkspaceRegistryService
             entry.PcPortDir = portDir;
             entry.AddedAtUtc ??= now;
 
+            double postCopyOverall = Math.Clamp(100.0 * completedBytes / totalBytes, 0, 99);
+            progress?.Report(new RomCopyProgress(
+                i + 1,
+                selectedCandidates.Count,
+                cand.FileName,
+                postCopyOverall,
+                $"Estimating code size for {cand.RomName} ({i + 1}/{selectedCandidates.Count})...",
+                ItemKey: candKey,
+                ItemPercent: 88,
+                ItemPhase: "Estimating code size..."));
+
+            CodeSizeEstimate? est = await Task.Run(
+                () => BinaryCodeEstimatorService.EstimateForRom(plat, entry.RomFilePath, entry.CompanionFiles),
+                ct).ConfigureAwait(false);
+            if (est is not null && est.EstimatedCodeBytes > 0)
+            {
+                entry.EstimatedCodeBytes = est.EstimatedCodeBytes;
+                entry.EstimatedCodeSource = est.SourceLabel;
+            }
+
             if (existing is null) cfg.ConnectedRoms.Add(entry);
             copiedEntries.Add(entry);
+
+            string donePhase = est is not null && est.EstimatedCodeBytes > 0
+                ? $"Done · ~{ToolchainManagerService.FormatBytes(est.EstimatedCodeBytes)} code"
+                : "Done";
+            progress?.Report(new RomCopyProgress(
+                i + 1,
+                selectedCandidates.Count,
+                cand.FileName,
+                Math.Clamp(100.0 * completedBytes / totalBytes, 0, 100),
+                $"Ready: {cand.RomName} ({i + 1}/{selectedCandidates.Count})",
+                ItemKey: candKey,
+                ItemPercent: 100,
+                ItemPhase: donePhase,
+                EstimatedCodeBytes: est?.EstimatedCodeBytes));
         }
 
         SaveConfig(cfg);
         progress?.Report(new RomCopyProgress(selectedCandidates.Count, selectedCandidates.Count, "", 100,
             $"Copied {copiedEntries.Count} ROM(s) into Golem."));
         return copiedEntries;
+    }
+
+    public async Task<int> BackfillMissingCodeSizeEstimatesAsync(CancellationToken ct = default)
+    {
+        GolemWorkspaceConfig cfg = LoadConfig();
+        int updated = 0;
+
+        foreach (ConnectedRomEntry rom in cfg.ConnectedRoms)
+        {
+            if (ct.IsCancellationRequested) break;
+            string plat = NormalizePlatformId(rom.Platform) ?? PlatformIds.Ps2;
+
+            if (plat == PlatformIds.Pc)
+            {
+                string semDirPc = !string.IsNullOrWhiteSpace(rom.SemanticDir)
+                    ? rom.SemanticDir
+                    : Path.Combine(SemanticRoot, SanitizeFolderName(rom.RomName));
+                PcIntakeManifest? intake = PcGameDeployService.TryReadIntakeManifest(semDirPc);
+                if (intake is not null && intake.EstimatedCodeBytes is > 0)
+                {
+                    if (rom.EstimatedCodeBytes <= 0)
+                    {
+                        rom.EstimatedCodeBytes = intake.EstimatedCodeBytes.Value;
+                        rom.EstimatedCodeSource = intake.EstimatedCodeSource ?? "PE .text (est. non-SDK)";
+                        updated++;
+                    }
+                    continue;
+                }
+            }
+
+            if (rom.EstimatedCodeBytes > 0 || !IsRomEntryPresent(rom))
+            {
+                continue;
+            }
+
+            CodeSizeEstimate? est = await Task.Run(
+                () => BinaryCodeEstimatorService.EstimateForRom(plat, rom.RomFilePath, rom.CompanionFiles),
+                ct).ConfigureAwait(false);
+            if (est is not null && est.EstimatedCodeBytes > 0)
+            {
+                rom.EstimatedCodeBytes = est.EstimatedCodeBytes;
+                rom.EstimatedCodeSource = est.SourceLabel;
+                updated++;
+            }
+        }
+
+        if (updated > 0)
+        {
+            SaveConfig(cfg);
+        }
+        return updated;
     }
 
     public bool RemoveConnectedRom(string romIdOrPath, bool deleteCopiedRomFile = false)
@@ -1105,18 +1765,63 @@ public sealed class WorkspaceRegistryService
 
     public static bool IsRomEntryPresent(ConnectedRomEntry entry)
     {
-        if (string.IsNullOrWhiteSpace(entry.RomFilePath) || !File.Exists(entry.RomFilePath))
+        bool DirectExists()
         {
-            return false;
-        }
-        foreach (string comp in entry.CompanionFiles)
-        {
-            if (string.IsNullOrWhiteSpace(comp) || !File.Exists(comp))
+            if (string.IsNullOrWhiteSpace(entry.RomFilePath) || !File.Exists(entry.RomFilePath))
             {
                 return false;
             }
+            foreach (string comp in entry.CompanionFiles)
+            {
+                if (string.IsNullOrWhiteSpace(comp) || !File.Exists(comp))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
-        return true;
+
+        if (DirectExists())
+        {
+            return true;
+        }
+
+        if (NormalizePlatformId(entry.Platform) == PlatformIds.Pc)
+        {
+            string? sourceDir = !string.IsNullOrWhiteSpace(entry.SourceFolderPath)
+                ? entry.SourceFolderPath
+                : Path.GetDirectoryName(entry.RomFilePath);
+            string? vanillaDir = PcGameDeployService.ResolveEffectiveVanillaDir(sourceDir);
+            if (!string.IsNullOrWhiteSpace(sourceDir)
+                && !string.IsNullOrWhiteSpace(vanillaDir)
+                && !string.Equals(NormalizePathKey(sourceDir), NormalizePathKey(vanillaDir), StringComparison.OrdinalIgnoreCase)
+                && Directory.Exists(vanillaDir))
+            {
+                bool ExistsInVanilla(string? filePath)
+                {
+                    if (string.IsNullOrWhiteSpace(filePath)) return false;
+                    if (File.Exists(filePath)) return true;
+                    try
+                    {
+                        string rel = Path.GetRelativePath(sourceDir, filePath);
+                        if (rel.StartsWith("..", StringComparison.Ordinal)) return false;
+                        return File.Exists(Path.Combine(vanillaDir, rel));
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                }
+
+                if (ExistsInVanilla(entry.RomFilePath)
+                    && entry.CompanionFiles.All(ExistsInVanilla))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     public ConnectedRomEntry ReconnectRomFile(string romId, string newRomFilePath)
@@ -1154,7 +1859,7 @@ public sealed class WorkspaceRegistryService
 
     public int ReconnectRomsFromFolder(string newFolderPath, string? targetRomId = null)
     {
-        RomFolderScanResult scan = ScanRomsFolder(newFolderPath);
+        RomFolderScanResult scan = ScanRomsFolder(newFolderPath, recursive: true);
         RememberRomSourceFolder(scan.FolderPath);
 
         GolemWorkspaceConfig cfg = LoadConfig();
@@ -1203,8 +1908,10 @@ public sealed class WorkspaceRegistryService
         var byPlatformList = providers.ToDictionary(p => p.Id, _ => new List<GameCanvasSnapshot>(), StringComparer.OrdinalIgnoreCase);
         var records = new List<ResolvedProjectRecord>();
         var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var activeProjectCacheKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool projectCacheDirty = false;
 
-        GolemWorkspaceConfig config = LoadConfig();
+        GolemWorkspaceConfig config = LoadConfigReadOnly();
 
         // 0. ROM-managed working environment entries (Golem/semantic/<RomName> & Golem/pc port/<RomName>)
         foreach (ConnectedRomEntry rom in config.ConnectedRoms)
@@ -1235,7 +1942,13 @@ public sealed class WorkspaceRegistryService
             };
 
             GameCanvasSnapshot snap = Directory.Exists(semDir)
-                ? provider.ScanGameDirectory(string.IsNullOrWhiteSpace(rom.Title) ? rom.RomName : rom.Title, semDir, slots)
+                ? ScanGameDirectoryCached(
+                    provider,
+                    string.IsNullOrWhiteSpace(rom.Title) ? rom.RomName : rom.Title,
+                    semDir,
+                    slots,
+                    activeProjectCacheKeys,
+                    ref projectCacheDirty)
                 : new GameCanvasSnapshot
                 {
                     PlatformId = plat,
@@ -1253,8 +1966,65 @@ public sealed class WorkspaceRegistryService
             snap.RomFilePath = rom.RomFilePath;
             snap.RomSourceFolder = rom.SourceFolderPath;
             snap.PcInstallDir = plat == PlatformIds.Pc ? rom.SourceFolderPath : null;
+            if (plat == PlatformIds.Pc)
+            {
+                string? fallbackExe = null;
+                if (!string.IsNullOrWhiteSpace(rom.RomFilePath)
+                    && rom.RomFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (File.Exists(rom.RomFilePath))
+                    {
+                        fallbackExe = rom.RomFilePath;
+                    }
+                    else
+                    {
+                        string? sourceDir = !string.IsNullOrWhiteSpace(rom.SourceFolderPath)
+                            ? rom.SourceFolderPath
+                            : Path.GetDirectoryName(rom.RomFilePath);
+                        string? vanillaDir = PcGameDeployService.ResolveEffectiveVanillaDir(sourceDir);
+                        if (!string.IsNullOrWhiteSpace(sourceDir)
+                            && !string.IsNullOrWhiteSpace(vanillaDir)
+                            && Directory.Exists(vanillaDir))
+                        {
+                            try
+                            {
+                                string rel = Path.GetRelativePath(sourceDir, rom.RomFilePath);
+                                if (!rel.StartsWith("..", StringComparison.Ordinal))
+                                {
+                                    string cand = Path.Combine(vanillaDir, rel);
+                                    if (File.Exists(cand)) fallbackExe = cand;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                if (snap.PortReport is null)
+                {
+                    snap.PortReport = new PortBoilerplateReport
+                    {
+                        GameTitle = snap.Title,
+                        PlatformLabel = "PC",
+                        PortName = "Native PC",
+                        PortDir = portDir,
+                        ExePath = fallbackExe,
+                        WiredCount = 0,
+                        TotalCount = 2
+                    };
+                }
+                else if (string.IsNullOrWhiteSpace(snap.PortReport.ExePath) && fallbackExe is not null)
+                {
+                    snap.PortReport.ExePath = fallbackExe;
+                }
+            }
             snap.SemanticDir = semDir;
             snap.PcPortDir = portDir;
+            if (snap.TotalCodeBytes <= 0 && rom.EstimatedCodeBytes > 0)
+            {
+                snap.TotalCodeBytes = rom.EstimatedCodeBytes;
+                snap.IsCodeSizeEstimated = true;
+                snap.CodeSizeEstimateNote = rom.EstimatedCodeSource ?? "Binary scan estimate";
+            }
             snap.ProjectSource = disconnected
                 ? "Disconnected"
                 : plat == PlatformIds.Pc
@@ -1328,7 +2098,13 @@ public sealed class WorkspaceRegistryService
                 Progress = ResolveSlotPath(rootPath, slots.Progress)
             };
 
-            GameCanvasSnapshot snap = provider.ScanGameDirectory(title, rootPath, resolvedSlots);
+            GameCanvasSnapshot snap = ScanGameDirectoryCached(
+                provider,
+                title,
+                rootPath,
+                resolvedSlots,
+                activeProjectCacheKeys,
+                ref projectCacheDirty);
             snap.GameDir ??= rootPath;
             snap.ManifestPath = manifestPath;
             snap.ProjectSource = source;
@@ -1486,8 +2262,322 @@ public sealed class WorkspaceRegistryService
             .OrderBy(r => r.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        PruneAndSaveProjectCache(activeProjectCacheKeys, projectCacheDirty);
+
         return (finalByPlat, orderedRecords);
     }
+
+    public bool TryHydrateSnapshotUnits(GameCanvasSnapshot? snap)
+    {
+        if (snap is null || snap.Units.Count > 0 || string.IsNullOrWhiteSpace(snap.GameDir) || string.IsNullOrWhiteSpace(snap.PlatformId))
+        {
+            return false;
+        }
+
+        string key = BuildProjectCacheKey(snap.PlatformId, snap.GameDir);
+        lock (_projectCacheLock)
+        {
+            Dictionary<string, ProjectScanCacheEntry> cache = EnsureProjectCacheLoadedUnsafe();
+            if (cache.TryGetValue(key, out ProjectScanCacheEntry? hit) && hit.Snapshot?.Units.Count > 0)
+            {
+                snap.Units = hit.Snapshot.Units.ToList();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string BuildProjectCacheKey(string platformId, string rootDir)
+        => $"{platformId.Trim().ToLowerInvariant()}|{NormalizePathKey(rootDir)}";
+
+    private Dictionary<string, ProjectScanCacheEntry> EnsureProjectCacheLoadedUnsafe()
+    {
+        if (_projectScanCache is not null)
+        {
+            return _projectScanCache;
+        }
+
+        var loaded = new Dictionary<string, ProjectScanCacheEntry>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (File.Exists(ProjectCachePath))
+            {
+                string json = File.ReadAllText(ProjectCachePath, Encoding.UTF8);
+                List<ProjectScanCacheEntry>? items = JsonSerializer.Deserialize<List<ProjectScanCacheEntry>>(json, CompactJsonOptions);
+                if (items is not null)
+                {
+                    foreach (ProjectScanCacheEntry item in items)
+                    {
+                        if (item.CacheVersion == 1 && !string.IsNullOrWhiteSpace(item.Key) && item.Snapshot is not null)
+                        {
+                            loaded[item.Key] = item;
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        _projectScanCache = loaded;
+        return _projectScanCache;
+    }
+
+    private GameCanvasSnapshot ScanGameDirectoryCached(
+        IPlatformProvider provider,
+        string title,
+        string rootDir,
+        ProjectSlotMap slots,
+        HashSet<string> activeCacheKeys,
+        ref bool cacheDirty)
+    {
+        string key = BuildProjectCacheKey(provider.Id, rootDir);
+        activeCacheKeys.Add(key);
+        string fingerprint = ComputeProjectFreshnessFingerprint(provider.Id, title, rootDir, slots);
+
+        lock (_projectCacheLock)
+        {
+            Dictionary<string, ProjectScanCacheEntry> cache = EnsureProjectCacheLoadedUnsafe();
+            if (cache.TryGetValue(key, out ProjectScanCacheEntry? hit)
+                && string.Equals(hit.Fingerprint, fingerprint, StringComparison.Ordinal))
+            {
+                return CloneSnapshot(hit.Snapshot);
+            }
+        }
+
+        GameCanvasSnapshot fresh = provider.ScanGameDirectory(title, rootDir, slots);
+        GameCanvasSnapshot cachedCopy = CloneSnapshot(fresh);
+
+        lock (_projectCacheLock)
+        {
+            Dictionary<string, ProjectScanCacheEntry> cache = EnsureProjectCacheLoadedUnsafe();
+            cache[key] = new ProjectScanCacheEntry
+            {
+                CacheVersion = 1,
+                Key = key,
+                Fingerprint = fingerprint,
+                Snapshot = cachedCopy
+            };
+            cacheDirty = true;
+        }
+
+        return fresh;
+    }
+
+    private void PruneAndSaveProjectCache(HashSet<string> activeKeys, bool cacheDirty)
+    {
+        try
+        {
+            string? jsonToWrite = null;
+            lock (_projectCacheLock)
+            {
+                Dictionary<string, ProjectScanCacheEntry> cache = EnsureProjectCacheLoadedUnsafe();
+                List<string> stale = cache.Keys.Where(k => !activeKeys.Contains(k)).ToList();
+                if (stale.Count > 0)
+                {
+                    foreach (string k in stale)
+                    {
+                        cache.Remove(k);
+                    }
+                    cacheDirty = true;
+                }
+
+                if (cacheDirty)
+                {
+                    jsonToWrite = JsonSerializer.Serialize(cache.Values.ToList(), CompactJsonOptions);
+                }
+            }
+
+            if (jsonToWrite is not null)
+            {
+                string? dir = Path.GetDirectoryName(ProjectCachePath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                string tmp = ProjectCachePath + ".tmp";
+                File.WriteAllText(tmp, jsonToWrite, Encoding.UTF8);
+                File.Move(tmp, ProjectCachePath, overwrite: true);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static string ComputeProjectFreshnessFingerprint(
+        string platformId,
+        string title,
+        string rootDir,
+        ProjectSlotMap slots)
+    {
+        var sb = new StringBuilder(512);
+        sb.Append(platformId).Append('|').Append(title).Append('|').Append(NormalizePathKey(rootDir));
+
+        static void AppendDirStamp(StringBuilder builder, string label, string? dir)
+        {
+            builder.Append('|').Append(label).Append(':');
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+            {
+                builder.Append('0');
+                return;
+            }
+            try
+            {
+                builder.Append(Directory.GetLastWriteTimeUtc(dir).Ticks);
+            }
+            catch
+            {
+                builder.Append('x');
+            }
+        }
+
+        static void AppendFileStamp(StringBuilder builder, string label, string? file)
+        {
+            builder.Append('|').Append(label).Append(':');
+            if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
+            {
+                builder.Append('0');
+                return;
+            }
+            try
+            {
+                var fi = new FileInfo(file);
+                builder.Append(fi.LastWriteTimeUtc.Ticks).Append(':').Append(fi.Length);
+            }
+            catch
+            {
+                builder.Append('x');
+            }
+        }
+
+        string decompDir = !string.IsNullOrWhiteSpace(slots.Decomp) ? slots.Decomp : Path.Combine(rootDir, "decomp");
+        string decompiledDir = Path.Combine(rootDir, "decompiled");
+        string recompDir = !string.IsNullOrWhiteSpace(slots.Recomp) ? slots.Recomp : Path.Combine(rootDir, "recomp");
+        string portDir = !string.IsNullOrWhiteSpace(slots.Port) ? slots.Port : Path.Combine(rootDir, "port");
+
+        AppendDirStamp(sb, "root", rootDir);
+        AppendDirStamp(sb, "decomp", decompDir);
+        AppendDirStamp(sb, "decomp_src", Path.Combine(decompDir, "src"));
+        AppendDirStamp(sb, "decomp_inc", Path.Combine(decompDir, "include"));
+        AppendDirStamp(sb, "decomp_asm", Path.Combine(decompDir, "asm"));
+        AppendDirStamp(sb, "decomp_cfg", Path.Combine(decompDir, "config"));
+        AppendDirStamp(sb, "decomp_docs", Path.Combine(decompDir, "docs"));
+        AppendDirStamp(sb, "decomp_prog", Path.Combine(decompDir, "docs", "progress"));
+        AppendDirStamp(sb, "decomp_ghidra", Path.Combine(decompDir, "ghidra_dump"));
+        AppendDirStamp(sb, "decomp_ghidra_macro", Path.Combine(decompDir, "ghidra_dump", "macro"));
+
+        AppendDirStamp(sb, "decompiled", decompiledDir);
+        AppendDirStamp(sb, "decompiled_src", Path.Combine(decompiledDir, "src"));
+        AppendDirStamp(sb, "decompiled_prog", Path.Combine(decompiledDir, "docs", "progress"));
+
+        AppendDirStamp(sb, "recomp", recompDir);
+        AppendDirStamp(sb, "recomp_src", Path.Combine(recompDir, "src"));
+
+        AppendDirStamp(sb, "port", portDir);
+        AppendDirStamp(sb, "port_src", Path.Combine(portDir, "src"));
+        AppendDirStamp(sb, "port_out", Path.Combine(portDir, "out"));
+        AppendDirStamp(sb, "port_mods", Path.Combine(portDir, "mods"));
+        AppendDirStamp(sb, "port_sub", Path.Combine(portDir, "port"));
+        AppendDirStamp(sb, "port_game", Path.Combine(portDir, "game"));
+        AppendDirStamp(sb, "intake", Path.Combine(rootDir, "intake"));
+
+        AppendFileStamp(sb, "slot_prog", slots.Progress);
+        AppendFileStamp(sb, "slot_media", slots.RetailMedia);
+        AppendFileStamp(sb, "summary", Path.Combine(decompDir, "docs", "progress", "summary.json"));
+        AppendFileStamp(sb, "summary_alt", Path.Combine(decompiledDir, "docs", "progress", "summary.json"));
+        AppendFileStamp(sb, "verify_prog", Path.Combine(decompDir, "docs", "progress", "verify_report.json"));
+        AppendFileStamp(sb, "verify_docs", Path.Combine(decompDir, "docs", "verify_report.json"));
+        AppendFileStamp(sb, "inspect", Path.Combine(decompDir, "docs", "inspect.json"));
+        AppendFileStamp(sb, "elf_sum", Path.Combine(decompDir, "docs", "elf_summary.json"));
+        AppendFileStamp(sb, "sym_addrs", Path.Combine(decompDir, "config", "symbol_addrs.txt"));
+        AppendFileStamp(sb, "syms_json", Path.Combine(decompDir, "config", "symbols.json"));
+        AppendFileStamp(sb, "rosetta", Path.Combine(decompDir, "rosetta_pe_telemetry.json"));
+        AppendFileStamp(sb, "tu_rep", Path.Combine(decompDir, "readability_and_tu_report.json"));
+        AppendFileStamp(sb, "obs_tel", Path.Combine(decompDir, "ghidra_dump", "macro", "observer_telemetry.json"));
+        AppendFileStamp(sb, "mod_ready", Path.Combine(decompDir, "ghidra_dump", "macro", "mod_readiness.json"));
+        AppendFileStamp(sb, "pc_intake", Path.Combine(rootDir, "intake", PcGameDeployService.IntakeManifestFileName));
+        AppendFileStamp(sb, "port_settings", Path.Combine(portDir, "settings.json"));
+        AppendFileStamp(sb, "port_cmake", Path.Combine(portDir, "CMakeLists.txt"));
+        AppendFileStamp(sb, "port_mods_json", Path.Combine(portDir, "mods", "mods.json"));
+
+        string portOutDir = Path.Combine(portDir, "out");
+        if (Directory.Exists(portOutDir))
+        {
+            try
+            {
+                foreach (string exe in Directory.EnumerateFiles(portOutDir, "*.exe").OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    AppendFileStamp(sb, "exe_" + Path.GetFileName(exe), exe);
+                }
+            }
+            catch { }
+        }
+
+        return sb.ToString();
+    }
+
+    private static GameCanvasSnapshot CloneSnapshot(GameCanvasSnapshot src) => new()
+    {
+        PlatformId = src.PlatformId,
+        Title = src.Title,
+        Subtitle = src.Subtitle,
+        TotalCodeBytes = src.TotalCodeBytes,
+        IsCodeSizeEstimated = src.IsCodeSizeEstimated,
+        CodeSizeEstimateNote = src.CodeSizeEstimateNote,
+        StatusBadge = src.StatusBadge,
+        StatusAccentHex = src.StatusAccentHex,
+        DataSourceNote = src.DataSourceNote,
+        GameDir = src.GameDir,
+        DecompDir = src.DecompDir,
+        RecompDir = src.RecompDir,
+        ManifestPath = src.ManifestPath,
+        ProjectSource = src.ProjectSource,
+        IsRomDisconnected = src.IsRomDisconnected,
+        IsRomCopied = src.IsRomCopied,
+        RomFilePath = src.RomFilePath,
+        RomSourceFolder = src.RomSourceFolder,
+        PcInstallDir = src.PcInstallDir,
+        SemanticDir = src.SemanticDir,
+        PcPortDir = src.PcPortDir,
+        ActionTag = src.ActionTag,
+        ActionLabel = src.ActionLabel,
+        DropdownPctLabel = src.DropdownPctLabel,
+        DropdownPctHex = src.DropdownPctHex,
+        PrimaryPctLabel = src.PrimaryPctLabel,
+        PrimaryPctHex = src.PrimaryPctHex,
+        SecondaryPctLabel = src.SecondaryPctLabel,
+        SecondaryPctHex = src.SecondaryPctHex,
+        PortReport = src.PortReport is null
+            ? null
+            : new PortBoilerplateReport
+            {
+                GameTitle = src.PortReport.GameTitle,
+                PlatformLabel = src.PortReport.PlatformLabel,
+                PortName = src.PortReport.PortName,
+                PortDir = src.PortReport.PortDir,
+                SettingsJsonPath = src.PortReport.SettingsJsonPath,
+                MemcardDir = src.PortReport.MemcardDir,
+                PortLogPath = src.PortReport.PortLogPath,
+                ExePath = src.PortReport.ExePath,
+                VanillaExePath = src.PortReport.VanillaExePath,
+                ModsManifestPath = src.PortReport.ModsManifestPath,
+                GameplayModCount = src.PortReport.GameplayModCount,
+                GameplayModNames = src.PortReport.GameplayModNames.ToList(),
+                LaunchArgs = src.PortReport.LaunchArgs,
+                WiredCount = src.PortReport.WiredCount,
+                TotalCount = src.PortReport.TotalCount,
+                Capabilities = src.PortReport.Capabilities.ToList()
+            },
+        PlatformStrip = src.PlatformStrip.ToList(),
+        PipelineSteps = src.PipelineSteps.ToList(),
+        HeroCards = src.HeroCards.ToList(),
+        Categories = src.Categories.ToList(),
+        ReadabilityRows = src.ReadabilityRows.ToList(),
+        DebtPills = src.DebtPills.ToList(),
+        Units = src.Units.ToList()
+    };
 
     private static readonly HashSet<string> ReferenceSourceExts = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1556,6 +2646,7 @@ public sealed class WorkspaceRegistryService
     {
         var entries = new List<ReferenceLibraryEntry>();
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool cacheDirty = false;
 
         if (Directory.Exists(ReferenceLibraryRoot))
         {
@@ -1581,7 +2672,7 @@ public sealed class WorkspaceRegistryService
                             string subKey = NormalizePathKey(sub);
                             if (seenPaths.Add(subKey))
                             {
-                                entries.Add(InspectReferenceFolder(sub, null, containerHint, null, isLinkedExternal: false));
+                                entries.Add(InspectReferenceFolderCached(sub, null, containerHint, null, isLinkedExternal: false, ref cacheDirty));
                             }
                         }
                         continue;
@@ -1590,29 +2681,187 @@ public sealed class WorkspaceRegistryService
                     string key = NormalizePathKey(dir);
                     if (seenPaths.Add(key))
                     {
-                        entries.Add(InspectReferenceFolder(dir, null, null, null, isLinkedExternal: false));
+                        entries.Add(InspectReferenceFolderCached(dir, null, null, null, isLinkedExternal: false, ref cacheDirty));
                     }
                 }
             }
             catch { }
         }
 
-        GolemWorkspaceConfig config = LoadConfig();
+        GolemWorkspaceConfig config = LoadConfigReadOnly();
         foreach (ReferenceLibraryLinkEntry link in config.ReferenceFolders)
         {
             if (string.IsNullOrWhiteSpace(link.Path)) continue;
             string key = NormalizePathKey(link.Path);
             if (!seenPaths.Add(key)) continue;
 
-            entries.Add(InspectReferenceFolder(
+            entries.Add(InspectReferenceFolderCached(
                 key,
                 string.IsNullOrWhiteSpace(link.Label) ? null : link.Label,
                 string.IsNullOrWhiteSpace(link.Category) ? null : link.Category,
                 string.IsNullOrWhiteSpace(link.Platform) ? null : link.Platform,
-                isLinkedExternal: true));
+                isLinkedExternal: true,
+                ref cacheDirty));
         }
 
+        PruneAndSaveReferenceCache(seenPaths, cacheDirty);
+
         return entries.OrderBy(e => e.Title, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private Dictionary<string, ReferenceScanCacheEntry> EnsureReferenceCacheLoadedUnsafe()
+    {
+        if (_referenceScanCache is not null)
+        {
+            return _referenceScanCache;
+        }
+
+        var loaded = new Dictionary<string, ReferenceScanCacheEntry>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (File.Exists(ReferenceCachePath))
+            {
+                string json = File.ReadAllText(ReferenceCachePath, Encoding.UTF8);
+                List<ReferenceScanCacheEntry>? items = JsonSerializer.Deserialize<List<ReferenceScanCacheEntry>>(json, CompactJsonOptions);
+                if (items is not null)
+                {
+                    foreach (ReferenceScanCacheEntry item in items)
+                    {
+                        if (!string.IsNullOrWhiteSpace(item.Path) && item.Entry is not null)
+                        {
+                            loaded[NormalizePathKey(item.Path)] = item;
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        _referenceScanCache = loaded;
+        return _referenceScanCache;
+    }
+
+    private ReferenceLibraryEntry InspectReferenceFolderCached(
+        string folderPath,
+        string? labelOverride,
+        string? categoryHint,
+        string? platformOverride,
+        bool isLinkedExternal,
+        ref bool cacheDirty)
+    {
+        if (!Directory.Exists(folderPath))
+        {
+            return InspectReferenceFolder(folderPath, labelOverride, categoryHint, platformOverride, isLinkedExternal);
+        }
+
+        string key = NormalizePathKey(folderPath);
+        long writeTicks = 0;
+        int topCount = -1;
+        try
+        {
+            writeTicks = Directory.GetLastWriteTimeUtc(folderPath).Ticks;
+            topCount = Directory.EnumerateFileSystemEntries(folderPath).Count();
+        }
+        catch { }
+
+        lock (_referenceCacheLock)
+        {
+            Dictionary<string, ReferenceScanCacheEntry> cache = EnsureReferenceCacheLoadedUnsafe();
+            if (writeTicks != 0
+                && topCount >= 0
+                && cache.TryGetValue(key, out ReferenceScanCacheEntry? hit)
+                && hit.RootWriteUtcTicks == writeTicks
+                && hit.TopEntryCount == topCount
+                && !hit.Entry.IsMissing
+                && string.Equals(hit.LabelOverride, labelOverride, StringComparison.Ordinal)
+                && string.Equals(hit.CategoryHint, categoryHint, StringComparison.Ordinal)
+                && string.Equals(hit.PlatformOverride, platformOverride, StringComparison.Ordinal)
+                && hit.IsLinkedExternal == isLinkedExternal)
+            {
+                return new ReferenceLibraryEntry
+                {
+                    Title = hit.Entry.Title,
+                    RawFolderName = hit.Entry.RawFolderName,
+                    Platform = hit.Entry.Platform,
+                    Category = hit.Entry.Category,
+                    MaterialType = hit.Entry.MaterialType,
+                    Path = hit.Entry.Path,
+                    UpstreamUrl = hit.Entry.UpstreamUrl,
+                    Summary = hit.Entry.Summary,
+                    SourceFileCount = hit.Entry.SourceFileCount,
+                    SizeBytes = hit.Entry.SizeBytes,
+                    IsLinkedExternal = hit.Entry.IsLinkedExternal,
+                    IsMissing = hit.Entry.IsMissing,
+                    ReadOnlyVanilla = hit.Entry.ReadOnlyVanilla
+                };
+            }
+        }
+
+        ReferenceLibraryEntry inspected = InspectReferenceFolder(folderPath, labelOverride, categoryHint, platformOverride, isLinkedExternal);
+        if (!inspected.IsMissing)
+        {
+            lock (_referenceCacheLock)
+            {
+                Dictionary<string, ReferenceScanCacheEntry> cache = EnsureReferenceCacheLoadedUnsafe();
+                cache[key] = new ReferenceScanCacheEntry
+                {
+                    Path = key,
+                    RootWriteUtcTicks = writeTicks,
+                    TopEntryCount = topCount,
+                    LabelOverride = labelOverride,
+                    CategoryHint = categoryHint,
+                    PlatformOverride = platformOverride,
+                    IsLinkedExternal = isLinkedExternal,
+                    Entry = inspected
+                };
+                cacheDirty = true;
+            }
+        }
+
+        return inspected;
+    }
+
+    private void PruneAndSaveReferenceCache(HashSet<string> activeKeys, bool cacheDirty)
+    {
+        try
+        {
+            string? jsonToWrite = null;
+            lock (_referenceCacheLock)
+            {
+                Dictionary<string, ReferenceScanCacheEntry> cache = EnsureReferenceCacheLoadedUnsafe();
+                List<string> stale = cache.Keys.Where(k => !activeKeys.Contains(k)).ToList();
+                if (stale.Count > 0)
+                {
+                    foreach (string k in stale)
+                    {
+                        cache.Remove(k);
+                    }
+                    cacheDirty = true;
+                }
+
+                if (cacheDirty)
+                {
+                    jsonToWrite = JsonSerializer.Serialize(cache.Values.ToList(), CompactJsonOptions);
+                }
+            }
+
+            if (jsonToWrite is not null)
+            {
+                string? dir = Path.GetDirectoryName(ReferenceCachePath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                string tmp = ReferenceCachePath + ".tmp";
+                File.WriteAllText(tmp, jsonToWrite, Encoding.UTF8);
+                File.Move(tmp, ReferenceCachePath, overwrite: true);
+            }
+        }
+        catch
+        {
+        }
     }
 
     private static readonly Regex RepoSlugParenSuffixRegex = new(
@@ -1665,7 +2914,7 @@ public sealed class WorkspaceRegistryService
 
         string category = NormalizeReferenceCategory(categoryHint) ?? DetectReferenceCategory(folderPath, rawFolderName, title, upstreamUrl, readmeSummary);
         string platform = NormalizeReferencePlatform(platformOverride) ?? DetectReferencePlatform(folderPath, title, upstreamUrl, readmeSummary);
-        string materialType = DetectReferenceMaterialType(folderPath, category, readmeWindow);
+        string materialType = DetectReferenceMaterialType(folderPath, category, rawFolderName, upstreamUrl, readmeWindow);
 
         string summary = !string.IsNullOrWhiteSpace(readmeSummary)
             ? readmeSummary
@@ -1689,7 +2938,7 @@ public sealed class WorkspaceRegistryService
         };
     }
 
-    private static string DetectReferenceMaterialType(string root, string category, string readmeWindow)
+    private static string DetectReferenceMaterialType(string root, string category, string rawFolderName, string? upstreamUrl, string readmeWindow)
     {
         string lowerReadme = (readmeWindow ?? "").ToLowerInvariant();
         bool isSemantic = File.Exists(Path.Combine(root, "semantic_overrides.json"))
@@ -1722,17 +2971,55 @@ public sealed class WorkspaceRegistryService
             || lowerReadme.Contains("byte for byte", StringComparison.Ordinal)
             || lowerReadme.Contains("byte-for-byte", StringComparison.Ordinal)
             || lowerReadme.Contains("identical to the disc", StringComparison.Ordinal)
+            || lowerReadme.Contains("identical to the original", StringComparison.Ordinal)
+            || lowerReadme.Contains("compiled code has been matched", StringComparison.Ordinal)
+            || lowerReadme.Contains("decomp.dev/", StringComparison.Ordinal)
+            || lowerReadme.Contains("decomp.me/", StringComparison.Ordinal)
             || lowerReadme.Contains("sha-1 matches", StringComparison.Ordinal)
             || lowerReadme.Contains("sha1 matches", StringComparison.Ordinal)
             || lowerReadme.Contains("100% matching", StringComparison.Ordinal)
             || Directory.Exists(Path.Combine(root, "src", "nonmatching"))
             || Directory.Exists(Path.Combine(root, "nonmatching"))
             || File.Exists(Path.Combine(root, "objdiff.json"))
+            || File.Exists(Path.Combine(root, "permute.sh"))
+            || File.Exists(Path.Combine(root, "permute_defaults.toml"))
             || File.Exists(Path.Combine(root, "tools", "match.py"))
             || File.Exists(Path.Combine(root, "tools", "objcmp.py"))
             || File.Exists(Path.Combine(root, "config", "sha1sums.txt"))
             || File.Exists(Path.Combine(root, "docs", "pal", "progress.json"))
             || summaryHasMatching);
+
+        bool isLeakedSource = false;
+        bool isOpenSourceEngine = false;
+        if (category == "decomp" && !isSemantic && !isByteMatching)
+        {
+            string metaLower = $"{rawFolderName} {upstreamUrl}".ToLowerInvariant();
+            bool hasDecompMarkers = metaLower.Contains("decomp", StringComparison.Ordinal)
+                || Directory.Exists(Path.Combine(root, "asm"))
+                || File.Exists(Path.Combine(root, "config", "symbol_addrs.txt"));
+
+            if (!hasDecompMarkers)
+            {
+                bool hasTopSln = false;
+                try { hasTopSln = Directory.EnumerateFiles(root, "*.sln", SearchOption.TopDirectoryOnly).Any(); }
+                catch { }
+
+                isLeakedSource = File.Exists(Path.Combine(root, "MSSCCPRJ.SCC"))
+                    || metaLower.Contains("source-full", StringComparison.Ordinal)
+                    || metaLower.Contains("source_full", StringComparison.Ordinal)
+                    || metaLower.Contains("leaked", StringComparison.Ordinal)
+                    || lowerReadme.Contains("leaked source", StringComparison.Ordinal)
+                    || (lowerReadme.Contains("source sdk", StringComparison.Ordinal) && hasTopSln);
+
+                if (!isLeakedSource)
+                {
+                    isOpenSourceEngine = lowerReadme.Contains("drop-in replacement for original engine", StringComparison.Ordinal)
+                        || lowerReadme.Contains("improved version of the", StringComparison.Ordinal)
+                        || lowerReadme.Contains("open-source engine", StringComparison.Ordinal)
+                        || lowerReadme.Contains("open source engine", StringComparison.Ordinal);
+                }
+            }
+        }
 
         return category switch
         {
@@ -1742,6 +3029,8 @@ public sealed class WorkspaceRegistryService
                      : "Decompilation & PC port",
             "decomp" => isByteMatching ? "Byte-matching decompilation"
                      : isSemantic ? "Semantic decompilation"
+                     : isLeakedSource ? "Leaked source code"
+                     : isOpenSourceEngine ? "Open-source engine"
                      : "Decompilation",
             _ => "Reference codebase"
         };
@@ -1988,9 +3277,11 @@ public sealed class WorkspaceRegistryService
         IReadOnlyList<ResolvedProjectRecord> projects,
         string activePlatform,
         string? activeGame,
-        string activeView)
+        string activeView,
+        IReadOnlyList<ReferenceLibraryEntry>? precomputedReferences = null,
+        bool computeLiveModDiffs = true)
     {
-        GolemWorkspaceConfig config = LoadConfig();
+        GolemWorkspaceConfig config = LoadConfigReadOnly();
 
         var toolEntries = toolchain.Tools.Select(t =>
         {
@@ -2006,6 +3297,39 @@ public sealed class WorkspaceRegistryService
                 Version = scan.VersionLabel
             };
         }).ToList();
+
+        foreach (CustomToolchainItem customItem in config.CustomToolchainItems ?? [])
+        {
+            if (string.Equals(customItem.SourceKind, "local", StringComparison.OrdinalIgnoreCase))
+            {
+                bool exists = !string.IsNullOrWhiteSpace(customItem.LocalPath)
+                    && (File.Exists(customItem.LocalPath) || Directory.Exists(customItem.LocalPath));
+                toolEntries.Add(new AiToolchainEntry
+                {
+                    Id = customItem.Id,
+                    Scope = "custom",
+                    Name = customItem.Name,
+                    Required = false,
+                    Status = exists ? ToolchainStatus.DetectedExternal.ToString() : ToolchainStatus.NotInstalled.ToString(),
+                    Path = exists ? customItem.LocalPath : null,
+                    Version = "custom-local"
+                });
+            }
+            else
+            {
+                ToolchainScanResult scan = toolchain.InspectTool(customItem.ToToolDef(), hubRoot);
+                toolEntries.Add(new AiToolchainEntry
+                {
+                    Id = customItem.Id,
+                    Scope = "custom",
+                    Name = customItem.Name,
+                    Required = false,
+                    Status = scan.Status.ToString(),
+                    Path = scan.ResolvedPath,
+                    Version = scan.VersionLabel
+                });
+            }
+        }
 
         var projectEntries = projects.Select(p =>
         {
@@ -2061,6 +3385,9 @@ public sealed class WorkspaceRegistryService
                 PcDeploy = pcDeploy,
                 SemanticDir = p.SemanticDir,
                 PcPortDir = p.PcPortDir,
+                PortLogPath = !string.IsNullOrWhiteSpace(effectivePortDir)
+                    ? PortLogService.ResolveLogPath(effectivePortDir)
+                    : null,
                 RootPath = p.RootPath,
                 ManifestPath = p.ManifestPath,
                 DecompPct = decompVal,
@@ -2073,6 +3400,9 @@ public sealed class WorkspaceRegistryService
                     Timestamp = r.Timestamp,
                     VBlank = r.VBlank,
                     NotePreview = r.NotePreview,
+                    Origin = r.Origin,
+                    RequiresUserInspection = r.RequiresUserInspection,
+                    InspectionReason = r.InspectionReason,
                     UnpackedDir = r.UnpackedDir,
                     ZipSizeBytes = r.ZipSizeBytes,
                     Files = r.Files
@@ -2088,7 +3418,7 @@ public sealed class WorkspaceRegistryService
             };
         }).ToList();
 
-        var refEntries = ScanReferenceLibrary().Select(r => new AiReferenceLibraryEntry
+        var refEntries = (precomputedReferences ?? ScanReferenceLibrary()).Select(r => new AiReferenceLibraryEntry
         {
             Title = r.Title,
             Platform = r.Platform,
@@ -2101,6 +3431,80 @@ public sealed class WorkspaceRegistryService
             ReadOnlyVanilla = r.ReadOnlyVanilla
         }).ToList();
 
+        var blueprintEntries = BlueprintService.ScanBlueprints(BlueprintsRoot).Select(b => new AiBlueprintEntry
+        {
+            Id = b.Id,
+            Title = b.Title,
+            Category = b.Category,
+            Platforms = b.Platforms,
+            Genre = b.Genre,
+            DonorGame = b.DonorGame,
+            Summary = b.Summary,
+            Tags = b.Tags,
+            ChecklistCount = b.Checklist.Count,
+            FilePath = b.FilePath
+        }).ToList();
+
+        var communityPortEntries = config.CommunityPorts.Select(cp => new AiCommunityPortEntry
+        {
+            Id = cp.Id,
+            Title = cp.Title,
+            Platform = cp.Platform,
+            InstallPath = cp.InstallPath,
+            SourceRepoPath = cp.SourceRepoPath,
+            UpstreamUrl = cp.UpstreamUrl,
+            ExeRelativePath = cp.ExeRelativePath,
+            PortTier = cp.PortTier,
+            RecompEngine = cp.RecompEngine,
+            ModLoadDirectory = cp.ModLoadDirectory,
+            AttachedDecompPath = cp.AttachedDecompPath
+        }).ToList();
+
+        var modEntries = config.ModProjects.Select(m =>
+        {
+            ModSnapshotStoreStats snapStats = ModWorkspaceService.GetSnapshotStoreStats(m);
+            int changed = 0;
+            try
+            {
+                ModDiffSummary? diff = computeLiveModDiffs
+                    ? (Directory.Exists(m.VanillaPath) && Directory.Exists(m.ModdedPath) ? ModWorkspaceService.ComputeLiveDiff(m) : null)
+                    : ModWorkspaceService.TryGetCachedLiveDiff(m);
+                changed = diff?.TotalChangedCount ?? 0;
+            }
+            catch { }
+
+            string contractPath = CommunityPortService.GetContractPath(m);
+            return new AiModProjectEntry
+            {
+                Id = m.Id,
+                Title = m.Title,
+                Origin = m.Origin,
+                Platform = m.Platform,
+                Status = m.Status,
+                HoldNote = m.HoldNote,
+                ModOverview = m.ModOverview,
+                BlueprintIds = m.BlueprintIds,
+                CustomScopeNotes = m.CustomScopeNotes,
+                Tags = m.Tags,
+                WorkspaceRoot = m.WorkspaceRoot,
+                VanillaPath = m.VanillaPath,
+                ModdedPath = m.ModdedPath,
+                WorkshopPath = m.WorkshopPath,
+                DecompPath = m.DecompPath,
+                ExeRelativePath = m.ExeRelativePath,
+                UseHardlinks = m.UseHardlinks,
+                ChangedFiles = changed,
+                SnapshotCount = snapStats.SnapshotCount,
+                LastSnapshotUtc = m.LastSnapshotUtc,
+                CommunityPortId = m.CommunityPortId,
+                ModApproach = m.ModApproach,
+                UpstreamPortUrl = m.UpstreamPortUrl,
+                PortSourcePath = m.PortSourcePath,
+                ReferenceSdkPath = m.ReferenceSdkPath,
+                ModContractPath = File.Exists(contractPath) ? contractPath : null
+            };
+        }).ToList();
+
         return new GolemAiContextSnapshot
         {
             SchemaVersion = 1,
@@ -2111,10 +3515,12 @@ public sealed class WorkspaceRegistryService
             SemanticRoot = SemanticRoot,
             PcPortRoot = PcPortRoot,
             ReferenceLibraryRoot = ReferenceLibraryRoot,
+            BlueprintsRoot = BlueprintsRoot,
             VaultRoot = VaultRoot,
             ForAgentsPath = ForAgentsPath,
             HubRoot = hubRoot,
             DefaultWorkspaceRoot = config.DefaultWorkspaceRoot,
+            DownloadToolsAsNeeded = config.DownloadToolsAsNeeded,
             RomSourceFolders = config.RomSourceFolders.Select(r => new AiRomSourceFolderEntry
             {
                 Path = r.Path,
@@ -2136,6 +3542,9 @@ public sealed class WorkspaceRegistryService
             Toolchain = toolEntries,
             Projects = projectEntries,
             ReferenceLibrary = refEntries,
+            Blueprints = blueprintEntries,
+            CommunityPorts = communityPortEntries,
+            Mods = modEntries,
             AgentNotes = new AiAgentNotes
             {
                 SourceOrganization = DefaultSourceOrganizationNote,
@@ -2150,9 +3559,19 @@ public sealed class WorkspaceRegistryService
         IReadOnlyList<ResolvedProjectRecord> projects,
         string activePlatform,
         string? activeGame,
-        string activeView)
+        string activeView,
+        IReadOnlyList<ReferenceLibraryEntry>? precomputedReferences = null,
+        bool computeLiveModDiffs = true)
     {
-        GolemAiContextSnapshot ctx = BuildAiContext(hubRoot, toolchain, projects, activePlatform, activeGame, activeView);
+        GolemAiContextSnapshot ctx = BuildAiContext(
+            hubRoot,
+            toolchain,
+            projects,
+            activePlatform,
+            activeGame,
+            activeView,
+            precomputedReferences,
+            computeLiveModDiffs);
         Directory.CreateDirectory(GolemRoot);
         string tmp = ContextFilePath + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(ctx, JsonOptions) + "\n");
@@ -2163,7 +3582,7 @@ public sealed class WorkspaceRegistryService
     public string BuildAiHandoffPrompt(string hubRoot)
     {
         string exePath = Path.Combine(GolemRoot, "Golem.exe");
-        string userNotes = LoadConfig().LlmNotes?.Trim() ?? "";
+        string userNotes = LoadConfigReadOnly().LlmNotes?.Trim() ?? "";
         string prompt = $$$"""
             # Golem Agent & Working Environment Handshake
 
@@ -2173,11 +3592,12 @@ public sealed class WorkspaceRegistryService
                - `semantic_root`: `{{{SemanticRoot}}}`
                - `pc_port_root`: `{{{PcPortRoot}}}`
                - `reference_library_root`: `{{{ReferenceLibraryRoot}}}` (strictly READ-ONLY vanilla upstream decomps & PC ports for AI lookup)
+               - `blueprints_root`: `{{{BlueprintsRoot}}}` (`blueprints[]` — reusable recomp & PC port boilerplates such as `n64-fps-template`)
                - `vault_root`: `{{{VaultRoot}}}` (gitignored user-local harvest DBs — never commit or share online)
                - `toolchain[]`: exact paths and readiness of every tool
                - `projects[]`: every connected ROM/game with `rom_path`, `pc_install_dir`, `intake_dir`, `pc_deploy`, `semantic_dir`, `pc_port_dir`, `is_disconnected`, and live pipeline progress
                - `reference_library[]`: vanilla upstream reference decomps and PC ports (`read_only_vanilla: true`) you can consult for SDK/struct/renderer patterns
-               - `projects[].bug_reports[]`: auto-unpacked F12 in-game bug reports (`note.txt`, `screenshot.jpg` or `.png`, `state.json`, `settings.json`, `audio_last20s.wav`) — whenever the user asks to "check the bug report", read the unpacked files directly from `unpacked_dir`
+               - `projects[].bug_reports[]`: auto-unpacked F12 in-game bug reports (`note.txt`, `screenshot.jpg` or `.png`, `state.json`, `settings.json`, `audio_last20s.wav`) — whenever the user asks to "check the bug report", read the unpacked files directly from `unpacked_dir`. Autonomous/LLM smoke bundles without `requires_user_inspection: true` + `inspection_reason` are auto-purged; any autonomous report intended for human eyes MUST specify both in `state.json` or `note.txt`.
                - `agent_notes`: standing source-organization rules and any custom user instructions
 
             ## Rules
@@ -2213,6 +3633,7 @@ public sealed class WorkspaceRegistryService
             var providers = PlatformRegistry.CreateDefaultProviders();
 
             PortBugReportService.RunSelfTest();
+            PortLogService.RunSelfTest();
 
             // 1. Auto-detect custom N64 layout (no manifest yet)
             string customN64 = Path.Combine(tempRoot, "CustomN64Game");
@@ -2374,6 +3795,37 @@ public sealed class WorkspaceRegistryService
             if (reconnected != 1 || afterReconnectRecs.Any(r => r.IsRomDisconnected))
             {
                 throw new InvalidOperationException("ReconnectRomsFromFolder failed to restore disconnected ROM.");
+            }
+
+            // 6b. Smart folder scan (non-recursive default vs recursive, plus PC game .bin false-positive guard)
+            string smartRoot = Path.Combine(tempRoot, "SmartCollection");
+            string smartNestedRomDir = Path.Combine(smartRoot, "N64");
+            string smartPcDir = Path.Combine(smartRoot, "MyPcGame");
+            Directory.CreateDirectory(smartNestedRomDir);
+            Directory.CreateDirectory(smartPcDir);
+            File.WriteAllBytes(Path.Combine(smartNestedRomDir, "NestedGame.z64"), new byte[4096]);
+            byte[] smartExe = new byte[128];
+            smartExe[0] = (byte)'M'; smartExe[1] = (byte)'Z';
+            BitConverter.GetBytes(0x40).CopyTo(smartExe, 0x3C);
+            smartExe[0x40] = (byte)'P'; smartExe[0x41] = (byte)'E';
+            BitConverter.GetBytes((ushort)0x014C).CopyTo(smartExe, 0x44);
+            File.WriteAllBytes(Path.Combine(smartPcDir, "MyPcGame.exe"), smartExe);
+            File.WriteAllBytes(Path.Combine(smartPcDir, "assets.bin"), new byte[2 * 1024 * 1024]);
+
+            SmartGameFolderScanResult nonRecSmart = ScanGamesFolderSmart(smartRoot, recursiveOverride: false);
+            if (nonRecSmart.RomCandidates.Count != 0 || nonRecSmart.PcGameCandidates.Count != 0 || !nonRecSmart.HadSubdirectories)
+            {
+                throw new InvalidOperationException(
+                    $"Non-recursive smart scan expected 0 top-level candidates and HadSubdirectories=true, got rom={nonRecSmart.RomCandidates.Count}, pc={nonRecSmart.PcGameCandidates.Count}, subdirs={nonRecSmart.HadSubdirectories}.");
+            }
+            SmartGameFolderScanResult recSmart = ScanGamesFolderSmart(smartRoot, recursiveOverride: true);
+            if (recSmart.RomCandidates.Count != 1
+                || recSmart.RomCandidates[0].RomName != "NestedGame"
+                || recSmart.PcGameCandidates.Count != 1
+                || recSmart.PcGameCandidates[0].Title != "MyPcGame")
+            {
+                throw new InvalidOperationException(
+                    $"Recursive smart scan failed: roms={recSmart.RomCandidates.Count}, pcs={recSmart.PcGameCandidates.Count}.");
             }
 
             // 7. Reference Library discovery (local vanilla decomp + externally linked PC port)

@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using DecompObserver.Models;
 using DecompObserver.Services;
 
@@ -11,16 +13,20 @@ namespace DecompObserver.Views;
 
 public partial class HomeWorkspaceView : UserControl
 {
-    private const string TableColumns = "*,112,104,196,216";
+    private const string TableColumns = "*,112,104,196,232";
 
     public const string SubTabAll = "all";
     public const string SubTabDecomps = "decomps";
     public const string SubTabPcPorts = "pcports";
 
     private readonly List<(string PlatformId, GameCanvasSnapshot Snap)> _allProjects = [];
+    private readonly List<CommunityPortEntry> _communityPorts = [];
     private readonly List<string> _renderedTitles = [];
     private readonly ToolchainManagerService _toolchain = new();
-    private string _subTab = SubTabAll;
+    private WorkspaceRegistryService? _registry;
+    private IReadOnlyList<ReferenceLibraryEntry> _referenceEntries = [];
+    private IReadOnlyList<ResolvedProjectRecord> _resolvedProjects = [];
+    private string _subTab = SubTabDecomps;
     private string _hubRoot = "";
     private Action<string, string, string>? _onGameSelected;
     private Action<string>? _onOpenToolchain;
@@ -28,12 +34,20 @@ public partial class HomeWorkspaceView : UserControl
     private Action<GameCanvasSnapshot>? _onReconnectRom;
     private Action<GameCanvasSnapshot>? _onDeleteRom;
     private Action<GameCanvasSnapshot>? _onViewInExplorer;
+    private Action<GameCanvasSnapshot>? _onPrepareMod;
+    private Action? _onCommunityPortsChanged;
+    private Action<CommunityPortEntry>? _onCreateModFromCommunityPort;
+    private CommunityPortInspection? _pendingCommunityInspection;
     private string _missingDepsTargetScope = "shared";
     private (string TargetScope, IReadOnlyList<ToolchainToolDef> Missing)? _cachedMissingDeps;
+    private bool _downloadToolsAsNeeded = true;
     private string? _lastMissingDepsSignature;
     private string? _lastRenderSignature;
     private string _sortMode = "alphabet";
     private bool _sortAscending = true;
+    private bool _overlayOnlyMode;
+
+    public event Action? CommunityPortModalClosed;
 
     public string ActiveSubTab => _subTab;
     public string SortMode => _sortMode;
@@ -59,7 +73,14 @@ public partial class HomeWorkspaceView : UserControl
         Action<GameCanvasSnapshot>? onReconnectRom = null,
         (string TargetScope, IReadOnlyList<ToolchainToolDef> Missing)? precomputedMissingDeps = null,
         Action<GameCanvasSnapshot>? onDeleteRom = null,
-        Action<GameCanvasSnapshot>? onViewInExplorer = null)
+        Action<GameCanvasSnapshot>? onViewInExplorer = null,
+        Action<GameCanvasSnapshot>? onPrepareMod = null,
+        bool downloadToolsAsNeeded = true,
+        WorkspaceRegistryService? registry = null,
+        IReadOnlyList<ReferenceLibraryEntry>? referenceEntries = null,
+        IReadOnlyList<ResolvedProjectRecord>? resolvedProjects = null,
+        Action? onCommunityPortsChanged = null,
+        Action<CommunityPortEntry>? onCreateModFromCommunityPort = null)
     {
         _subTab = NormalizeSubTab(subTab);
         _hubRoot = hubRoot;
@@ -69,8 +90,21 @@ public partial class HomeWorkspaceView : UserControl
         _onReconnectRom = onReconnectRom;
         _onDeleteRom = onDeleteRom;
         _onViewInExplorer = onViewInExplorer;
+        _onPrepareMod = onPrepareMod;
         _cachedMissingDeps = precomputedMissingDeps;
+        _downloadToolsAsNeeded = downloadToolsAsNeeded;
+        _registry = registry;
+        _referenceEntries = referenceEntries ?? [];
+        _resolvedProjects = resolvedProjects ?? [];
+        _onCommunityPortsChanged = onCommunityPortsChanged;
+        _onCreateModFromCommunityPort = onCreateModFromCommunityPort;
         _allProjects.Clear();
+        _communityPorts.Clear();
+
+        if (_registry is not null)
+        {
+            _communityPorts.AddRange(CommunityPortService.GetCommunityPorts(_registry));
+        }
 
         foreach (string plat in new[] { PlatformIds.N64, PlatformIds.Pc, PlatformIds.Ps1, PlatformIds.Ps2 })
         {
@@ -87,9 +121,8 @@ public partial class HomeWorkspaceView : UserControl
     public static string NormalizeSubTab(string? raw)
         => (raw ?? "").Trim().ToLowerInvariant() switch
         {
-            "decomps" or "projects:decomps" => SubTabDecomps,
             "pcports" or "pc_ports" or "ports" or "projects:pcports" => SubTabPcPorts,
-            _ => SubTabAll
+            _ => SubTabDecomps
         };
 
     public static bool IsDecompComplete(GameCanvasSnapshot snap)
@@ -110,6 +143,16 @@ public partial class HomeWorkspaceView : UserControl
         var info = GetPcPortInfo(platId, snap);
         return !info.IsNativePc && info.Percent > 0.0 && info.Percent < 99.95;
     }
+
+    public static bool IsLaunchableNativePc(string platId, GameCanvasSnapshot snap)
+        => string.Equals(platId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase)
+            && !snap.IsRomDisconnected
+            && PortWorkspaceView.ResolveLaunchableExePath(snap) is not null;
+
+    public static bool IsInPcPortsList(string platId, GameCanvasSnapshot snap)
+        => IsPcPortComplete(platId, snap)
+            || string.Equals(platId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase)
+            || IsPcPortStarted(platId, snap);
 
     public void SetSortMode(string mode, bool? ascending = null)
     {
@@ -196,17 +239,6 @@ public partial class HomeWorkspaceView : UserControl
         }
         _lastRenderSignature = renderSig;
 
-        if (_subTab == SubTabDecomps)
-        {
-            RenderDecompsCardView();
-            return;
-        }
-        if (_subTab == SubTabPcPorts)
-        {
-            RenderPcPortsCardView();
-            return;
-        }
-
         CardsScrollViewer.IsVisible = false;
         RenderProjectRows();
     }
@@ -214,11 +246,9 @@ public partial class HomeWorkspaceView : UserControl
     private string BuildRenderSignature()
     {
         var sb = new System.Text.StringBuilder(1024);
-        sb.Append(_subTab).Append('|');
-        if (_subTab == SubTabAll)
-        {
-            sb.Append(_sortMode).Append('|').Append(_sortAscending ? '1' : '0').Append('|');
-        }
+        sb.Append(_subTab).Append('|')
+          .Append(_sortMode).Append('|')
+          .Append(_sortAscending ? '1' : '0').Append('|');
 
         sb.Append(_allProjects.Count);
         foreach ((string platId, GameCanvasSnapshot snap) in _allProjects)
@@ -233,12 +263,27 @@ public partial class HomeWorkspaceView : UserControl
               .Append(snap.Title).Append('|')
               .Append(snap.IsRomDisconnected ? '1' : '0').Append('|')
               .Append(sizeBytes).Append('|')
+              .Append(snap.IsCodeSizeEstimated ? '1' : '0').Append('|')
               .Append(decompPct.ToString("0.###")).Append('|').Append(decompVal).Append('|').Append(decompHex).Append('|')
               .Append(cleanPct.ToString("0.###")).Append('|').Append(cleanVal).Append('|').Append(cleanHex).Append('|')
               .Append(isNativePc ? '1' : '0').Append('|')
               .Append(portPct.ToString("0.###")).Append('|').Append(portVal).Append('|').Append(portHex).Append('|')
               .Append(portMeta ?? "").Append('|')
+              .Append(PortWorkspaceView.ResolveLaunchableExePath(snap) ?? "").Append('|')
               .Append(snap.StatusBadge);
+        }
+        if (_subTab == SubTabPcPorts)
+        {
+            sb.Append("\nCP:").Append(_communityPorts.Count);
+            foreach (CommunityPortEntry cp in _communityPorts)
+            {
+                sb.Append('\n')
+                  .Append(cp.Id).Append('|')
+                  .Append(cp.Title).Append('|')
+                  .Append(cp.Platform).Append('|')
+                  .Append(cp.PortTier).Append('|')
+                  .Append(cp.AttachedDecompPath ?? "");
+            }
         }
         return sb.ToString();
     }
@@ -249,15 +294,22 @@ public partial class HomeWorkspaceView : UserControl
         ProjectsRowsPanel.Children.Clear();
         _renderedTitles.Clear();
 
-        List<(string PlatformId, GameCanvasSnapshot Snap)> filtered = SortProjects(_allProjects).ToList();
+        bool showCommunityRows = _subTab == SubTabPcPorts && _communityPorts.Count > 0;
+        IEnumerable<(string PlatformId, GameCanvasSnapshot Snap)> scopedProjects = _subTab == SubTabPcPorts
+            ? _allProjects.Where(x => IsInPcPortsList(x.PlatformId, x.Snap))
+            : _allProjects;
+
+        List<(string PlatformId, GameCanvasSnapshot Snap)> filtered = SortProjects(scopedProjects).ToList();
         foreach (var item in filtered)
         {
             _renderedTitles.Add(item.Snap.Title);
         }
 
-        if (filtered.Count == 0)
+        if (filtered.Count == 0 && !showCommunityRows)
         {
-            EmptyStateTitleText.Text = "No games connected yet";
+            EmptyStateTitleText.Text = _subTab == SubTabPcPorts
+                ? "No PC ports started or connected yet"
+                : "No games connected yet";
             EmptyStateBorder.IsVisible = true;
             ProjectsTableBorder.IsVisible = false;
             CardsScrollViewer.IsVisible = false;
@@ -379,15 +431,22 @@ public partial class HomeWorkspaceView : UserControl
             rowGrid.Children.Add(consoleCell);
 
             // Col 2: Size
+            string sizeLabel = sizeBytes > 0
+                ? (snap.IsCodeSizeEstimated ? $"~{FormatBytes(sizeBytes)}" : FormatBytes(sizeBytes))
+                : "—";
             var sizeTb = new TextBlock
             {
-                Text = sizeBytes > 0 ? FormatBytes(sizeBytes) : "—",
+                Text = sizeLabel,
                 FontSize = 12,
                 FontWeight = FontWeight.Medium,
                 Foreground = sizeBytes > 0 ? sizeBrush : emptyDashBrush,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
             };
+            if (snap.IsCodeSizeEstimated && sizeBytes > 0)
+            {
+                ToolTip.SetTip(sizeTb, $"Estimated game code size ({snap.CodeSizeEstimateNote ?? "binary scan"}) — updates to exact measured size once decomp begins");
+            }
             var sizeCell = new Border
             {
                 BorderBrush = cellDividerBrush,
@@ -498,15 +557,60 @@ public partial class HomeWorkspaceView : UserControl
                     ev.Handled = true;
                     _onGameSelected?.Invoke(capturedPlat, capturedTitle, MainWindow.ViewPcPort);
                 };
-                Grid.SetColumn(portCellBtn, 4);
-                rowGrid.Children.Add(portCellBtn);
+
+                if (_subTab == SubTabPcPorts && isNativePc && !snap.IsRomDisconnected)
+                {
+                    string? exePath = PortWorkspaceView.ResolveLaunchableExePath(snap);
+                    GameCanvasSnapshot capturedSnap = snap;
+                    var launchBtn = new Button
+                    {
+                        Classes = { "primaryPillBtn" },
+                        Content = "Launch Vanilla",
+                        Background = ParseBrush("#065F46", "#065F46"),
+                        BorderBrush = ParseBrush("#10B981", "#10B981"),
+                        Foreground = ParseBrush("#6EE7B7", "#6EE7B7"),
+                        MinHeight = 24,
+                        Padding = new Thickness(9, 2),
+                        FontSize = 11,
+                        IsEnabled = exePath is not null,
+                        Opacity = exePath is not null ? 1.0 : 0.45,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    ToolTip.SetTip(launchBtn, exePath is not null
+                        ? $"Launch Vanilla ({exePath})"
+                        : "No launchable executable found for this PC game");
+                    launchBtn.Click += (_, ev) =>
+                    {
+                        ev.Handled = true;
+                        PortWorkspaceView.TryLaunchGameExecutable(capturedSnap);
+                    };
+
+                    var nativeCell = new Grid
+                    {
+                        ColumnDefinitions = new ColumnDefinitions("Auto,8,Auto"),
+                        Margin = new Thickness(12, 8),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    portCellBtn.Padding = new Thickness(0);
+                    Grid.SetColumn(portCellBtn, 0);
+                    Grid.SetColumn(launchBtn, 2);
+                    nativeCell.Children.Add(portCellBtn);
+                    nativeCell.Children.Add(launchBtn);
+                    Grid.SetColumn(nativeCell, 4);
+                    rowGrid.Children.Add(nativeCell);
+                }
+                else
+                {
+                    Grid.SetColumn(portCellBtn, 4);
+                    rowGrid.Children.Add(portCellBtn);
+                }
             }
 
             var rowSurface = new Border
             {
                 Classes = { "projectRowSurface" },
                 BorderBrush = rowDividerBrush,
-                BorderThickness = i == filtered.Count - 1 ? new Thickness(0) : new Thickness(0, 0, 0, 1),
+                BorderThickness = (i == filtered.Count - 1 && !showCommunityRows) ? new Thickness(0) : new Thickness(0, 0, 0, 1),
                 Child = rowGrid
             };
             if (snap.IsRomDisconnected)
@@ -524,10 +628,524 @@ public partial class HomeWorkspaceView : UserControl
                 Content = rowSurface,
                 ContextMenu = BuildProjectContextMenu(platId, snap)
             };
-            ToolTip.SetTip(btn, $"Open {snap.Title} ({platLabel}) Decomp");
-            btn.Click += (_, _) => _onGameSelected?.Invoke(capturedPlat, capturedTitle, MainWindow.ViewObserver);
+            bool isPcPortsTab = _subTab == SubTabPcPorts;
+            ToolTip.SetTip(btn, isPcPortsTab
+                ? $"Open {snap.Title} ({platLabel}) PC Port"
+                : $"Open {snap.Title} ({platLabel}) Decomp");
+            btn.Click += (_, _) => _onGameSelected?.Invoke(
+                capturedPlat,
+                capturedTitle,
+                isPcPortsTab ? MainWindow.ViewPcPort : MainWindow.ViewObserver);
             ProjectsRowsPanel.Children.Add(btn);
         }
+
+        if (showCommunityRows)
+        {
+            List<CommunityPortEntry> sortedCommunity = _communityPorts
+                .OrderBy(p => p.Title, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            for (int c = 0; c < sortedCommunity.Count; c++)
+            {
+                CommunityPortEntry cp = sortedCommunity[c];
+                _renderedTitles.Add(cp.Title);
+                bool isAlt = (filtered.Count + c) % 2 == 1;
+                bool isLast = c == sortedCommunity.Count - 1;
+                ProjectsRowsPanel.Children.Add(BuildCommunityPortRow(cp, isAlt, isLast));
+            }
+        }
+    }
+
+    private Button BuildCommunityPortRow(CommunityPortEntry port, bool isAlt, bool isLast)
+    {
+        IBrush cellDividerBrush = ParseBrush("#1E2230", "#1E2230");
+        IBrush rowDividerBrush = ParseBrush("#1D202C", "#1D202C");
+        IBrush titleBrush = ParseBrush("#F8FAFC", "#F8FAFC");
+        IBrush mutedBrush = ParseBrush("#64748B", "#64748B");
+
+        var rowGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions(TableColumns),
+            MinHeight = 46
+        };
+
+        bool isSdk = string.Equals(port.PortTier, CommunityPortTierIds.OfficialSdk, StringComparison.OrdinalIgnoreCase);
+        string plat = (port.Platform ?? PlatformIds.Pc).ToUpperInvariant();
+        string badgeBg = port.Platform?.ToLowerInvariant() switch
+        {
+            PlatformIds.N64 => "#DC2626",
+            PlatformIds.Ps2 => "#2563EB",
+            PlatformIds.Ps1 => "#9333EA",
+            "xbox" => "#059669",
+            PlatformIds.Pc => "#16A34A",
+            _ => "#475569"
+        };
+
+        // Col 0: Title + Official Mod SDK / Bare Recomp badge
+        var leftStack = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        leftStack.Children.Add(new TextBlock
+        {
+            Text = port.Title,
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = titleBrush,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        leftStack.Children.Add(new Border
+        {
+            Background = ParseBrush(isSdk ? "#0D2B2A" : "#2E1F0B", "#0D2B2A"),
+            BorderBrush = ParseBrush(isSdk ? "#14B8A6" : "#F59E0B", "#14B8A6"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = isSdk ? "Mod SDK" : "Bare Recomp",
+                FontSize = 10,
+                FontWeight = FontWeight.Bold,
+                Foreground = ParseBrush(isSdk ? "#2DD4BF" : "#FBBF24", "#2DD4BF")
+            }
+        });
+
+        var titleInner = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), VerticalAlignment = VerticalAlignment.Center };
+        var strip = new Border
+        {
+            Width = 3,
+            Height = 20,
+            CornerRadius = new CornerRadius(1.5),
+            Background = ParseBrush(isSdk ? "#14B8A6" : "#F59E0B", "#14B8A6"),
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(leftStack, 1);
+        titleInner.Children.Add(strip);
+        titleInner.Children.Add(leftStack);
+
+        var titleCell = new Border
+        {
+            BorderBrush = cellDividerBrush,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(14, 8, 12, 8),
+            Child = titleInner
+        };
+        Grid.SetColumn(titleCell, 0);
+        rowGrid.Children.Add(titleCell);
+
+        // Col 1: Console
+        var consoleCell = new Border
+        {
+            BorderBrush = cellDividerBrush,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(10, 8),
+            Child = new Border
+            {
+                Background = ParseBrush(badgeBg, "#475569"),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(9, 2.5),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = plat,
+                    FontSize = 10.5,
+                    FontWeight = FontWeight.ExtraBold,
+                    Foreground = ParseBrush("#FFFFFF", "#FFFFFF"),
+                    LetterSpacing = 0.4
+                }
+            }
+        };
+        Grid.SetColumn(consoleCell, 1);
+        rowGrid.Children.Add(consoleCell);
+
+        // Col 2: Size / Origin
+        var sizeCell = new Border
+        {
+            BorderBrush = cellDividerBrush,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(12, 8),
+            Child = new TextBlock
+            {
+                Text = "Community",
+                FontSize = 11.5,
+                FontWeight = FontWeight.Medium,
+                Foreground = mutedBrush,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        Grid.SetColumn(sizeCell, 2);
+        rowGrid.Children.Add(sizeCell);
+
+        // Col 3: Attached Decomp / Reference SDK
+        string sdkText = !string.IsNullOrWhiteSpace(port.AttachedDecompPath)
+            ? $"SDK: {System.IO.Path.GetFileName(port.AttachedDecompPath.TrimEnd(System.IO.Path.DirectorySeparatorChar))}"
+            : "No SDK attached";
+        var decompCell = new Border
+        {
+            BorderBrush = cellDividerBrush,
+            BorderThickness = new Thickness(0, 0, 1, 0),
+            Padding = new Thickness(12, 8),
+            Child = new TextBlock
+            {
+                Text = sdkText,
+                FontSize = 11.5,
+                FontWeight = FontWeight.Medium,
+                Foreground = !string.IsNullOrWhiteSpace(port.AttachedDecompPath)
+                    ? ParseBrush("#60A5FA", "#60A5FA")
+                    : mutedBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        Grid.SetColumn(decompCell, 3);
+        rowGrid.Children.Add(decompCell);
+
+        // Col 4: Community badge + '+ Mod' spawn button
+        CommunityPortEntry capturedPort = port;
+        var communityPill = new Border
+        {
+            Background = ParseBrush("#0F2419", "#0F2419"),
+            BorderBrush = ParseBrush("#166534", "#166534"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(9, 3),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = "Community",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = ParseBrush("#4ADE80", "#4ADE80")
+            }
+        };
+
+        var createModBtn = new Button
+        {
+            Classes = { "primaryPillBtn" },
+            Background = ParseBrush("#6D28D9", "#6D28D9"),
+            BorderBrush = ParseBrush("#A855F7", "#A855F7"),
+            Content = "+ Mod",
+            MinHeight = 24,
+            Padding = new Thickness(10, 2),
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        ToolTip.SetTip(createModBtn, $"Create a new mod workspace targeting {port.Title}");
+        createModBtn.Click += (_, ev) =>
+        {
+            ev.Handled = true;
+            _onCreateModFromCommunityPort?.Invoke(capturedPort);
+        };
+
+        var portCell = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,8,Auto"),
+            Margin = new Thickness(12, 8),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(communityPill, 0);
+        Grid.SetColumn(createModBtn, 2);
+        portCell.Children.Add(communityPill);
+        portCell.Children.Add(createModBtn);
+        Grid.SetColumn(portCell, 4);
+        rowGrid.Children.Add(portCell);
+
+        var rowSurface = new Border
+        {
+            Classes = { "projectRowSurface" },
+            BorderBrush = rowDividerBrush,
+            BorderThickness = isLast ? new Thickness(0) : new Thickness(0, 0, 0, 1),
+            Child = rowGrid
+        };
+        if (isAlt) rowSurface.Classes.Add("alt");
+
+        var menuItems = new List<MenuItem>();
+        var modItem = new MenuItem { Header = "Create New Mod…" };
+        modItem.Click += (_, _) => _onCreateModFromCommunityPort?.Invoke(capturedPort);
+        menuItems.Add(modItem);
+
+        var launchItem = new MenuItem { Header = "Launch Port (Vanilla)" };
+        launchItem.Click += (_, _) => LaunchCommunityPort(capturedPort);
+        menuItems.Add(launchItem);
+
+        var openFolderItem = new MenuItem { Header = "Open Port Folder" };
+        openFolderItem.Click += (_, _) => OpenFolderSafe(capturedPort.InstallPath);
+        menuItems.Add(openFolderItem);
+
+        if (!string.IsNullOrWhiteSpace(capturedPort.UpstreamUrl))
+        {
+            var upstreamItem = new MenuItem { Header = "Open Upstream GitHub" };
+            upstreamItem.Click += (_, _) => OpenUrlSafe(capturedPort.UpstreamUrl!);
+            menuItems.Add(upstreamItem);
+        }
+
+        menuItems.Add(new MenuItem { Header = "-" });
+        var removeItem = new MenuItem { Header = "Remove Community Port" };
+        removeItem.Click += (_, _) =>
+        {
+            if (_registry is not null && CommunityPortService.RemoveCommunityPort(_registry, capturedPort.Id))
+            {
+                _onCommunityPortsChanged?.Invoke();
+            }
+        };
+        menuItems.Add(removeItem);
+
+        var rowBtn = new Button
+        {
+            Classes = { "projectRowBtn" },
+            Content = rowSurface,
+            ContextMenu = new ContextMenu { ItemsSource = menuItems }
+        };
+        ToolTip.SetTip(rowBtn, $"{port.Title} ({(isSdk ? "Official Mod SDK" : "Bare-Bones Recomp")}) — click to create a Mod");
+        rowBtn.Click += (_, _) => _onCreateModFromCommunityPort?.Invoke(capturedPort);
+        return rowBtn;
+    }
+
+    public void SetOverlayOnlyMode(bool overlayOnly)
+    {
+        _overlayOnlyMode = overlayOnly;
+        if (overlayOnly)
+        {
+            MissingDepsBannerBtn.IsVisible = false;
+            EmptyStateBorder.IsVisible = false;
+            ProjectsTableBorder.IsVisible = false;
+            CardsScrollViewer.IsVisible = false;
+        }
+    }
+
+    public void BindForCommunityPortModal(
+        WorkspaceRegistryService registry,
+        IReadOnlyList<ReferenceLibraryEntry> referenceEntries,
+        IReadOnlyList<ResolvedProjectRecord> resolvedProjects,
+        Action onCommunityPortsChanged)
+    {
+        _registry = registry;
+        _referenceEntries = referenceEntries;
+        _resolvedProjects = resolvedProjects;
+        _onCommunityPortsChanged = onCommunityPortsChanged;
+    }
+
+    public async Task TriggerConnectCommunityPortAsync()
+    {
+        string? folder = await PickFolderAsync("Select Community Port or Recomp Folder");
+        if (string.IsNullOrWhiteSpace(folder) && _overlayOnlyMode)
+        {
+            IsVisible = false;
+            CommunityPortModalClosed?.Invoke();
+            return;
+        }
+        OpenCommunityPortModal(folder);
+    }
+
+    private void OpenCommunityPortModal(string? folderPath)
+    {
+        CommunityPortErrorText.IsVisible = false;
+        CommunityPortErrorText.Text = "";
+        _pendingCommunityInspection = null;
+
+        if (!string.IsNullOrWhiteSpace(folderPath) && Directory.Exists(folderPath))
+        {
+            CommunityPortInspection insp = CommunityPortService.InspectPortFolder(folderPath, _referenceEntries, _resolvedProjects);
+            _pendingCommunityInspection = insp;
+            CommunityPortPathBox.Text = insp.RootPath;
+            CommunityPortTitleBox.Text = insp.SuggestedTitle;
+            CommunityPortPlatformCombo.SelectedIndex = insp.SuggestedPlatform switch
+            {
+                PlatformIds.N64 => 1,
+                PlatformIds.Ps1 => 2,
+                "xbox" => 3,
+                PlatformIds.Pc => 4,
+                _ => 0
+            };
+            CommunityPortTierCombo.SelectedIndex = insp.SuggestedTier == CommunityPortTierIds.OfficialSdk ? 0 : 1;
+            CommunityPortModDirBox.Text = insp.DetectedModLoadDir ?? "";
+            CommunityPortUpstreamBox.Text = insp.DetectedUpstreamUrl ?? "";
+            CommunityPortSourceBox.Text = insp.DetectedSourceRepoPath ?? "";
+            CommunityPortSdkBox.Text = insp.MatchedDecompPath ?? "";
+            CommunityPortInspectText.Text = insp.Notes.Count > 0
+                ? string.Join(" · ", insp.Notes)
+                : "Folder inspected — adjust details if needed.";
+        }
+        else
+        {
+            CommunityPortPathBox.Text = folderPath ?? "";
+            CommunityPortTitleBox.Text = "";
+            CommunityPortPlatformCombo.SelectedIndex = 0;
+            CommunityPortTierCombo.SelectedIndex = 0;
+            CommunityPortModDirBox.Text = "";
+            CommunityPortUpstreamBox.Text = "";
+            CommunityPortSourceBox.Text = "";
+            CommunityPortSdkBox.Text = "";
+            CommunityPortInspectText.Text = "Select the compiled port release folder or recomp directory.";
+        }
+
+        if (_overlayOnlyMode)
+        {
+            IsVisible = true;
+            SetOverlayOnlyMode(true);
+        }
+        CommunityPortModalOverlay.IsVisible = true;
+    }
+
+    private async void OnBrowseCommunityPortFolderClicked(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await PickFolderAsync("Select Community Port / Recomp Folder");
+        if (!string.IsNullOrWhiteSpace(folder))
+        {
+            OpenCommunityPortModal(folder);
+        }
+    }
+
+    private async void OnBrowseCommunityPortSourceClicked(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await PickFolderAsync("Select Community Port Source Repo");
+        if (!string.IsNullOrWhiteSpace(folder))
+        {
+            CommunityPortSourceBox.Text = folder;
+        }
+    }
+
+    private async void OnBrowseCommunityPortSdkClicked(object? sender, RoutedEventArgs e)
+    {
+        string? folder = await PickFolderAsync("Select Matching Decomp or Reference Folder");
+        if (!string.IsNullOrWhiteSpace(folder))
+        {
+            CommunityPortSdkBox.Text = folder;
+        }
+    }
+
+    private void OnCommunityPortCancelClicked(object? sender, RoutedEventArgs e)
+    {
+        CommunityPortModalOverlay.IsVisible = false;
+        if (_overlayOnlyMode)
+        {
+            IsVisible = false;
+        }
+        CommunityPortModalClosed?.Invoke();
+    }
+
+    private void OnCommunityPortSaveClicked(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_registry is null)
+            {
+                throw new InvalidOperationException("Workspace registry is not initialized.");
+            }
+            string path = (CommunityPortPathBox.Text ?? "").Trim();
+            string title = (CommunityPortTitleBox.Text ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            {
+                throw new InvalidOperationException("Please choose an existing port or recomp folder.");
+            }
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                throw new InvalidOperationException("Please enter a title for the community port.");
+            }
+
+            CommunityPortInspection insp = _pendingCommunityInspection is not null
+                && string.Equals(_pendingCommunityInspection.RootPath, System.IO.Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)
+                ? _pendingCommunityInspection
+                : CommunityPortService.InspectPortFolder(path, _referenceEntries, _resolvedProjects);
+
+            string plat = (CommunityPortPlatformCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? insp.SuggestedPlatform;
+            string tier = (CommunityPortTierCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? insp.SuggestedTier;
+            string upstream = (CommunityPortUpstreamBox.Text ?? "").Trim();
+            string modLoadDir = (CommunityPortModDirBox.Text ?? "").Trim();
+            string srcRepo = (CommunityPortSourceBox.Text ?? "").Trim();
+            string sdkPath = (CommunityPortSdkBox.Text ?? "").Trim();
+
+            ModSdkContract? contract = tier == CommunityPortTierIds.OfficialSdk
+                ? (insp.DefaultContract ?? CommunityPortService.CreateDefaultContractForMod(title, title, upstream, modLoadDir))
+                : null;
+            if (contract is not null)
+            {
+                contract.PortName = title;
+                if (!string.IsNullOrWhiteSpace(upstream)) contract.UpstreamUrl = upstream;
+                if (!string.IsNullOrWhiteSpace(modLoadDir))
+                {
+                    contract.ModRootInGame = $"{modLoadDir.Trim('/', '\\')}/{{mod_id}}";
+                }
+            }
+
+            var entry = new CommunityPortEntry
+            {
+                Title = title,
+                Platform = plat,
+                InstallPath = path,
+                SourceRepoPath = string.IsNullOrWhiteSpace(srcRepo) ? null : srcRepo,
+                UpstreamUrl = string.IsNullOrWhiteSpace(upstream) ? null : upstream,
+                ExeRelativePath = insp.DetectedExeRelative,
+                PortTier = tier,
+                RecompEngine = insp.DetectedEngine,
+                ModLoadDirectory = string.IsNullOrWhiteSpace(modLoadDir) ? insp.DetectedModLoadDir : modLoadDir,
+                AttachedDecompPath = string.IsNullOrWhiteSpace(sdkPath) ? null : sdkPath,
+                DefaultContract = contract
+            };
+
+            CommunityPortService.SaveCommunityPort(_registry, entry);
+            CommunityPortModalOverlay.IsVisible = false;
+            if (_overlayOnlyMode)
+            {
+                IsVisible = false;
+            }
+            _onCommunityPortsChanged?.Invoke();
+            CommunityPortModalClosed?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            CommunityPortErrorText.Text = ex.Message;
+            CommunityPortErrorText.IsVisible = true;
+        }
+    }
+
+    private async Task<string?> PickFolderAsync(string title)
+    {
+        TopLevel? top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null) return null;
+        IReadOnlyList<IStorageFolder> picked = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = title,
+            AllowMultiple = false
+        });
+        return picked.FirstOrDefault()?.TryGetLocalPath();
+    }
+
+    private static void LaunchCommunityPort(CommunityPortEntry port)
+    {
+        try
+        {
+            string? exeRel = port.ExeRelativePath ?? ModWorkspaceService.TryFindRecommendedExeRelative(port.InstallPath, port.Title);
+            if (string.IsNullOrWhiteSpace(exeRel)) return;
+            string full = System.IO.Path.Combine(port.InstallPath, exeRel.Replace('/', System.IO.Path.DirectorySeparatorChar));
+            if (!File.Exists(full)) return;
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = full,
+                WorkingDirectory = System.IO.Path.GetDirectoryName(full) ?? port.InstallPath,
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    private static void OpenFolderSafe(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path)) return;
+        try { Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"\"{path}\"", UseShellExecute = true }); } catch { }
+    }
+
+    private static void OpenUrlSafe(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); } catch { }
     }
 
     private void RenderDecompsCardView()
@@ -578,6 +1196,11 @@ public partial class HomeWorkspaceView : UserControl
             .OrderBy(x => x.Snap.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        List<(string PlatformId, GameCanvasSnapshot Snap)> nativePc = _allProjects
+            .Where(x => string.Equals(x.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x.Snap.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         List<(string PlatformId, GameCanvasSnapshot Snap)> started = _allProjects
             .Where(x => IsPcPortStarted(x.PlatformId, x.Snap))
             .OrderByDescending(x => GetPcPortInfo(x.PlatformId, x.Snap).Percent)
@@ -585,6 +1208,7 @@ public partial class HomeWorkspaceView : UserControl
             .ToList();
 
         foreach (var x in completed) _renderedTitles.Add(x.Snap.Title);
+        foreach (var x in nativePc) _renderedTitles.Add(x.Snap.Title);
         foreach (var x in started) _renderedTitles.Add(x.Snap.Title);
 
         CardsSectionsPanel.Children.Add(BuildCardSection(
@@ -592,6 +1216,15 @@ public partial class HomeWorkspaceView : UserControl
             "#10B981",
             completed.Select(x => BuildPcPortCard(x.PlatformId, x.Snap, isComplete: true)),
             "No 100% complete PC ports yet."));
+
+        if (nativePc.Count > 0)
+        {
+            CardsSectionsPanel.Children.Add(BuildCardSection(
+                "Native PC Games",
+                "#22C55E",
+                nativePc.Select(x => BuildNativePcPortCard(x.PlatformId, x.Snap)),
+                "No native PC games connected yet."));
+        }
 
         CardsSectionsPanel.Children.Add(BuildCardSection(
             "In Progress",
@@ -723,6 +1356,78 @@ public partial class HomeWorkspaceView : UserControl
             MainWindow.ViewPcPort);
     }
 
+    private Control BuildNativePcPortCard(string platId, GameCanvasSnapshot snap)
+    {
+        string? exePath = PortWorkspaceView.ResolveLaunchableExePath(snap);
+
+        string detailLine = exePath is not null
+            ? $"{System.IO.Path.GetFileName(exePath)} · Ready to launch"
+            : "Executable not found";
+
+        Control? extraFooter = null;
+        if (!snap.IsRomDisconnected)
+        {
+            GameCanvasSnapshot capturedSnap = snap;
+            var launchBtn = new Button
+            {
+                Classes = { "primaryPillBtn" },
+                Content = "Launch Vanilla",
+                Background = ParseBrush("#065F46", "#065F46"),
+                BorderBrush = ParseBrush("#10B981", "#10B981"),
+                Foreground = ParseBrush("#6EE7B7", "#6EE7B7"),
+                MinHeight = 26,
+                Padding = new Thickness(11, 3),
+                FontSize = 11,
+                IsEnabled = exePath is not null,
+                Opacity = exePath is not null ? 1.0 : 0.45,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(launchBtn, exePath is not null
+                ? $"Launch Vanilla ({exePath})"
+                : "No launchable executable found for this PC game");
+            launchBtn.Click += (_, ev) =>
+            {
+                ev.Handled = true;
+                PortWorkspaceView.TryLaunchGameExecutable(capturedSnap);
+            };
+
+            var openHint = new TextBlock
+            {
+                Text = "Open →",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = ParseBrush("#64748B", "#64748B"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var actionRow = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(launchBtn, 0);
+            Grid.SetColumn(openHint, 2);
+            actionRow.Children.Add(launchBtn);
+            actionRow.Children.Add(openHint);
+            extraFooter = actionRow;
+        }
+
+        return BuildProjectCard(
+            platId,
+            snap,
+            topAccentHex: "#22C55E",
+            pillBgHex: "#0F2419",
+            pillBorderHex: "#166534",
+            pillFgHex: "#4ADE80",
+            statusPillText: "Vanilla",
+            detailLine: detailLine,
+            progressPct: exePath is not null ? 100.0 : 0.0,
+            surfaceClass: "completed-port",
+            targetView: MainWindow.ViewPcPort,
+            extraFooter: extraFooter,
+            showProgressBar: false);
+    }
+
     private Button BuildProjectCard(
         string platId,
         GameCanvasSnapshot snap,
@@ -734,7 +1439,9 @@ public partial class HomeWorkspaceView : UserControl
         string? detailLine,
         double progressPct,
         string surfaceClass,
-        string targetView)
+        string targetView,
+        Control? extraFooter = null,
+        bool showProgressBar = true)
     {
         (string platLabel, _, string platBadgeBgHex) = GetPlatformColors(platId);
         long sizeBytes = GetSizeBytes(snap);
@@ -779,13 +1486,17 @@ public partial class HomeWorkspaceView : UserControl
         {
             var sizeTb = new TextBlock
             {
-                Text = FormatBytes(sizeBytes),
+                Text = snap.IsCodeSizeEstimated ? $"~{FormatBytes(sizeBytes)}" : FormatBytes(sizeBytes),
                 FontSize = 11,
                 FontWeight = FontWeight.Medium,
                 Foreground = ParseBrush("#64748B", "#64748B"),
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            if (snap.IsCodeSizeEstimated)
+            {
+                ToolTip.SetTip(sizeTb, $"Estimated game code size ({snap.CodeSizeEstimateNote ?? "binary scan"}) — updates to exact measured size once decomp begins");
+            }
             Grid.SetColumn(sizeTb, 1);
             metaRow.Children.Add(sizeTb);
         }
@@ -836,8 +1547,15 @@ public partial class HomeWorkspaceView : UserControl
         }
         body.Children.Add(titleBlock);
 
-        // Progress bar
-        body.Children.Add(BuildCardProgressBar(progressPct, topAccentHex));
+        if (showProgressBar)
+        {
+            body.Children.Add(BuildCardProgressBar(progressPct, topAccentHex));
+        }
+
+        if (extraFooter is not null)
+        {
+            body.Children.Add(extraFooter);
+        }
 
         // Disconnected status pill and actions (when ROM is disconnected)
         if (snap.IsRomDisconnected)
@@ -922,15 +1640,14 @@ public partial class HomeWorkspaceView : UserControl
 
     private ContextMenu BuildProjectContextMenu(string platId, GameCanvasSnapshot snap)
     {
-        string capturedPlat = platId;
-        string capturedTitle = snap.Title;
         GameCanvasSnapshot capturedSnap = snap;
 
-        var decompItem = new MenuItem { Header = "Decomp Status" };
-        decompItem.Click += (_, _) => _onGameSelected?.Invoke(capturedPlat, capturedTitle, MainWindow.ViewObserver);
-
-        var pcPortItem = new MenuItem { Header = "PC Port Status" };
-        pcPortItem.Click += (_, _) => _onGameSelected?.Invoke(capturedPlat, capturedTitle, MainWindow.ViewPcPort);
+        var prepareModItem = new MenuItem
+        {
+            Header = "Prepare Mod Version…",
+            Foreground = ParseBrush("#D8B4FE", "#D8B4FE")
+        };
+        prepareModItem.Click += (_, _) => _onPrepareMod?.Invoke(capturedSnap);
 
         var explorerItem = new MenuItem { Header = "View in Explorer" };
         explorerItem.Click += (_, _) => _onViewInExplorer?.Invoke(capturedSnap);
@@ -942,16 +1659,26 @@ public partial class HomeWorkspaceView : UserControl
         };
         deleteItem.Click += (_, _) => _onDeleteRom?.Invoke(capturedSnap);
 
+        var menuItems = new List<object>();
+        if (!snap.IsRomDisconnected && PortWorkspaceView.ResolveLaunchableExePath(snap) is not null)
+        {
+            var launchItem = new MenuItem
+            {
+                Header = string.Equals(platId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase) ? "Launch Vanilla" : "Launch Game",
+                Foreground = ParseBrush("#6EE7B7", "#6EE7B7")
+            };
+            launchItem.Click += (_, _) => PortWorkspaceView.TryLaunchGameExecutable(capturedSnap);
+            menuItems.Add(launchItem);
+        }
+        menuItems.Add(prepareModItem);
+        menuItems.Add(new Separator());
+        menuItems.Add(explorerItem);
+        menuItems.Add(new Separator());
+        menuItems.Add(deleteItem);
+
         return new ContextMenu
         {
-            ItemsSource = new object[]
-            {
-                decompItem,
-                pcPortItem,
-                explorerItem,
-                new Separator(),
-                deleteItem
-            }
+            ItemsSource = menuItems
         };
     }
 
@@ -1014,16 +1741,18 @@ public partial class HomeWorkspaceView : UserControl
             _cachedMissingDeps ?? _toolchain.GetMissingRequiredForPlatform(null, _hubRoot);
         _cachedMissingDeps ??= (targetScope, missing);
 
-        string sig = missing.Count == 0
-            ? "none"
-            : $"{targetScope}|{string.Join(",", missing.Select(t => t.Id))}";
+        string sig = _downloadToolsAsNeeded
+            ? "auto"
+            : (missing.Count == 0
+                ? "none"
+                : $"{targetScope}|{string.Join(",", missing.Select(t => t.Id))}");
         if (string.Equals(sig, _lastMissingDepsSignature, StringComparison.Ordinal))
         {
             return;
         }
         _lastMissingDepsSignature = sig;
 
-        if (missing.Count == 0)
+        if (_downloadToolsAsNeeded || missing.Count == 0)
         {
             MissingDepsBannerBtn.IsVisible = false;
             return;
@@ -1108,23 +1837,37 @@ public partial class HomeWorkspaceView : UserControl
         return (cleanPct, cleanVal, cleanHex);
     }
 
-    private static (double Percent, string ValueText, string AccentHex) GetDecompReadyInfo(GameCanvasSnapshot snap)
+    internal static (double Percent, string ValueText, string AccentHex) GetDecompReadyInfo(GameCanvasSnapshot snap)
     {
-        double decompPct = GetCompletionPct(snap, out string decompVal);
-        PipelineStep? cleanStep = snap.PipelineSteps.FirstOrDefault(s => string.Equals(s.DetailKind, "publish", StringComparison.OrdinalIgnoreCase))
-            ?? snap.PipelineSteps.FirstOrDefault(s => string.Equals(s.DetailKind, "clean_c", StringComparison.OrdinalIgnoreCase));
+        double decompPct = GetCompletionPct(snap, out _);
+        PipelineStep? publishStep = snap.PipelineSteps.FirstOrDefault(s => string.Equals(s.DetailKind, "publish", StringComparison.OrdinalIgnoreCase));
+        PipelineStep? cleanStep = snap.PipelineSteps.FirstOrDefault(s => string.Equals(s.DetailKind, "clean_c", StringComparison.OrdinalIgnoreCase));
 
-        double cleanPct = cleanStep?.Percent ?? decompPct;
-        string cleanVal = !string.IsNullOrWhiteSpace(cleanStep?.Value) ? cleanStep.Value : decompVal;
-        if (string.IsNullOrWhiteSpace(cleanVal))
+        bool publishUnaudited = publishStep is null
+            || (publishStep.Percent <= 0.0
+                && string.Equals(publishStep.Detail, "Pending polish & export", StringComparison.OrdinalIgnoreCase));
+
+        if (!publishUnaudited && publishStep is not null)
         {
-            cleanVal = $"{cleanPct:0.0}%";
+            double pubPct = publishStep.Percent;
+            string pubVal = !string.IsNullOrWhiteSpace(publishStep.Value) ? publishStep.Value : $"{pubPct:0.0}%";
+            string pubHex = !string.IsNullOrWhiteSpace(publishStep.AccentHex) ? publishStep.AccentHex : snap.PrimaryPctHex;
+            return (pubPct, pubVal, pubHex);
         }
-        string cleanHex = !string.IsNullOrWhiteSpace(cleanStep?.AccentHex) ? cleanStep.AccentHex : snap.PrimaryPctHex;
-        return (cleanPct, cleanVal, cleanHex);
+
+        double rawCleanPct = cleanStep?.Percent ?? decompPct;
+        if (rawCleanPct > 0.0)
+        {
+            // Cap unaudited/unexported progress at 80% (4/5 gates) so it never marks 100% Decomp Ready.
+            double cappedPct = Math.Min(rawCleanPct, 80.0);
+            string hex = rawCleanPct >= 99.95 ? "#F59E0B" : "#38BDF8";
+            return (cappedPct, $"{cappedPct:0.0}%", hex);
+        }
+
+        return (0.0, "0.0%", "#64748B");
     }
 
-    private static (bool IsNativePc, double SortKey, double Percent, string ValueText, string AccentHex, string? MetaText)
+    internal static (bool IsNativePc, double SortKey, double Percent, string ValueText, string AccentHex, string? MetaText)
         GetPcPortInfo(string platId, GameCanvasSnapshot snap)
     {
         if (string.Equals(platId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase))

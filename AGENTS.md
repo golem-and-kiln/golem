@@ -7,14 +7,15 @@ Read `FOR_AGENTS.md`, `golem_context.json`, and the matching `agent_docs/` guide
 - **Reference Library is strictly read-only:** never modify, rename, or delete anything in `reference_library/` or linked `reference_library[]` folders; use them solely as vanilla upstream references for SDK/struct/port decisions.
 - **Truth Oracle is strictly read-only:** never edit `semantic/<Game>/recomp/` or generated recomp C++.
 - **Stage work cleanly:** decompilation belongs in `semantic/<Game>/`, native HAL/ports in `pc port/<Game>/`, and never ship retail media in `exports/` or `releases/`.
+- **Single Unified PC Port + Tracked `mods/` Folders (Default for Every System):** Every console PC port (`N64`, `PS1`, `PS2`) ships a single unified executable (`out/<Port>.exe`) — do **not** maintain separate Pure Vanilla builds (`<Port>_Vanilla.exe`) or `--vanilla` modes. Once the base port is built, track all gameplay/feature mods done to it inside siloed `<PortRoot>/mods/<folder>/` directories (`mod.json` + optional `overrides/`/`entry_dll`), discovered strictly **A → Z** (`Z_<name>` loads last), registered in Golem's **Mods** section, and exposed in `F1 → Mods` (**Blueprints** on top, **Custom Mods** underneath with checkboxes + reload warning that F5/F9 quick-save states do not transfer) per `agent_docs/PC_PORT_WORKFLOW.md`.
 
 ## Non-Negotiable Semantic Decompilation Anti-Cheat Law
 
 No byte-for-byte instruction matching is required — optimize for genuinely human-readable, idiomatic, typed C99 grounded 1-to-1 in the binary's real symbols and structs. Cheating the verifier or lint gates is strictly forbidden:
 
 1. **Two-Phase Bulk Pipeline (Never Blind Single-Sweep):**
-   - **Phase 1 — Struct & Symbol Skeleton:** Scan clusters by overlay, shared globals, or call graph first to build shared typed structs in `decomp/include/types/` and name globals/tables in `decomp/config/symbol_addrs.txt`.
-   - **Phase 2 — Bottom-Up Function Decoding:** Lift callers bottom-up (small leaf functions first) in **5–10 function batches with fresh context per batch** so quality never degrades on later files.
+   - **Phase 1 — Struct & Symbol Skeleton:** Scan clusters by overlay, shared globals, or call graph first to build shared typed structs in `decomp/include/types/` and name globals/tables in `decomp/config/symbol_addrs.txt`. Subdivide large subsystems by feature/responsibility (e.g., `menu_layout.c`, `menu_widgets.c`, `menu_input.c`) before lifting.
+   - **Phase 2 — Bottom-Up Function Decoding:** Lift callers bottom-up (small leaf functions first) in **5–10 function batches with fresh context per batch** into their feature-named `.c` file so quality never degrades on later files. Never split files into numbered `*_partXX`/`*_chunkXX`/`*_batchXX`/`*_sliceXX` modules or duplicate structs per file (`*Part09*` vs `*Part10*`).
 2. **Banned Code & Disguised-Output Patterns (Hard Fail):**
    - **No pointer-offset box wrappers:** never write `*_Ref*()->val`, `*_Ptr*()`, `READ_U32(ptr + 0x14)`, `OffsetAddr`, or `(uintptr_t)ptr + offset` arithmetic. Use real typed `struct->field` access.
    - **No disguised register/placeholder names:** never use `p_arg_\d+`, `arg\d+`, `param_\d+`, `uVar\d+`, `tmp_*`, `temp_*`, `loc_*`, `stk_*`, `var_*`, `phi_*`, or unresolved `unk_*` identifiers in `.c`.

@@ -1,0 +1,604 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DecompObserver.Views.ModDetailWorkspaceView">
+  <Panel>
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*">
+
+      <!-- Row 0: Staleness Reminder Banner -->
+      <Border x:Name="StalenessBannerBorder"
+              Grid.Row="0"
+              IsVisible="False"
+              Background="#2B1E0A"
+              BorderBrush="#D97706"
+              BorderThickness="1"
+              CornerRadius="8"
+              Margin="0,0,0,10"
+              Padding="14,9">
+        <Grid ColumnDefinitions="*,Auto">
+          <TextBlock x:Name="StalenessBannerText"
+                     Grid.Column="0"
+                     Text=""
+                     FontSize="12"
+                     FontWeight="SemiBold"
+                     Foreground="#FDE68A"
+                     TextWrapping="Wrap"
+                     VerticalAlignment="Center"
+                     Margin="0,0,12,0" />
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+            <Button Classes="primaryPillBtn"
+                    Background="#92400E"
+                    BorderBrush="#F59E0B"
+                    Content="Log Snapshot"
+                    MinHeight="28"
+                    Padding="10,3"
+                    FontSize="11"
+                    Click="OnLogSnapshotClicked" />
+            <Button Classes="secondaryPillBtn"
+                    BorderBrush="#D97706"
+                    Foreground="#FDE68A"
+                    Content="Replace Old &amp; Snapshot"
+                    MinHeight="28"
+                    Padding="10,3"
+                    FontSize="11"
+                    Click="OnConsolidateSnapshotsClicked" />
+            <Button Classes="secondaryPillBtn"
+                    Content="Dismiss"
+                    MinHeight="28"
+                    Padding="10,3"
+                    FontSize="11"
+                    ToolTip.Tip="Dismiss until you make another change"
+                    Click="OnDismissStalenessClicked" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- Row 1: Header Card -->
+      <Border Grid.Row="1"
+              Background="#13151D"
+              BorderBrush="#252834"
+              BorderThickness="1"
+              CornerRadius="10"
+              Margin="0,0,0,10"
+              Padding="16,14">
+        <Grid ColumnDefinitions="*,Auto">
+          <Grid Grid.Column="0" ColumnDefinitions="*,Auto,Auto" HorizontalAlignment="Left" Margin="0,0,12,0" VerticalAlignment="Center">
+            <TextBlock x:Name="ModTitleText"
+                       Grid.Column="0"
+                       Text="Mod Project"
+                       FontSize="17"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       TextTrimming="CharacterEllipsis"
+                       Margin="0,0,9,0"
+                       VerticalAlignment="Center" />
+            <Button x:Name="VanillaNavBtn"
+                    Grid.Column="1"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    Padding="0"
+                    MinHeight="0"
+                    Margin="0,0,6,0"
+                    VerticalAlignment="Center"
+                    Cursor="Hand"
+                    Click="OnVanillaPillClicked">
+              <Border Background="#0B291E"
+                      BorderBrush="#10B981"
+                      BorderThickness="1"
+                      CornerRadius="5"
+                      Padding="8,2">
+                <TextBlock x:Name="VanillaNavBadgeText"
+                           Text="VANILLA"
+                           FontSize="10.5"
+                           FontWeight="Bold"
+                           Foreground="#6EE7B7" />
+              </Border>
+            </Button>
+            <Border x:Name="ModdedBadgeBorder"
+                    Grid.Column="2"
+                    Background="#241738"
+                    BorderBrush="#A855F7"
+                    BorderThickness="1"
+                    CornerRadius="5"
+                    Padding="8,2"
+                    VerticalAlignment="Center">
+              <TextBlock x:Name="ModdedBadgeText"
+                         Text="MODDED"
+                         FontSize="10.5"
+                         FontWeight="Bold"
+                         Foreground="#D8B4FE" />
+            </Border>
+          </Grid>
+
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+            <Button Classes="secondaryPillBtn"
+                    Content="Log Snapshot"
+                    MinHeight="30"
+                    Padding="11,4"
+                    FontSize="11.5"
+                    Click="OnLogSnapshotClicked" />
+            <Button x:Name="LaunchModdedBtn"
+                    Classes="primaryPillBtn"
+                    Background="#6D28D9"
+                    BorderBrush="#A855F7"
+                    Content="Launch Modded"
+                    MinHeight="30"
+                    Padding="12,4"
+                    FontSize="11.5"
+                    Click="OnLaunchModdedClicked" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- Row 2: Community Port SDK / Recomp Workflow Banner -->
+      <Border x:Name="CommunityContractBanner"
+              Grid.Row="2"
+              IsVisible="False"
+              Background="#0E1A22"
+              BorderBrush="#1E3A4A"
+              BorderThickness="1"
+              CornerRadius="8"
+              Margin="0,0,0,10"
+              Padding="14,10">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,12,0" VerticalAlignment="Center">
+            <TextBlock x:Name="CommunityContractTitleText"
+                       Text="OFFICIAL MOD SDK CONTRACT"
+                       FontSize="10.5"
+                       FontWeight="Bold"
+                       LetterSpacing="0.7"
+                       Foreground="#5EEAD4" />
+            <TextBlock x:Name="CommunityContractSummaryText"
+                       Text=""
+                       FontSize="11.5"
+                       Foreground="#CBD5E1"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+            <Button x:Name="ValidateContractBtn"
+                    Classes="secondaryPillBtn"
+                    Content="Validate Contract"
+                    MinHeight="28"
+                    Padding="10,3"
+                    FontSize="11"
+                    Click="OnValidateContractClicked" />
+            <Button x:Name="EditContractBtn"
+                    Classes="secondaryPillBtn"
+                    Content="Edit mod_contract.json"
+                    MinHeight="28"
+                    Padding="10,3"
+                    FontSize="11"
+                    Click="OnEditContractClicked" />
+            <Button x:Name="CommunityWorkflowPromptBtn"
+                    Classes="primaryPillBtn"
+                    Background="#0F766E"
+                    BorderBrush="#14B8A6"
+                    Content="Copy 'Appraise Port SDK' Prompt"
+                    MinHeight="28"
+                    Padding="11,3"
+                    FontSize="11"
+                    Click="OnCopyCommunityWorkflowPromptClicked" />
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- Row 3: Sub-Tab Strip -->
+      <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+          <Button x:Name="TabFilesBtn"
+                  Classes="platformTabBtn"
+                  Tag="files"
+                  Click="OnSubTabClicked">
+            <TextBlock x:Name="TabFilesText" Text="Changed Files &amp; Favorites" />
+          </Button>
+          <Button x:Name="TabScopeBtn"
+                  Classes="platformTabBtn"
+                  Tag="scope"
+                  Click="OnSubTabClicked">
+            <TextBlock x:Name="TabScopeText" Text="Blueprints &amp; Scope" />
+          </Button>
+          <Button x:Name="TabTunablesBtn"
+                  Classes="platformTabBtn"
+                  Tag="tunables"
+                  Click="OnSubTabClicked">
+            <TextBlock x:Name="TabTunablesText" Text="Tunables" />
+          </Button>
+          <Button x:Name="TabSnapshotsBtn"
+                  Classes="platformTabBtn"
+                  Tag="snapshots"
+                  Click="OnSubTabClicked">
+            <TextBlock x:Name="TabSnapshotsText" Text="Snapshots" />
+          </Button>
+        </StackPanel>
+        <TextBlock x:Name="ActionStatusText"
+                   Grid.Column="1"
+                   Text=""
+                   FontSize="11.5"
+                   FontWeight="SemiBold"
+                   Foreground="#34D399"
+                   VerticalAlignment="Center" />
+      </Grid>
+
+      <!-- Row 4: Tab Panels -->
+      <Panel Grid.Row="4">
+
+        <!-- Tab 1: Changed Files, Favorites & Inline Text Editor -->
+        <Grid x:Name="FilesTabPanel" ColumnDefinitions="360,*">
+          <Border Grid.Column="0"
+                  Background="#11131B"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Margin="0,0,10,0"
+                  Padding="10">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel Spacing="12">
+                <StackPanel Spacing="6">
+                  <TextBlock x:Name="FavoritesHeaderText"
+                             Text="FAVORITES"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             LetterSpacing="0.7"
+                             Foreground="#FBBF24" />
+                  <StackPanel x:Name="FavoritesListPanel" Spacing="4" />
+                </StackPanel>
+
+                <Border Height="1" Background="#202432" />
+
+                <StackPanel Spacing="6">
+                  <TextBlock x:Name="ChangesHeaderText"
+                             Text="LIVE DELTA (MODDED VS VANILLA)"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             LetterSpacing="0.7"
+                             Foreground="#C084FC" />
+                  <StackPanel x:Name="ChangesListPanel" Spacing="4" />
+                </StackPanel>
+
+                <Border Height="1" Background="#202432" />
+
+                <StackPanel Spacing="6">
+                  <TextBlock x:Name="WorkshopHeaderText"
+                             Text="WORKSHOP FILES"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             LetterSpacing="0.7"
+                             Foreground="#38BDF8" />
+                  <StackPanel x:Name="WorkshopListPanel" Spacing="4" />
+                </StackPanel>
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+
+          <Border Grid.Column="1"
+                  Background="#11131B"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  Padding="12">
+            <Grid RowDefinitions="Auto,*">
+              <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+                <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                  <TextBlock x:Name="EditorPathText"
+                             Text="Select a file on the left to inspect or edit"
+                             FontFamily="Cascadia Mono, Consolas, monospace"
+                             FontSize="12"
+                             FontWeight="SemiBold"
+                             Foreground="#F8FAFC"
+                             TextTrimming="CharacterEllipsis" />
+                  <TextBlock x:Name="EditorMetaText"
+                             Text=""
+                             FontSize="11"
+                             Foreground="#64748B" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Button x:Name="EditorFavoriteBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Star"
+                          MinHeight="28"
+                          Padding="10,3"
+                          FontSize="11"
+                          IsVisible="False"
+                          Click="OnToggleEditorFavoriteClicked" />
+                  <Button x:Name="EditorRevealBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Reveal"
+                          MinHeight="28"
+                          Padding="10,3"
+                          FontSize="11"
+                          IsVisible="False"
+                          Click="OnRevealEditorFileClicked" />
+                  <Button x:Name="EditorRevertBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Revert"
+                          MinHeight="28"
+                          Padding="10,3"
+                          FontSize="11"
+                          IsVisible="False"
+                          Click="OnRevertEditorFileClicked" />
+                  <Button x:Name="EditorSaveBtn"
+                          Classes="primaryPillBtn"
+                          Background="#6D28D9"
+                          BorderBrush="#A855F7"
+                          Content="Save File"
+                          MinHeight="28"
+                          Padding="11,3"
+                          FontSize="11"
+                          IsVisible="False"
+                          Click="OnSaveEditorFileClicked" />
+                </StackPanel>
+              </Grid>
+
+              <Panel Grid.Row="1">
+                <TextBox x:Name="EditorTextBox"
+                         IsVisible="False"
+                         AcceptsReturn="True"
+                         AcceptsTab="True"
+                         TextWrapping="NoWrap"
+                         FontFamily="Cascadia Mono, Consolas, monospace"
+                         FontSize="12"
+                         Background="#0B0D12"
+                         Foreground="#E2E8F0"
+                         BorderBrush="#202432"
+                         CornerRadius="8"
+                         Padding="10,8" />
+                <Border x:Name="EditorPlaceholderBorder"
+                        Background="#0D0F14"
+                        BorderBrush="#1E2230"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        Padding="20">
+                  <TextBlock x:Name="EditorPlaceholderText"
+                             Text="Click any text/config file (.cfg, .ini, .lua, .json, .h, .c, .cpp, .md) to view or edit it directly inside Golem."
+                             FontSize="12"
+                             Foreground="#64748B"
+                             TextWrapping="Wrap"
+                             HorizontalAlignment="Center"
+                             VerticalAlignment="Center"
+                             TextAlignment="Center"
+                             MaxWidth="420" />
+                </Border>
+              </Panel>
+            </Grid>
+          </Border>
+        </Grid>
+
+        <!-- Tab 2: Godot-Style Tunables Inspector -->
+        <Border x:Name="TunablesTabPanel"
+                IsVisible="False"
+                Background="#11131B"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="14">
+          <Grid RowDefinitions="Auto,*">
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+              <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                <TextBlock Text="Tunables Inspector (workshop/tunables.json)"
+                           FontSize="13.5"
+                           FontWeight="Bold"
+                           Foreground="#F8FAFC" />
+                <TextBlock Text="Adjust exposed mod parameters directly with sliders, numbers, and toggles — zero LLM turns."
+                           FontSize="11.5"
+                           Foreground="#94A3B8" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <Button Classes="secondaryPillBtn"
+                        Content="Copy Expose Prompt"
+                        MinHeight="28"
+                        Padding="10,3"
+                        FontSize="11"
+                        Click="OnCopyExposeTunablesPromptClicked" />
+                <Button x:Name="SaveTunablesBtn"
+                        Classes="primaryPillBtn"
+                        Background="#6D28D9"
+                        BorderBrush="#A855F7"
+                        Content="Save"
+                        MinHeight="28"
+                        Padding="12,3"
+                        FontSize="11"
+                        Click="OnSaveTunablesClicked" />
+              </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="TunablesListPanel" Spacing="10" />
+            </ScrollViewer>
+          </Grid>
+        </Border>
+
+        <!-- Tab 3: Snapshots & Milestone Consolidation -->
+        <Border x:Name="SnapshotsTabPanel"
+                IsVisible="False"
+                Background="#11131B"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="14">
+          <Grid RowDefinitions="Auto,*">
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+              <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,12,0" VerticalAlignment="Center">
+                <TextBlock x:Name="SnapshotsSummaryText"
+                           Text="0 snapshots · 0 B stored"
+                           FontSize="13.5"
+                           FontWeight="Bold"
+                           Foreground="#F8FAFC" />
+                <TextBlock Text="Content-addressed deduplicated backups of changed files (personal saves in User Data/ are never overwritten on rollback)."
+                           FontSize="11.5"
+                           Foreground="#94A3B8"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                <Button Classes="secondaryPillBtn"
+                        BorderBrush="#D97706"
+                        Foreground="#FCD34D"
+                        Content="Clear Old &amp; Snapshot Now"
+                        MinHeight="28"
+                        Padding="11,3"
+                        FontSize="11"
+                        Click="OnConsolidateSnapshotsClicked" />
+              </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="SnapshotsListPanel" Spacing="8" />
+            </ScrollViewer>
+          </Grid>
+        </Border>
+
+        <!-- Tab 4: Blueprints vs Custom Scope -->
+        <Border x:Name="ScopeTabPanel"
+                IsVisible="False"
+                Background="#11131B"
+                BorderBrush="#252834"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="14">
+          <Grid RowDefinitions="Auto,*">
+            <!-- Top: What This Mod Does Overview -->
+            <Border Grid.Row="0"
+                    Background="#0D1017"
+                    BorderBrush="#222634"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="12,10"
+                    Margin="0,0,0,12">
+              <StackPanel Spacing="6">
+                <TextBlock Text="WHAT THIS MOD DOES"
+                           FontSize="10"
+                           FontWeight="Bold"
+                           LetterSpacing="0.6"
+                           Foreground="#94A3B8" />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBox x:Name="ModOverviewBox"
+                           Grid.Column="0"
+                           Watermark="Short summary of what this mod changes or aims to do..."
+                           Background="#13151D"
+                           Foreground="#F8FAFC"
+                           BorderBrush="#272A35"
+                           CornerRadius="6"
+                           FontSize="12"
+                           Padding="10,7"
+                           Margin="0,0,8,0"
+                           VerticalContentAlignment="Center" />
+                  <Button Grid.Column="1"
+                          Classes="secondaryPillBtn"
+                          Content="Save Overview"
+                          MinHeight="32"
+                          Padding="12,4"
+                          FontSize="11.5"
+                          Click="OnSaveModOverviewClicked" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Bottom 2-Column Comparison: Blueprints (left) vs Custom Changes (right) -->
+            <Grid Grid.Row="1" ColumnDefinitions="*,14,*">
+              <!-- Left: Associated Blueprints -->
+              <Border Grid.Column="0"
+                      Background="#0D1017"
+                      BorderBrush="#1E3A4A"
+                      BorderThickness="1"
+                      CornerRadius="8"
+                      Padding="12">
+                <Grid RowDefinitions="Auto,*">
+                  <TextBlock Grid.Row="0"
+                             Text="ASSOCIATED BLUEPRINTS"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             LetterSpacing="0.6"
+                             Foreground="#67E8F9"
+                             Margin="0,0,0,10" />
+                  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="ScopeBlueprintsListPanel" Spacing="8" />
+                  </ScrollViewer>
+                </Grid>
+              </Border>
+
+              <!-- Right: Custom Changes -->
+              <Border Grid.Column="2"
+                      Background="#0D1017"
+                      BorderBrush="#2E2048"
+                      BorderThickness="1"
+                      CornerRadius="8"
+                      Padding="12">
+                <Grid RowDefinitions="Auto,*">
+                  <TextBlock Grid.Row="0"
+                             Text="CUSTOM CHANGES"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             LetterSpacing="0.6"
+                             Foreground="#D8B4FE"
+                             Margin="0,0,0,10" />
+                  <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="ScopeCustomNotesPanel" Spacing="6" />
+                  </ScrollViewer>
+                </Grid>
+              </Border>
+            </Grid>
+          </Grid>
+        </Border>
+
+      </Panel>
+    </Grid>
+
+    <!-- In-App Modal Overlay -->
+    <Grid x:Name="ModalOverlay"
+          IsVisible="False"
+          Background="#B807090E">
+      <Border Background="#13151D"
+              BorderBrush="#2E3548"
+              BorderThickness="1"
+              CornerRadius="12"
+              Padding="22,18"
+              MaxWidth="480"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center">
+        <StackPanel Spacing="12">
+          <TextBlock x:Name="ModalTitleText"
+                     Text="Modal"
+                     FontSize="15.5"
+                     FontWeight="Bold"
+                     Foreground="#F8FAFC" />
+          <TextBlock x:Name="ModalMessageText"
+                     Text=""
+                     FontSize="12"
+                     Foreground="#CBD5E1"
+                     TextWrapping="Wrap" />
+          <TextBox x:Name="ModalInputNameBox"
+                   IsVisible="False"
+                   Watermark="Snapshot name (e.g. Before Fog Overhaul)"
+                   Background="#0D0F14"
+                   Foreground="#F8FAFC"
+                   BorderBrush="#2E3548"
+                   CornerRadius="6"
+                   FontSize="12"
+                   Padding="10,7" />
+          <TextBox x:Name="ModalInputNoteBox"
+                   IsVisible="False"
+                   Watermark="Optional note"
+                   Background="#0D0F14"
+                   Foreground="#CBD5E1"
+                   BorderBrush="#2E3548"
+                   CornerRadius="6"
+                   FontSize="12"
+                   Padding="10,7" />
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Classes="secondaryPillBtn"
+                    Content="Cancel"
+                    MinHeight="30"
+                    Padding="12,4"
+                    Click="OnModalCancelClicked" />
+            <Button x:Name="ModalConfirmBtn"
+                    Classes="primaryPillBtn"
+                    Background="#6D28D9"
+                    BorderBrush="#A855F7"
+                    Content="Confirm"
+                    MinHeight="30"
+                    Padding="14,4"
+                    Click="OnModalConfirmClicked" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+  </Panel>
+</UserControl>

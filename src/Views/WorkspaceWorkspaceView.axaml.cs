@@ -21,6 +21,7 @@ public partial class WorkspaceWorkspaceView : UserControl
 
     public event Action? WorkspaceChanged;
     public event Action<string, string>? OpenGameRequested;
+    public event Action? OpenSettingsRequested;
 
     public WorkspaceWorkspaceView()
     {
@@ -46,6 +47,87 @@ public partial class WorkspaceWorkspaceView : UserControl
             snap.Title,
             snap.RomFilePath ?? match?.RomFilePath,
             snap.RomSourceFolder ?? match?.RomSourceFolder);
+    }
+
+    public void ShowExternalNotice(string title, string message)
+        => ShowNoticeModal(title, message);
+
+    public void ShowSmartCollectionScanResult(SmartGameFolderScanResult scan)
+    {
+        if (scan.RomCandidates.Count > 0)
+        {
+            _registry.RememberRomSourceFolder(scan.FolderPath);
+        }
+
+        if (scan.RomCandidates.Count > 0 && scan.PcGameCandidates.Count == 0)
+        {
+            ShowRomFolderImportModal(new RomFolderScanResult
+            {
+                FolderPath = scan.FolderPath,
+                Candidates = scan.RomCandidates,
+                IgnoredNonRomCount = scan.IgnoredFileCount,
+                TotalCandidateBytes = scan.RomCandidates.Sum(c => c.SizeBytes)
+            });
+            return;
+        }
+
+        ShowSmartCollectionImportModal(scan);
+    }
+
+    public async Task TriggerConnectGamesAsync()
+    {
+        string? folder = await PickFolderAsync("Select Game or Collection Folder (Read-Only)");
+        if (string.IsNullOrWhiteSpace(folder)) return;
+
+        try
+        {
+            GolemWorkspaceConfig cfg = _registry.LoadConfig();
+            SmartGameFolderScanResult scan = await Task.Run(() => WorkspaceRegistryService.ScanGamesFolderSmart(folder, cfg));
+
+            if (scan.RomCandidates.Count == 0 && scan.PcGameCandidates.Count == 0)
+            {
+                if (!scan.RecursiveUsed && scan.HadSubdirectories)
+                {
+                    ShowEmptySmartScanWithSettingsModal(scan);
+                }
+                else
+                {
+                    ShowNoticeModal(
+                        "No Games Found",
+                        $"No supported console ROMs (.z64/.v64/.n64/.iso/.chd/.cue/.bin/.img/.mdf) or Windows PC game executables were found in '{scan.FolderPath}'.");
+                }
+                return;
+            }
+
+            if (scan.RomCandidates.Count == 0 && scan.PcGameCandidates.Count == 1)
+            {
+                ShowLinkPcGameModal(scan.PcGameCandidates[0].ScanResult);
+                return;
+            }
+
+            if (scan.RomCandidates.Count > 0 && scan.PcGameCandidates.Count == 0)
+            {
+                _registry.RememberRomSourceFolder(scan.FolderPath);
+                ShowRomFolderImportModal(new RomFolderScanResult
+                {
+                    FolderPath = scan.FolderPath,
+                    Candidates = scan.RomCandidates,
+                    IgnoredNonRomCount = scan.IgnoredFileCount,
+                    TotalCandidateBytes = scan.RomCandidates.Sum(c => c.SizeBytes)
+                });
+                return;
+            }
+
+            if (scan.RomCandidates.Count > 0)
+            {
+                _registry.RememberRomSourceFolder(scan.FolderPath);
+            }
+            ShowSmartCollectionImportModal(scan);
+        }
+        catch (Exception ex)
+        {
+            ShowNoticeModal("Could Not Scan Folder", ex.Message);
+        }
     }
 
     public async Task TriggerConnectRomsFolderAsync()
@@ -261,6 +343,28 @@ public partial class WorkspaceWorkspaceView : UserControl
             Content = dllStack
         });
 
+        var pcProgressBar = new ProgressBar
+        {
+            IsIndeterminate = true,
+            Height = 4,
+            CornerRadius = new CornerRadius(2),
+            Background = ParseBrush("#1A1E2B"),
+            Foreground = ParseBrush("#22C55E")
+        };
+        var pcProgressText = new TextBlock
+        {
+            Text = "Snapshotting binaries & estimating PE code size...",
+            FontSize = 11,
+            Foreground = ParseBrush("#6EE7B7")
+        };
+        var pcProgressPanel = new StackPanel
+        {
+            IsVisible = false,
+            Spacing = 4,
+            Children = { pcProgressBar, pcProgressText }
+        };
+        ModalBodyPanel.Children.Add(pcProgressPanel);
+
         Button cancelBtn = MakeCompactButton("Cancel", isPrimary: false);
         cancelBtn.Click += (_, _) => CloseModal();
 
@@ -268,16 +372,25 @@ public partial class WorkspaceWorkspaceView : UserControl
         linkBtn.Background = ParseBrush("#14532D");
         linkBtn.BorderBrush = ParseBrush("#22C55E");
         linkBtn.Foreground = ParseBrush("#DCFCE7");
-        linkBtn.Click += (_, _) =>
+        linkBtn.Click += async (_, _) =>
         {
             PcBinaryCandidate? mainExe = exeCombo.SelectedItem as PcBinaryCandidate ?? scan.CandidateExes[0];
             string gameTitle = string.IsNullOrWhiteSpace(titleBox.Text) ? scan.SuggestedTitle : titleBox.Text.Trim();
             var selectedBins = new List<string> { mainExe.RelativePath };
             selectedBins.AddRange(dllChecks.Where(x => x.Check.IsChecked == true).Select(x => x.Candidate.RelativePath));
 
+            cancelBtn.IsEnabled = false;
+            linkBtn.IsEnabled = false;
+            checkAllBtn.IsEnabled = false;
+            uncheckAllBtn.IsEnabled = false;
+            exeCombo.IsEnabled = false;
+            titleBox.IsEnabled = false;
+            foreach (var x in dllChecks) x.Check.IsEnabled = false;
+            pcProgressPanel.IsVisible = true;
+
             try
             {
-                ConnectedRomEntry entry = _registry.ConnectPcGameFolder(
+                ConnectedRomEntry entry = await _registry.ConnectPcGameFolderAsync(
                     scan.InstallDir, gameTitle, mainExe.RelativePath, selectedBins);
                 CloseModal();
                 WorkspaceChanged?.Invoke();
@@ -332,7 +445,12 @@ public partial class WorkspaceWorkspaceView : UserControl
         ModalBodyPanel.Children.Clear();
         ModalButtonsPanel.Children.Clear();
 
-        var itemStates = new List<(DiscoveredRomCandidate Candidate, CheckBox Check, ComboBox PlatBox)>();
+        var itemStates = new List<(DiscoveredRomCandidate Candidate, CheckBox Check, ComboBox PlatBox, Border RowBorder, ProgressBar RowBar, TextBlock RowStatus, StackPanel RowProgressPanel)>();
+
+        static string NormalizeCandKey(string p)
+            => Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        var rowProgressMap = new Dictionary<string, (Border RowBorder, ProgressBar RowBar, TextBlock RowStatus, StackPanel RowProgressPanel)>(StringComparer.OrdinalIgnoreCase);
 
         var countText = new TextBlock
         {
@@ -435,17 +553,49 @@ public partial class WorkspaceWorkspaceView : UserControl
             rowGrid.Children.Add(info);
             rowGrid.Children.Add(platBox);
 
-            listStack.Children.Add(new Border
+            var rowBar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                Background = ParseBrush("#1A1E2B"),
+                Foreground = ParseBrush("#38BDF8")
+            };
+            var rowStatus = new TextBlock
+            {
+                Text = "Queued...",
+                FontSize = 10.5,
+                Foreground = ParseBrush("#94A3B8"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var rowProgressPanel = new StackPanel
+            {
+                IsVisible = false,
+                Spacing = 3,
+                Children = { rowBar, rowStatus }
+            };
+
+            var rowBody = new StackPanel
+            {
+                Spacing = 5,
+                Children = { rowGrid, rowProgressPanel }
+            };
+
+            var rowBorder = new Border
             {
                 Background = ParseBrush("#0D0F14"),
                 BorderBrush = ParseBrush("#1E2230"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(7),
                 Padding = new Thickness(10, 7),
-                Child = rowGrid
-            });
+                Child = rowBody
+            };
+            listStack.Children.Add(rowBorder);
 
-            itemStates.Add((cand, chk, platBox));
+            itemStates.Add((cand, chk, platBox, rowBorder, rowBar, rowStatus, rowProgressPanel));
+            rowProgressMap[NormalizeCandKey(cand.FullPath)] = (rowBorder, rowBar, rowStatus, rowProgressPanel);
         }
 
         UpdateSummary();
@@ -484,20 +634,20 @@ public partial class WorkspaceWorkspaceView : UserControl
         List<DiscoveredRomCandidate> GetSelectedCandidates()
         {
             var list = new List<DiscoveredRomCandidate>();
-            foreach (var (cand, chk, platBox) in itemStates)
+            foreach (var it in itemStates)
             {
-                if (chk.IsChecked != true) continue;
-                string plat = (platBox.SelectedItem?.ToString() ?? "PS2").ToLowerInvariant();
+                if (it.Check.IsChecked != true) continue;
+                string plat = (it.PlatBox.SelectedItem?.ToString() ?? "PS2").ToLowerInvariant();
                 list.Add(new DiscoveredRomCandidate
                 {
-                    RomName = cand.RomName,
-                    FileName = cand.FileName,
-                    FullPath = cand.FullPath,
-                    RelativeDisplayPath = cand.RelativeDisplayPath,
+                    RomName = it.Candidate.RomName,
+                    FileName = it.Candidate.FileName,
+                    FullPath = it.Candidate.FullPath,
+                    RelativeDisplayPath = it.Candidate.RelativeDisplayPath,
                     DetectedPlatform = plat,
-                    SizeBytes = cand.SizeBytes,
-                    CompanionFiles = cand.CompanionFiles,
-                    AlreadyConnected = cand.AlreadyConnected
+                    SizeBytes = it.Candidate.SizeBytes,
+                    CompanionFiles = it.Candidate.CompanionFiles,
+                    AlreadyConnected = it.Candidate.AlreadyConnected
                 });
             }
             return list;
@@ -521,22 +671,7 @@ public partial class WorkspaceWorkspaceView : UserControl
             }
         };
 
-        linkBtn.Click += (_, _) =>
-        {
-            List<DiscoveredRomCandidate> selected = GetSelectedCandidates();
-            if (selected.Count == 0)
-            {
-                progressText.Text = "Select at least one ROM first.";
-                progressText.Foreground = ParseBrush("#FCA5A5");
-                progressPanel.IsVisible = true;
-                return;
-            }
-            List<ConnectedRomEntry> linked = _registry.LinkRomsInPlace(scan.FolderPath, selected);
-            CloseModal();
-            WorkspaceChanged?.Invoke();
-        };
-
-        copyBtn.Click += async (_, _) =>
+        async Task RunImportAsync(bool copyToGolem)
         {
             List<DiscoveredRomCandidate> selected = GetSelectedCandidates();
             if (selected.Count == 0)
@@ -551,9 +686,30 @@ public partial class WorkspaceWorkspaceView : UserControl
             copyBtn.IsEnabled = false;
             checkAllBtn.IsEnabled = false;
             uncheckAllBtn.IsEnabled = false;
+            foreach (var it in itemStates)
+            {
+                it.Check.IsEnabled = false;
+                it.PlatBox.IsEnabled = false;
+                if (it.Check.IsChecked == true)
+                {
+                    it.RowProgressPanel.IsVisible = true;
+                    it.RowBar.Value = 0;
+                    it.RowBar.Foreground = ParseBrush("#38BDF8");
+                    it.RowStatus.Text = "Queued...";
+                    it.RowStatus.Foreground = ParseBrush("#94A3B8");
+                }
+                else
+                {
+                    it.RowBorder.Opacity = 0.45;
+                }
+            }
+
             progressPanel.IsVisible = true;
+            progressBar.Value = 0;
             progressText.Foreground = ParseBrush("#38BDF8");
-            progressText.Text = "Starting copy into Golem/roms/...";
+            progressText.Text = copyToGolem
+                ? "Starting copy & code-size estimation..."
+                : "Linking ROMs & estimating code sizes...";
 
             _copyCts = new CancellationTokenSource();
             var prog = new Progress<RomCopyProgress>(p =>
@@ -562,35 +718,76 @@ public partial class WorkspaceWorkspaceView : UserControl
                 {
                     progressBar.Value = p.OverallPercent;
                     progressText.Text = p.Message;
+
+                    if (!string.IsNullOrWhiteSpace(p.ItemKey)
+                        && rowProgressMap.TryGetValue(p.ItemKey, out var rowUi))
+                    {
+                        rowUi.RowProgressPanel.IsVisible = true;
+                        rowUi.RowBar.Value = p.ItemPercent;
+                        if (!string.IsNullOrWhiteSpace(p.ItemPhase))
+                        {
+                            rowUi.RowStatus.Text = p.ItemPhase;
+                        }
+                        if (p.ItemPercent >= 100.0)
+                        {
+                            rowUi.RowBar.Foreground = ParseBrush("#10B981");
+                            rowUi.RowStatus.Foreground = ParseBrush("#34D399");
+                        }
+                        else
+                        {
+                            rowUi.RowBar.Foreground = ParseBrush("#38BDF8");
+                            rowUi.RowStatus.Foreground = ParseBrush("#93C5FD");
+                        }
+                    }
                 });
             });
 
             try
             {
-                List<ConnectedRomEntry> copied = await _registry.CopyRomsIntoGolemAsync(
-                    scan.FolderPath, selected, prog, _copyCts.Token);
+                if (copyToGolem)
+                {
+                    await _registry.CopyRomsIntoGolemAsync(scan.FolderPath, selected, prog, _copyCts.Token);
+                }
+                else
+                {
+                    await _registry.LinkRomsInPlaceAsync(scan.FolderPath, selected, prog, _copyCts.Token);
+                }
                 CloseModal();
                 WorkspaceChanged?.Invoke();
             }
             catch (OperationCanceledException)
             {
-                progressText.Text = "Copy cancelled (source ROMs untouched).";
+                progressText.Text = copyToGolem
+                    ? "Copy cancelled (source ROMs untouched)."
+                    : "Link cancelled.";
                 progressText.Foreground = ParseBrush("#FCD34D");
                 linkBtn.IsEnabled = true;
                 copyBtn.IsEnabled = true;
                 checkAllBtn.IsEnabled = true;
                 uncheckAllBtn.IsEnabled = true;
+                foreach (var it in itemStates)
+                {
+                    it.Check.IsEnabled = true;
+                    it.PlatBox.IsEnabled = true;
+                    it.RowBorder.Opacity = 1.0;
+                }
                 cancelBtn.IsEnabled = true;
                 cancelBtn.Content = "Close";
             }
             catch (Exception ex)
             {
-                progressText.Text = $"Copy failed: {ex.Message}";
+                progressText.Text = $"Import failed: {ex.Message}";
                 progressText.Foreground = ParseBrush("#FCA5A5");
                 linkBtn.IsEnabled = true;
                 copyBtn.IsEnabled = true;
                 checkAllBtn.IsEnabled = true;
                 uncheckAllBtn.IsEnabled = true;
+                foreach (var it in itemStates)
+                {
+                    it.Check.IsEnabled = true;
+                    it.PlatBox.IsEnabled = true;
+                    it.RowBorder.Opacity = 1.0;
+                }
                 cancelBtn.IsEnabled = true;
                 cancelBtn.Content = "Close";
             }
@@ -599,7 +796,10 @@ public partial class WorkspaceWorkspaceView : UserControl
                 _copyCts?.Dispose();
                 _copyCts = null;
             }
-        };
+        }
+
+        linkBtn.Click += async (_, _) => await RunImportAsync(copyToGolem: false);
+        copyBtn.Click += async (_, _) => await RunImportAsync(copyToGolem: true);
 
         ModalButtonsPanel.Children.Add(cancelBtn);
         ModalButtonsPanel.Children.Add(linkBtn);
@@ -700,6 +900,530 @@ public partial class WorkspaceWorkspaceView : UserControl
         ModalButtonsPanel.Children.Add(cancelBtn);
         ModalButtonsPanel.Children.Add(pickFileBtn);
         ModalButtonsPanel.Children.Add(pickFolderBtn);
+        this.IsVisible = true;
+        ModalOverlay.IsVisible = true;
+    }
+
+    private void ShowEmptySmartScanWithSettingsModal(SmartGameFolderScanResult scan)
+    {
+        ModalTitleText.Text = "No Games Found in Top Folder";
+        ModalMessageText.Text =
+            $"No console ROMs or PC game executables were found directly in '{scan.FolderPath}', though subfolders exist. Recursive folder searching is currently Off in Settings.";
+
+        ModalBodyPanel.Children.Clear();
+        ModalButtonsPanel.Children.Clear();
+
+        Button settingsBtn = MakeCompactButton("Open Settings", isPrimary: true);
+        settingsBtn.Click += (_, _) =>
+        {
+            CloseModal();
+            OpenSettingsRequested?.Invoke();
+        };
+
+        Button okBtn = MakeCompactButton("OK", isPrimary: false);
+        okBtn.Click += (_, _) => CloseModal();
+
+        ModalButtonsPanel.Children.Add(okBtn);
+        ModalButtonsPanel.Children.Add(settingsBtn);
+        this.IsVisible = true;
+        ModalOverlay.IsVisible = true;
+    }
+
+    private void ShowSmartCollectionImportModal(SmartGameFolderScanResult scan)
+    {
+        ModalTitleText.Text = "Connect Game(s) into Golem";
+        int totalFound = scan.PcGameCandidates.Count + scan.RomCandidates.Count;
+        string recNote = scan.RecursiveUsed ? " (recursive scan)" : "";
+        ModalMessageText.Text =
+            $"Detected {scan.PcGameCandidates.Count} PC game(s) and {scan.RomCandidates.Count} console ROM(s){recNote} in {scan.FolderPath}. " +
+            "Your original files are never modified.";
+
+        ModalBodyPanel.Children.Clear();
+        ModalButtonsPanel.Children.Clear();
+
+        var pcItems = new List<(DiscoveredPcGameCandidate Candidate, CheckBox Check, Border RowBorder, ProgressBar RowBar, TextBlock RowStatus, StackPanel RowProgressPanel, string Key)>();
+        var romItems = new List<(DiscoveredRomCandidate Candidate, CheckBox Check, ComboBox PlatBox, Border RowBorder, ProgressBar RowBar, TextBlock RowStatus, StackPanel RowProgressPanel, string Key)>();
+        var romProgressMap = new Dictionary<string, (Border RowBorder, ProgressBar RowBar, TextBlock RowStatus, StackPanel RowProgressPanel)>(StringComparer.OrdinalIgnoreCase);
+
+        static string NormalizeCandKey(string p)
+            => Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        var countText = new TextBlock
+        {
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = ParseBrush("#38BDF8"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        void UpdateSummary()
+        {
+            int pcSel = pcItems.Count(x => x.Check.IsChecked == true);
+            int romSel = romItems.Count(x => x.Check.IsChecked == true);
+            long selBytes = pcItems.Where(x => x.Check.IsChecked == true).Sum(x => x.Candidate.SizeBytes)
+                + romItems.Where(x => x.Check.IsChecked == true).Sum(x => x.Candidate.SizeBytes);
+            countText.Text = $"{pcSel + romSel} / {totalFound} checked · {ToolchainManagerService.FormatBytes(selBytes)}";
+        }
+
+        Button checkAllBtn = MakeCompactButton("Check All", isPrimary: false);
+        checkAllBtn.Click += (_, _) =>
+        {
+            foreach (var it in pcItems) it.Check.IsChecked = true;
+            foreach (var it in romItems) it.Check.IsChecked = true;
+            UpdateSummary();
+        };
+
+        Button uncheckAllBtn = MakeCompactButton("Uncheck All", isPrimary: false);
+        uncheckAllBtn.Click += (_, _) =>
+        {
+            foreach (var it in pcItems) it.Check.IsChecked = false;
+            foreach (var it in romItems) it.Check.IsChecked = false;
+            UpdateSummary();
+        };
+
+        var toolbar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,6,Auto,*,Auto") };
+        Grid.SetColumn(checkAllBtn, 0);
+        Grid.SetColumn(uncheckAllBtn, 2);
+        Grid.SetColumn(countText, 4);
+        toolbar.Children.Add(checkAllBtn);
+        toolbar.Children.Add(uncheckAllBtn);
+        toolbar.Children.Add(countText);
+        ModalBodyPanel.Children.Add(toolbar);
+
+        var listStack = new StackPanel { Spacing = 6 };
+
+        foreach (DiscoveredPcGameCandidate pc in scan.PcGameCandidates)
+        {
+            var chk = new CheckBox
+            {
+                IsChecked = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            chk.IsCheckedChanged += (_, _) => UpdateSummary();
+
+            var info = new StackPanel { Spacing = 1, Margin = new Thickness(4, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            nameRow.Children.Add(new TextBlock
+            {
+                Text = pc.Title,
+                FontSize = 12,
+                FontWeight = FontWeight.Bold,
+                Foreground = ParseBrush("#F8FAFC")
+            });
+            nameRow.Children.Add(MakeChip("PC", "#0F2419", "#166534", "#4ADE80"));
+            if (pc.AlreadyConnected)
+            {
+                nameRow.Children.Add(MakeChip("Connected", "#0B2018", "#059669", "#6EE7B7"));
+            }
+            int dllCnt = Math.Max(0, pc.SelectedBinaries.Count - 1);
+            info.Children.Add(nameRow);
+            info.Children.Add(new TextBlock
+            {
+                Text = $"{pc.RelativeDisplayPath}  ·  {pc.MainExeRelative} (+{dllCnt} DLL)  ·  {pc.Architecture} · {ToolchainManagerService.FormatBytes(pc.SizeBytes)}",
+                FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
+                FontSize = 10.5,
+                Foreground = ParseBrush("#64748B"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            Grid.SetColumn(chk, 0);
+            Grid.SetColumn(info, 1);
+            rowGrid.Children.Add(chk);
+            rowGrid.Children.Add(info);
+
+            var rowBar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                Background = ParseBrush("#1A1E2B"),
+                Foreground = ParseBrush("#22C55E")
+            };
+            var rowStatus = new TextBlock
+            {
+                Text = "Queued...",
+                FontSize = 10.5,
+                Foreground = ParseBrush("#94A3B8"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var rowProgressPanel = new StackPanel
+            {
+                IsVisible = false,
+                Spacing = 3,
+                Children = { rowBar, rowStatus }
+            };
+
+            var rowBorder = new Border
+            {
+                Background = ParseBrush("#0D0F14"),
+                BorderBrush = ParseBrush("#1E2230"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(10, 7),
+                Child = new StackPanel { Spacing = 5, Children = { rowGrid, rowProgressPanel } }
+            };
+            listStack.Children.Add(rowBorder);
+            pcItems.Add((pc, chk, rowBorder, rowBar, rowStatus, rowProgressPanel, NormalizeCandKey(pc.InstallDir)));
+        }
+
+        foreach (DiscoveredRomCandidate cand in scan.RomCandidates)
+        {
+            var chk = new CheckBox
+            {
+                IsChecked = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            chk.IsCheckedChanged += (_, _) => UpdateSummary();
+
+            var platBox = new ComboBox
+            {
+                Classes = { "gameDropdown" },
+                ItemsSource = new[] { "N64", "PS1", "PS2" },
+                SelectedItem = cand.DetectedPlatform.ToUpperInvariant() switch
+                {
+                    "N64" => "N64",
+                    "PS1" => "PS1",
+                    _ => "PS2"
+                },
+                MinWidth = 76,
+                MinHeight = 26,
+                Padding = new Thickness(8, 2),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var info = new StackPanel { Spacing = 1, Margin = new Thickness(4, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            var nameRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            nameRow.Children.Add(new TextBlock
+            {
+                Text = cand.RomName,
+                FontSize = 12,
+                FontWeight = FontWeight.Bold,
+                Foreground = ParseBrush("#F8FAFC")
+            });
+            if (cand.AlreadyConnected)
+            {
+                nameRow.Children.Add(MakeChip("Connected", "#0B2018", "#059669", "#6EE7B7"));
+            }
+            if (cand.CompanionFiles.Count > 0)
+            {
+                nameRow.Children.Add(MakeChip($"+{cand.CompanionFiles.Count} bin", "#161821", "#2C303D", "#94A3B8"));
+            }
+            info.Children.Add(nameRow);
+            info.Children.Add(new TextBlock
+            {
+                Text = $"{cand.RelativeDisplayPath}  ·  {ToolchainManagerService.FormatBytes(cand.SizeBytes)}",
+                FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
+                FontSize = 10.5,
+                Foreground = ParseBrush("#64748B"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+            Grid.SetColumn(chk, 0);
+            Grid.SetColumn(info, 1);
+            Grid.SetColumn(platBox, 2);
+            rowGrid.Children.Add(chk);
+            rowGrid.Children.Add(info);
+            rowGrid.Children.Add(platBox);
+
+            var rowBar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                Background = ParseBrush("#1A1E2B"),
+                Foreground = ParseBrush("#38BDF8")
+            };
+            var rowStatus = new TextBlock
+            {
+                Text = "Queued...",
+                FontSize = 10.5,
+                Foreground = ParseBrush("#94A3B8"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            var rowProgressPanel = new StackPanel
+            {
+                IsVisible = false,
+                Spacing = 3,
+                Children = { rowBar, rowStatus }
+            };
+
+            var rowBorder = new Border
+            {
+                Background = ParseBrush("#0D0F14"),
+                BorderBrush = ParseBrush("#1E2230"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(10, 7),
+                Child = new StackPanel { Spacing = 5, Children = { rowGrid, rowProgressPanel } }
+            };
+            listStack.Children.Add(rowBorder);
+
+            string candKey = NormalizeCandKey(cand.FullPath);
+            romItems.Add((cand, chk, platBox, rowBorder, rowBar, rowStatus, rowProgressPanel, candKey));
+            romProgressMap[candKey] = (rowBorder, rowBar, rowStatus, rowProgressPanel);
+        }
+
+        UpdateSummary();
+
+        ModalBodyPanel.Children.Add(new ScrollViewer
+        {
+            MaxHeight = 270,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            Content = listStack
+        });
+
+        var progressPanel = new StackPanel { IsVisible = false, Spacing = 5 };
+        var progressBar = new ProgressBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = 0,
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = ParseBrush("#1A1E2B"),
+            Foreground = ParseBrush("#38BDF8")
+        };
+        var progressText = new TextBlock
+        {
+            Text = "",
+            FontSize = 11.5,
+            Foreground = ParseBrush("#38BDF8"),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        progressPanel.Children.Add(progressBar);
+        progressPanel.Children.Add(progressText);
+        ModalBodyPanel.Children.Add(progressPanel);
+
+        var cancelBtn = new Button { Classes = { "secondaryPillBtn" }, Content = "Cancel" };
+        Button? linkBtn = null;
+        Button? copyBtn = null;
+
+        cancelBtn.Click += (_, _) =>
+        {
+            if (_copyCts is not null)
+            {
+                cancelBtn.IsEnabled = false;
+                cancelBtn.Content = "Cancelling...";
+                try { _copyCts.Cancel(); } catch { }
+            }
+            else
+            {
+                CloseModal();
+            }
+        };
+
+        async Task RunSmartImportAsync(bool copyRomsToGolem)
+        {
+            var selectedPcs = pcItems.Where(x => x.Check.IsChecked == true).ToList();
+            var selectedRoms = romItems.Where(x => x.Check.IsChecked == true).ToList();
+            int totalSteps = selectedPcs.Count + selectedRoms.Count;
+            if (totalSteps == 0)
+            {
+                progressText.Text = "Select at least one game first.";
+                progressText.Foreground = ParseBrush("#FCA5A5");
+                progressPanel.IsVisible = true;
+                return;
+            }
+
+            if (linkBtn is not null) linkBtn.IsEnabled = false;
+            if (copyBtn is not null) copyBtn.IsEnabled = false;
+            checkAllBtn.IsEnabled = false;
+            uncheckAllBtn.IsEnabled = false;
+
+            foreach (var it in pcItems)
+            {
+                it.Check.IsEnabled = false;
+                if (it.Check.IsChecked == true)
+                {
+                    it.RowProgressPanel.IsVisible = true;
+                    it.RowBar.Value = 0;
+                    it.RowBar.Foreground = ParseBrush("#22C55E");
+                    it.RowStatus.Text = "Queued...";
+                    it.RowStatus.Foreground = ParseBrush("#94A3B8");
+                }
+                else
+                {
+                    it.RowBorder.Opacity = 0.45;
+                }
+            }
+            foreach (var it in romItems)
+            {
+                it.Check.IsEnabled = false;
+                it.PlatBox.IsEnabled = false;
+                if (it.Check.IsChecked == true)
+                {
+                    it.RowProgressPanel.IsVisible = true;
+                    it.RowBar.Value = 0;
+                    it.RowBar.Foreground = ParseBrush("#38BDF8");
+                    it.RowStatus.Text = "Queued...";
+                    it.RowStatus.Foreground = ParseBrush("#94A3B8");
+                }
+                else
+                {
+                    it.RowBorder.Opacity = 0.45;
+                }
+            }
+
+            progressPanel.IsVisible = true;
+            progressBar.Value = 0;
+            progressText.Foreground = ParseBrush("#38BDF8");
+            progressText.Text = "Connecting selected games into Golem...";
+
+            _copyCts = new CancellationTokenSource();
+            int doneCount = 0;
+            try
+            {
+                foreach (var pc in selectedPcs)
+                {
+                    _copyCts.Token.ThrowIfCancellationRequested();
+                    pc.RowBar.Value = 40;
+                    pc.RowStatus.Text = "Snapshotting PE binaries & estimating code size...";
+                    pc.RowStatus.Foreground = ParseBrush("#86EFAC");
+                    progressText.Text = $"Linking PC game {pc.Candidate.Title} ({doneCount + 1}/{totalSteps})...";
+
+                    ConnectedRomEntry entry = await _registry.ConnectPcGameFolderAsync(
+                        pc.Candidate.InstallDir,
+                        pc.Candidate.Title,
+                        pc.Candidate.MainExeRelative,
+                        pc.Candidate.SelectedBinaries);
+
+                    doneCount++;
+                    pc.RowBar.Value = 100;
+                    pc.RowBar.Foreground = ParseBrush("#10B981");
+                    pc.RowStatus.Text = entry.EstimatedCodeBytes > 0
+                        ? $"Done · ~{ToolchainManagerService.FormatBytes(entry.EstimatedCodeBytes)} code"
+                        : "Done";
+                    pc.RowStatus.Foreground = ParseBrush("#34D399");
+                    progressBar.Value = Math.Clamp(100.0 * doneCount / totalSteps, 0, 100);
+                }
+
+                if (selectedRoms.Count > 0)
+                {
+                    var romCands = selectedRoms.Select(it => new DiscoveredRomCandidate
+                    {
+                        RomName = it.Candidate.RomName,
+                        FileName = it.Candidate.FileName,
+                        FullPath = it.Candidate.FullPath,
+                        RelativeDisplayPath = it.Candidate.RelativeDisplayPath,
+                        DetectedPlatform = (it.PlatBox.SelectedItem?.ToString() ?? "PS2").ToLowerInvariant(),
+                        SizeBytes = it.Candidate.SizeBytes,
+                        CompanionFiles = it.Candidate.CompanionFiles,
+                        AlreadyConnected = it.Candidate.AlreadyConnected
+                    }).ToList();
+
+                    double pcShare = 100.0 * selectedPcs.Count / totalSteps;
+                    double romShare = 100.0 - pcShare;
+
+                    var prog = new Progress<RomCopyProgress>(p =>
+                    {
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            progressBar.Value = Math.Clamp(pcShare + romShare * (p.OverallPercent / 100.0), 0, 100);
+                            progressText.Text = p.Message;
+
+                            if (!string.IsNullOrWhiteSpace(p.ItemKey)
+                                && romProgressMap.TryGetValue(p.ItemKey, out var rowUi))
+                            {
+                                rowUi.RowProgressPanel.IsVisible = true;
+                                rowUi.RowBar.Value = p.ItemPercent;
+                                if (!string.IsNullOrWhiteSpace(p.ItemPhase))
+                                {
+                                    rowUi.RowStatus.Text = p.ItemPhase;
+                                }
+                                if (p.ItemPercent >= 100.0)
+                                {
+                                    rowUi.RowBar.Foreground = ParseBrush("#10B981");
+                                    rowUi.RowStatus.Foreground = ParseBrush("#34D399");
+                                }
+                                else
+                                {
+                                    rowUi.RowBar.Foreground = ParseBrush("#38BDF8");
+                                    rowUi.RowStatus.Foreground = ParseBrush("#93C5FD");
+                                }
+                            }
+                        });
+                    });
+
+                    if (copyRomsToGolem)
+                    {
+                        await _registry.CopyRomsIntoGolemAsync(scan.FolderPath, romCands, prog, _copyCts.Token);
+                    }
+                    else
+                    {
+                        await _registry.LinkRomsInPlaceAsync(scan.FolderPath, romCands, prog, _copyCts.Token);
+                    }
+                }
+
+                CloseModal();
+                WorkspaceChanged?.Invoke();
+            }
+            catch (OperationCanceledException)
+            {
+                progressText.Text = "Import cancelled.";
+                progressText.Foreground = ParseBrush("#FCD34D");
+                if (linkBtn is not null) linkBtn.IsEnabled = true;
+                if (copyBtn is not null) copyBtn.IsEnabled = true;
+                checkAllBtn.IsEnabled = true;
+                uncheckAllBtn.IsEnabled = true;
+                foreach (var it in pcItems) { it.Check.IsEnabled = true; it.RowBorder.Opacity = 1.0; }
+                foreach (var it in romItems) { it.Check.IsEnabled = true; it.PlatBox.IsEnabled = true; it.RowBorder.Opacity = 1.0; }
+                cancelBtn.IsEnabled = true;
+                cancelBtn.Content = "Close";
+            }
+            catch (Exception ex)
+            {
+                progressText.Text = $"Import failed: {ex.Message}";
+                progressText.Foreground = ParseBrush("#FCA5A5");
+                if (linkBtn is not null) linkBtn.IsEnabled = true;
+                if (copyBtn is not null) copyBtn.IsEnabled = true;
+                checkAllBtn.IsEnabled = true;
+                uncheckAllBtn.IsEnabled = true;
+                foreach (var it in pcItems) { it.Check.IsEnabled = true; it.RowBorder.Opacity = 1.0; }
+                foreach (var it in romItems) { it.Check.IsEnabled = true; it.PlatBox.IsEnabled = true; it.RowBorder.Opacity = 1.0; }
+                cancelBtn.IsEnabled = true;
+                cancelBtn.Content = "Close";
+            }
+            finally
+            {
+                _copyCts?.Dispose();
+                _copyCts = null;
+            }
+        }
+
+        ModalButtonsPanel.Children.Add(cancelBtn);
+        if (scan.RomCandidates.Count == 0)
+        {
+            linkBtn = new Button
+            {
+                Classes = { "primaryPillBtn" },
+                Background = ParseBrush("#14532D"),
+                BorderBrush = ParseBrush("#22C55E"),
+                Foreground = ParseBrush("#DCFCE7"),
+                Content = "Link Selected PC Games"
+            };
+            linkBtn.Click += async (_, _) => await RunSmartImportAsync(copyRomsToGolem: false);
+            ModalButtonsPanel.Children.Add(linkBtn);
+        }
+        else
+        {
+            linkBtn = new Button { Classes = { "secondaryPillBtn" }, Content = "Keep ROMs in Place (Link)" };
+            copyBtn = new Button { Classes = { "primaryPillBtn" }, Content = "Copy ROMs to roms/<console>" };
+            linkBtn.Click += async (_, _) => await RunSmartImportAsync(copyRomsToGolem: false);
+            copyBtn.Click += async (_, _) => await RunSmartImportAsync(copyRomsToGolem: true);
+            ModalButtonsPanel.Children.Add(linkBtn);
+            ModalButtonsPanel.Children.Add(copyBtn);
+        }
+
         this.IsVisible = true;
         ModalOverlay.IsVisible = true;
     }

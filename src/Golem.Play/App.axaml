@@ -1,0 +1,106 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Golem.Play.App"
+             RequestedThemeVariant="Dark">
+  <Application.Styles>
+    <FluentTheme />
+
+    <Style Selector="Button.playTabBtn">
+      <Setter Property="Background" Value="#14161F" />
+      <Setter Property="Foreground" Value="#94A3B8" />
+      <Setter Property="BorderBrush" Value="#252836" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="16,9" />
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.playTabBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1E2230" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+    </Style>
+    <Style Selector="Button.playTabBtn:focus-visible">
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+
+    <Style Selector="Button.primaryActionBtn">
+      <Setter Property="Background" Value="#1D4ED8" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="18,10" />
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.primaryActionBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#2563EB" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.primaryActionBtn:focus-visible">
+      <Setter Property="BorderBrush" Value="#93C5FD" />
+      <Setter Property="BorderThickness" Value="3" />
+    </Style>
+
+    <Style Selector="Button.secondaryActionBtn">
+      <Setter Property="Background" Value="#181B25" />
+      <Setter Property="Foreground" Value="#E2E8F0" />
+      <Setter Property="BorderBrush" Value="#2D3244" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="14,9" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.secondaryActionBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#242938" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.secondaryActionBtn:focus-visible">
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+
+    <Style Selector="Button.gameCardBtn">
+      <Setter Property="Background" Value="#141720" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+      <Setter Property="BorderBrush" Value="#262A38" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="14,12" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.gameCardBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1B2030" />
+    </Style>
+    <Style Selector="Button.gameCardBtn:focus-visible">
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+
+    <Style Selector="TextBox.playInput">
+      <Setter Property="Background" Value="#12141C" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+      <Setter Property="BorderBrush" Value="#2A2E3D" />
+      <Setter Property="BorderThickness" Value="1.5" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+    <Style Selector="TextBox.playInput:focus-visible">
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+
+    <Style Selector="ToggleSwitch:focus-visible">
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+  </Application.Styles>
+</Application>

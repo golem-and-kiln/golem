@@ -66,7 +66,7 @@ public partial class HelpWorkspaceView : UserControl
                 new("05", "Decomp Ready (Polish & Export)", "Pass all 5 polish gates and export a clean-room repository.", "#A7F3D0",
                 [
                     "Stage 5 requires semantic_verify.py --strict --require-polish at 100% (5/5 polish gates, 0 lint, 0 unresolved externs, 100% Clang): zero hex globals (D_XXXXXXXX), zero func_XXXXXXXX references or comments, zero raw pointer-cast helpers, and modular file sizes.",
-                    "Use the Generate Decomp Prompt button in the bottom bar for an autonomous Stages 0–5 workflow, then run Golem.exe --export-decomp \"<Game>\" and re-run --strict --require-polish on exports/<game>-decomp/."
+                    "Use More Options → Copy Decomp Prompt in the game view's top bar for an autonomous Stages 0–5 workflow, then run Golem.exe --export-decomp \"<Game>\" and re-run --strict --require-polish on exports/<game>-decomp/."
                 ])
             ]),
 
@@ -86,7 +86,19 @@ public partial class HelpWorkspaceView : UserControl
                 ]),
                 new(null, "Reference (Read-Only Vanilla)", null, "#C084FC",
                 [
-                    "Untouched upstream decompilations and PC ports stored in reference_library/ (or linked externally) and browsed in Golem's standalone Reference tab (Decomps & PC Ports sub-tabs) for SDK, struct, and renderer reference."
+                    "Untouched upstream decompilations and PC ports stored in reference_library/ (or linked via New Reference) and browsed in Golem's standalone Reference tab for SDK, struct, and renderer reference."
+                ]),
+                new(null, "Blueprints & Custom Prompts", null, "#22D3EE",
+                [
+                    "Reusable game-feel templates (like N64 FPS Template, Mouse Menus & Intro Skips, and Controller & Rumble Combo Pak) and custom LLM prompts stored in blueprints/*.md, browsed and edited in the Blueprints tab and taggable on Mods."
+                ]),
+                new(null, "GDDS (Gaming Dewey Decimal System)", null, "#38BDF8",
+                [
+                    "Call-numbered engineering knowledge base (000–300 under agent_docs/GDDS.md and agent_docs/extras/codex/) covering console hardware quirks, recompiler traps, and renderer standards — searchable in the GDDS tab right above Help."
+                ]),
+                new(null, "Port Runtime Log (userdata/port.log)", null, "#F59E0B",
+                [
+                    "Per-port persistent log captured automatically whenever a console PC port runs from Golem, recording session timestamps, stdout/stderr diagnostics, and abnormal/crash exit codes in the PC Port → Log tab."
                 ]),
                 new(null, "Truth Oracle (recomp/src/)", null, "#86EFAC",
                 [
@@ -158,13 +170,18 @@ public partial class HelpWorkspaceView : UserControl
                 ]),
                 new(null, "Automated First-30-Seconds Smoke Test", "Verify the live executable before calling any port complete.", "#60A5FA",
                 [
-                    "Compiling and hitting 12/12 wired capabilities is never enough on its own. Use the Generate PC Port Prompt button in the PC Port footer bar to run an automated launch-and-capture pass across the first 30 seconds of gameplay (boot, logos, intro, title, menu/gameplay).",
+                    "Compiling and hitting 12/12 wired capabilities is never enough on its own. Use More Options → Copy PC Port Prompt in the PC Port view's top bar to run an automated launch-and-capture pass across the first 30 seconds of gameplay (boot, logos, intro, title, menu/gameplay).",
                     "Every captured screenshot, audio output check, and frame-pacing log is audited for visual seams, culling holes, audio stalls, or input issues — fixing root causes and re-running a clean 30-second pass before handing off completion."
+                ]),
+                new(null, "Persistent Port Log (userdata/port.log)", "Automatic session, stderr, and crash capture in PC Port → Log.", "#F59E0B",
+                [
+                    "Every PC port includes a Log tab displaying <portDir>/userdata/port.log along with its file size, line count, Open File, and Reset Log controls.",
+                    "Launching a console PC port through Golem records session headers, runtime warnings/errors emitted to stderr/stdout, and any non-zero crash exit codes so issues stay readable even after the window closes."
                 ]),
                 new(null, "In-Game F12 Bug Reports & Living Backport", "Turn live test captures into fixes and cleaner decomp symbols.", "#C4B5FD",
                 [
                     "Pressing F12 in-game packages a compact report bundle (userdata/reports/golem_br-<game>-xxxxx.zip with downscaled JPEG screenshot, 24 kHz IMA ADPCM audio tail, state, and word-wrapped notes) that Golem unpacks automatically in the Bug Reports tab.",
-                    "Whenever porting or debugging confirms what an unknown constant, struct field, or global controls live in-game, that confirmed name is backported directly into semantic/<Game>/decomp/."
+                    "Transient autonomous smoke bundles are auto-cleaned unless explicitly flagged as Needs Inspection with a written reason; copying a ticket's LLM prompt offers an immediate one-click delete option. Confirmed constants and structs found during porting are backported into semantic/<Game>/decomp/."
                 ])
             ]),
 
@@ -200,10 +217,10 @@ public partial class HelpWorkspaceView : UserControl
             CalloutBody: "All C/C++ decomp, MinHook proxy DLLs, and rebuilt modules live strictly inside semantic/ and pc port/. Golem's Deploy button copies built files into the linked game folder where Windows expects them, backs up any overwritten vanilla files, and lets you revert to 100% vanilla anytime.",
             Sections:
             [
-                new("1", "Link Installed PC Game (+ Link PC Game)", "Point at Steam/GOG once; snapshot only .exe and engine .dll binaries.", "#22C55E",
+                new("1", "Connect a Game or PC Port (New Decomp / New PC Port)", "Point at Steam/GOG or a local folder; snapshot only .exe and engine .dll binaries.", "#22C55E",
                 [
-                    "In Workspace, click '+ Link PC Game' and select an installed game folder. Golem automatically detects the main executable (x86/x64) and sibling engine DLLs.",
-                    "Golem copies ONLY the selected .exe and .dll files into semantic/<Game>/intake/ (leaving gigabytes of textures/audio untouched in place) so address layouts stay frozen even if Steam updates later."
+                    "In Decomps or PC Ports, click 'New Decomp' / 'New PC Port' (or 'New Community Port' on the PC Ports view for existing third-party ports/SDKs) and select the game folder.",
+                    "For PC games, Golem snapshots ONLY the selected .exe and .dll files into semantic/<Game>/intake/ (leaving gigabytes of textures/audio untouched in place) so address layouts stay frozen even if Steam updates later."
                 ]),
                 new("2", "Isolated Clean Code Staging", "Keep your Git-ready code completely separate from retail assets.", "#38BDF8",
                 [
@@ -218,12 +235,45 @@ public partial class HelpWorkspaceView : UserControl
                 new("4", "Local User Vault (vault/) vs. Reference (reference_library/)", "Keep private ROM-derived artifacts separate from vanilla upstream repos.", "#C4B5FD",
                 [
                     "Files Golem generates from your own local discs or decomps (like PS2 Sony SDK signatures, PC game codex indexes, or archived silos) belong in Golem/vault/ — excluded in .gitignore so they stay strictly on your machine.",
-                    "Untouched upstream repos you want to browse in Golem's Reference tab belong in read-only reference_library/ (or linked externally from the Reference tab)."
+                    "Untouched upstream repos you want to browse in Golem's Reference tab belong in read-only reference_library/ (or linked via 'New Reference')."
+                ])
+            ]),
+
+        new(
+            Id: "ecosystem",
+            Number: "06",
+            Title: "Blueprints, Mods & GDDS",
+            Hook: "Reuse port blueprints, track Blueprint vs. Custom mod scope, and browse the GDDS codex.",
+            Lead: "Golem ties together reusable game-feel blueprints, mod workbench scope tracking, live bug/log capture, and the call-numbered GDDS engineering library so improvements carry forward across games.",
+            CalloutTitle: null,
+            CalloutBody: null,
+            Sections:
+            [
+                new(null, "Blueprints & Custom Prompts", "Standard game-feel baselines plus editable custom prompts.", "#22D3EE",
+                [
+                    "Built-in blueprints (N64 FPS Template, Mouse Menus & Intro Skips, N64 Controller & Rumble Combo Pak) define clean, consistent input, cursor, and pak behavior without touching gameplay logic.",
+                    "Click 'New Blueprint' to save your own prompt with multi-console selection (including automatic 'All' rollup) and Type categories ('FPS', 'Universal', or custom types via 'Add New'). Use the 'Edit' button in the inspector whenever you intentionally want to update a blueprint."
+                ]),
+                new(null, "Mods Workbench & Blueprint Scope Tracking", "Separate shared blueprint behavior from per-mod custom work.", "#C084FC",
+                [
+                    "Use 'New Mod' on the Mods tab (or 'New Community Port' on PC Ports to spawn mods from existing ports) to manage standalone mods alongside optional decomp links.",
+                    "In a Mod's 'Blueprints & Scope' tab, tag which Blueprints the mod inherits and list custom changes outside those blueprints; Golem surfaces those pills in the Mods table and embeds them into More Options → Copy Mod Prompt."
+                ]),
+                new(null, "GDDS Engineering Codex Navigator", "Search 000–300 call-numbered hardware, SDK, and porting books.", "#38BDF8",
+                [
+                    "Open the GDDS tab directly above Help in the sidebar to filter engineering notes by Console (All, N64, PS2, PS1, PC), Dewey Shelf (000 Catalog, 100 Hardware, 200 SDKs & VMs, 300 Engines & Porting), or symptom keywords.",
+                    "Read formatted specifications, code snippets, and 000 symptom-to-call-number triage tables directly inside Golem — or click Copy Path / Open File to share a book with your coding agent."
+                ]),
+                new(null, "Consistent Workspace Actions & Live Logs", "Predictable controls across every section.", "#6EE7B7",
+                [
+                    "Every primary workspace uses the same clean action naming in the top-right bar: New Decomp, New PC Port, New Community Port, New Mod, New Blueprint, and New Reference.",
+                    "Inspect persistent port output and crash exit codes anytime in PC Port → Log (with size tracking and Reset Log), and copy LLM triage prompts directly from Bug Reports."
                 ])
             ])
     ];
 
     private static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, monospace");
+    private static readonly IBrush TextSelectionBrush = new SolidColorBrush(Color.Parse("#2563EB"));
 
     public event Action? BeforeTopicNavigate;
 
@@ -380,12 +430,13 @@ public partial class HelpWorkspaceView : UserControl
             Margin = new Thickness(0, 0, 0, 22)
         };
         var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var titleText = new TextBlock
+        var titleText = new SelectableTextBlock
         {
             Text = chapter.Title,
             FontSize = 24,
             FontWeight = FontWeight.Bold,
             Foreground = ParseBrush("#F8FAFC", "#F8FAFC"),
+            SelectionBrush = TextSelectionBrush,
             TextWrapping = TextWrapping.Wrap
         };
         Grid.SetColumn(titleText, 0);
@@ -403,32 +454,35 @@ public partial class HelpWorkspaceView : UserControl
         titleRow.Children.Add(counterText);
         headerStack.Children.Add(titleRow);
 
-        headerStack.Children.Add(new TextBlock
+        headerStack.Children.Add(new SelectableTextBlock
         {
             Text = chapter.Lead,
             FontSize = 13.5,
             LineHeight = 22,
             Foreground = ParseBrush("#CBD5E1", "#CBD5E1"),
+            SelectionBrush = TextSelectionBrush,
             TextWrapping = TextWrapping.Wrap
         });
 
         if (!string.IsNullOrWhiteSpace(chapter.CalloutTitle) && !string.IsNullOrWhiteSpace(chapter.CalloutBody))
         {
             var calloutStack = new StackPanel { Spacing = 4 };
-            calloutStack.Children.Add(new TextBlock
+            calloutStack.Children.Add(new SelectableTextBlock
             {
                 Text = chapter.CalloutTitle,
                 FontSize = 12.5,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = ParseBrush("#FCD34D", "#FCD34D"),
+                SelectionBrush = TextSelectionBrush,
                 TextWrapping = TextWrapping.Wrap
             });
-            calloutStack.Children.Add(new TextBlock
+            calloutStack.Children.Add(new SelectableTextBlock
             {
                 Text = chapter.CalloutBody,
                 FontSize = 12,
                 LineHeight = 19,
                 Foreground = ParseBrush("#FDE68A", "#FDE68A"),
+                SelectionBrush = TextSelectionBrush,
                 TextWrapping = TextWrapping.Wrap
             });
 
@@ -509,12 +563,13 @@ public partial class HelpWorkspaceView : UserControl
         var bodyStack = new StackPanel { Spacing = 10 };
         foreach (string para in section.Paragraphs)
         {
-            bodyStack.Children.Add(new TextBlock
+            bodyStack.Children.Add(new SelectableTextBlock
             {
                 Text = para,
                 FontSize = 13,
                 LineHeight = 22,
                 Foreground = ParseBrush("#CBD5E1", "#CBD5E1"),
+                SelectionBrush = TextSelectionBrush,
                 TextWrapping = TextWrapping.Wrap
             });
         }

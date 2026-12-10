@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia;
@@ -60,13 +61,74 @@ public partial class PortWorkspaceView : UserControl
         ("Analog Stick", swapStickAndDpad ? "D-Pad (swapped)" : "Left Stick")
     ];
 
+    private sealed record GameSpecificEditor(
+        string? Section,
+        string Key,
+        JsonValueKind OriginalKind,
+        bool IsInteger,
+        Func<JsonNode?> ReadNode);
+
+    private static readonly HashSet<string> BaselineSettingKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "version",
+        "rom_path",
+        "display.api",
+        "display.display_mode",
+        "display.fullscreen",
+        "display.widescreen",
+        "display.render_width",
+        "display.render_height",
+        "display.window_width",
+        "display.window_height",
+        "display.internal_scale",
+        "display.native_scale",
+        "display.vsync",
+        "display.frame_rate",
+        "display.native_msaa",
+        "display.scaling",
+        "display.sharpen",
+        "audio.volume",
+        "audio.mute",
+        "controls.input_api",
+        "controls.rumble",
+        "controls.deadzone",
+        "controls.swap_z_and_l",
+        "controls.swap_left_stick_and_dpad",
+        "quicksave.save_key",
+        "quicksave.load_key",
+        "quicksave.slots"
+    };
+
+    private static readonly HashSet<string> UpperAcronyms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "hud", "fov", "rt", "aa", "msaa", "lod", "2d", "3d", "fps", "x", "y", "z", "n64", "ps2", "ps1", "api"
+    };
+
     private GameCanvasSnapshot? _snapshot;
     private PortBoilerplateReport _report = new();
     private bool _loadingUi = true;
+    private int _loadUiGen;
+    private bool _isPortReadyToLaunch;
+    private readonly List<GameSpecificEditor> _gameSpecificEditors = [];
     private readonly DispatcherTimer _autoSaveTimer;
+    private readonly DispatcherTimer _pcLaunchSaveTimer;
     private readonly DispatcherTimer _savedBadgeClearTimer;
 
     public event Action? SettingsSaved;
+    public event Action<GameCanvasSnapshot>? OpenModdedRequested;
+    public event Action<GameCanvasSnapshot>? GeneratePromptRequested;
+    public event Action<GameCanvasSnapshot>? PushToHandheldRequested;
+
+    public string PortBadgeText => PortPctBadgeText?.Text ?? "";
+    public bool IsPcInGameControlsVisible => PcInGameControlsPanel?.IsVisible ?? false;
+    public bool CanLaunchPort => LaunchPortBtn?.IsEnabled ?? false;
+    public bool IsMainTabsVisible => MainTabs?.IsVisible ?? false;
+    public bool IsPcDeployPanelVisible => PcDeployPanel?.IsVisible ?? false;
+    public string ActiveSettingsJsonPath => _report.SettingsJsonPath ?? "";
+    public int GameSpecificSettingsCount => _gameSpecificEditors.Count;
+    public bool IsAutoSavePending => _autoSaveTimer.IsEnabled || _pcLaunchSaveTimer.IsEnabled;
+    public bool HasLogTab => LogTabItem is not null;
+    public string PortLogMeta => PortLogMetaText?.Text ?? "";
 
     public PortWorkspaceView()
     {
@@ -79,6 +141,13 @@ public partial class PortWorkspaceView : UserControl
             SaveSettingsToDisk();
         };
 
+        _pcLaunchSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _pcLaunchSaveTimer.Tick += (_, _) =>
+        {
+            _pcLaunchSaveTimer.Stop();
+            SavePcLaunchConfig(notify: false);
+        };
+
         _savedBadgeClearTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
         _savedBadgeClearTimer.Tick += (_, _) =>
         {
@@ -88,6 +157,7 @@ public partial class PortWorkspaceView : UserControl
 
         PopulateStaticComboOptions();
         PopulatePadMappingTable();
+        PortLogService.LogUpdated += OnPortLogFileUpdated;
     }
 
     public void SelectTab(int index)
@@ -99,6 +169,7 @@ public partial class PortWorkspaceView : UserControl
     public void Bind(GameCanvasSnapshot? snapshot)
     {
         _autoSaveTimer.Stop();
+        _pcLaunchSaveTimer.Stop();
         _savedBadgeClearTimer.Stop();
         AutoSaveStatusText.Text = "";
 
@@ -112,13 +183,16 @@ public partial class PortWorkspaceView : UserControl
                 TotalCount = PortBoilerplateAuditor.Ps2StandardCapabilityCount
             };
             HeaderTitleText.Text = "No game selected";
-            PortPctBadgeText.Text = "0.0% PORT";
+            PortPctBadgeText.Text = "PC PORT";
+            if (ModdedPillBtn is not null) ModdedPillBtn.IsVisible = false;
             WiringSummaryValue.Text = "Select a game from the top selector";
             WiringRowsPanel.Children.Clear();
-            CategoryPctWrap.Children.Clear();
             LaunchPortBtn.IsEnabled = false;
             HybridPrepBanner.IsVisible = false;
+            PopulatePortLog();
             if (PcDeployPanel is not null) PcDeployPanel.IsVisible = false;
+            if (BannersPanel is not null) BannersPanel.IsVisible = false;
+            if (MainTabs is not null) MainTabs.IsVisible = true;
             return;
         }
 
@@ -131,11 +205,25 @@ public partial class PortWorkspaceView : UserControl
             TotalCount = PortBoilerplateAuditor.Ps2StandardCapabilityCount
         };
 
+        bool isPc = string.Equals(snapshot.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
+        if (MainTabs is not null) MainTabs.IsVisible = !isPc;
+
         BindReportHeaderAndWiring();
         UpdatePcDeployPanel();
-        LoadSettingsJsonIntoUi();
-        PopulatePadMappingTable();
-        PopulateMemoryCardInfo();
+        RefreshPerGameScopeBars();
+        if (!isPc)
+        {
+            if (!string.IsNullOrEmpty(_report.PortDir)
+                && Directory.Exists(_report.PortDir)
+                && !string.IsNullOrEmpty(ResolveLaunchableExePath(snapshot, _report)))
+            {
+                ModWorkspaceService.EnsurePortModsDirectory(_report.PortDir);
+            }
+            LoadSettingsJsonIntoUi();
+            PopulatePadMappingTable();
+            PopulateMemoryCardInfo();
+            PopulatePortLog();
+        }
     }
 
     private void PopulateStaticComboOptions()
@@ -168,7 +256,32 @@ public partial class PortWorkspaceView : UserControl
 
     private void PopulatePadMappingTable()
     {
+        bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
         bool isN64 = string.Equals(_snapshot?.PlatformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase);
+
+        if (ControlsTabItem is not null)
+        {
+            ControlsTabItem.Header = "Controls";
+        }
+        if (ConsoleControlsGrid is not null)
+        {
+            ConsoleControlsGrid.IsVisible = !isPc;
+        }
+        if (PcInGameControlsPanel is not null)
+        {
+            PcInGameControlsPanel.IsVisible = isPc;
+        }
+
+        if (isPc)
+        {
+            if (GraphicsApiPanel is not null) GraphicsApiPanel.IsVisible = false;
+            if (N64ControlsPanel is not null) N64ControlsPanel.IsVisible = false;
+            PopulatePcLaunchConfigUi();
+            UpdatePcLaunchStatusTexts();
+            PadMappingRowsPanel.Children.Clear();
+            return;
+        }
+
         bool swapZAndL = SwapZAndLCheck?.IsChecked == true;
         bool swapStickDpad = SwapLeftStickDpadCheck?.IsChecked == true;
         (string LeftCol, string RightCol)[] rows = isN64
@@ -329,28 +442,101 @@ public partial class PortWorkspaceView : UserControl
     private void BindReportHeaderAndWiring()
     {
         bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
+        string? exePath = ResolveLaunchableExePath(_snapshot, _report);
+        bool hasExe = exePath is not null;
+
         if (HeaderBadgeText is not null && HeaderBadgeBorder is not null)
         {
-            HeaderBadgeText.Text = isPc ? "PC MOD / PORT" : "PC PORT";
+            HeaderBadgeText.Text = isPc ? "NATIVE PC" : "PC PORT";
             HeaderBadgeBorder.Background = ParseBrush(isPc ? "#16A34A" : "#1D4ED8");
         }
 
         HeaderTitleText.Text = _snapshot!.Title;
 
-        double pct = _report.PortPercent;
-        IBrush pctBrush = pct >= 90 ? ParseBrush("#10B981") : pct >= 50 ? ParseBrush("#38BDF8") : ParseBrush("#F59E0B");
-        PortPctBadgeBorder.BorderBrush = pctBrush;
-        PortPctBadgeText.Foreground = pctBrush;
-        PortPctBadgeText.Text = $"{pct:0.0}% PORT";
+        if (isPc)
+        {
+            _isPortReadyToLaunch = true;
+            PortPctBadgeBorder.Background = ParseBrush("#0B291E");
+            PortPctBadgeBorder.BorderBrush = ParseBrush("#10B981");
+            PortPctBadgeText.Foreground = ParseBrush("#6EE7B7");
+            PortPctBadgeText.Text = "VANILLA";
 
-        WiringSummaryValue.Text = $"{pct:0.0}% ({_report.WiredCount} of {_report.TotalCount} hooks wired)";
-        WiringSummaryValue.Foreground = pctBrush;
-        WiringBarHost.Children.Clear();
-        WiringBarHost.Children.Add(BuildProgressBar(pct, pctBrush, 7));
+            LaunchPortBtn.Content = "Launch Vanilla";
+            LaunchPortBtn.Background = ParseBrush("#065F46");
+            LaunchPortBtn.BorderBrush = ParseBrush("#10B981");
+            LaunchPortBtn.Foreground = ParseBrush("#6EE7B7");
+            LaunchPortBtn.IsEnabled = hasExe;
+            LaunchPortBtn.Opacity = hasExe ? 1.0 : 0.45;
+            if (ModdedPillBtn is not null)
+            {
+                ModdedPillBtn.IsVisible = true;
+                ToolTip.SetTip(ModdedPillBtn, "Open Modded workspace for this game");
+            }
 
-        bool hasExe = !string.IsNullOrEmpty(_report.ExePath) && File.Exists(_report.ExePath);
-        LaunchPortBtn.IsEnabled = hasExe;
-        LaunchPortBtn.Opacity = hasExe ? 1.0 : 0.45;
+            WiringSummaryLabel.Text = "VANILLA PC LAUNCHER";
+            WiringSummaryValue.Text = hasExe
+                ? $"{Path.GetFileName(exePath)} · Ready to launch"
+                : "Executable not found";
+            WiringSummaryValue.Foreground = hasExe ? ParseBrush("#4ADE80") : ParseBrush("#F59E0B");
+            WiringBarHost.Children.Clear();
+            WiringBarHost.Children.Add(BuildProgressBar(hasExe ? 100.0 : 0.0, ParseBrush(hasExe ? "#22C55E" : "#F59E0B"), 7));
+
+            HybridPrepBanner.IsVisible = false;
+            return;
+        }
+        else
+        {
+            double pct = _report.PortPercent;
+            _isPortReadyToLaunch = pct >= 99.95 && hasExe;
+            PortPctBadgeBorder.Background = ParseBrush("#0B291E");
+            PortPctBadgeBorder.BorderBrush = ParseBrush("#10B981");
+            PortPctBadgeText.Foreground = ParseBrush("#6EE7B7");
+            PortPctBadgeText.Text = _isPortReadyToLaunch ? "READY" : $"{pct:0}%";
+
+            if (_isPortReadyToLaunch)
+            {
+                LaunchPortBtn.Content = "Launch Port";
+                LaunchPortBtn.Background = ParseBrush("#065F46");
+                LaunchPortBtn.BorderBrush = ParseBrush("#10B981");
+                LaunchPortBtn.Foreground = ParseBrush("#6EE7B7");
+            }
+            else
+            {
+                LaunchPortBtn.Content = "Generate Prompt";
+                LaunchPortBtn.Background = ParseBrush("#1D4ED8");
+                LaunchPortBtn.BorderBrush = ParseBrush("#3B82F6");
+                LaunchPortBtn.Foreground = ParseBrush("#FFFFFF");
+            }
+            LaunchPortBtn.IsEnabled = true;
+            LaunchPortBtn.Opacity = 1.0;
+
+            if (ModdedPillBtn is not null && ModsLayerBadgeBorder is not null && ModsLayerBadgeText is not null)
+            {
+                ModdedPillBtn.IsVisible = true;
+                ModsLayerBadgeText.Text = "MODS";
+                ModsLayerBadgeBorder.Background = ParseBrush("#241738");
+                ModsLayerBadgeBorder.BorderBrush = ParseBrush("#A855F7");
+                ModsLayerBadgeText.Foreground = ParseBrush("#D8B4FE");
+
+                var tipLines = new List<string>
+                {
+                    "Click to open the Mods workspace and manage tracked mods for this PC port."
+                };
+                if (_report.GameplayModNames.Count > 0)
+                {
+                    tipLines.Add($"Siloed Mods ({_report.GameplayModCount}, A→Z):");
+                    tipLines.AddRange(_report.GameplayModNames.Select(m => $"• {m}"));
+                }
+                ToolTip.SetTip(ModdedPillBtn, string.Join("\n", tipLines));
+            }
+
+            IBrush pctBrush = pct >= 90 ? ParseBrush("#10B981") : pct >= 50 ? ParseBrush("#38BDF8") : ParseBrush("#F59E0B");
+            WiringSummaryLabel.Text = "PC PORT CODEBASE WIRING";
+            WiringSummaryValue.Text = $"{pct:0.0}% ({_report.WiredCount} of {_report.TotalCount} hooks wired)";
+            WiringSummaryValue.Foreground = pctBrush;
+            WiringBarHost.Children.Clear();
+            WiringBarHost.Children.Add(BuildProgressBar(pct, pctBrush, 7));
+        }
 
         bool noNativePort = _report.PortName == "None" && !isPc;
         HybridPrepBanner.IsVisible = noNativePort;
@@ -361,31 +547,6 @@ public partial class PortWorkspaceView : UserControl
                 ? $"{portCard.Title}: {portCard.Value} — {portCard.Subtitle} ({portCard.SecondarySubtitle})"
                 : "No PC port repository initialized yet — finish Clean C (Stage 3) and Oracle Verify (Stage 4) before starting the native PC port.";
             HybridPrepDetail.Text = prepStatus;
-        }
-
-        CategoryPctWrap.Children.Clear();
-        foreach (IGrouping<string, PortCapabilityItem> grp in _report.Capabilities.GroupBy(c => c.Category))
-        {
-            int done = grp.Count(c => c.IsWired);
-            int tot = grp.Count();
-            double gp = tot > 0 ? 100.0 * done / tot : 0.0;
-            bool full = done == tot && tot > 0;
-            CategoryPctWrap.Children.Add(new Border
-            {
-                Background = ParseBrush(full ? "#064E3B" : "#161821"),
-                BorderBrush = ParseBrush(full ? "#059669" : "#252834"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(10, 4),
-                Margin = new Thickness(0, 0, 6, 4),
-                Child = new TextBlock
-                {
-                    Text = $"{grp.Key}: {gp:0.0}% ({done}/{tot})",
-                    FontSize = 11,
-                    FontWeight = FontWeight.SemiBold,
-                    Foreground = ParseBrush(full ? "#6EE7B7" : "#CBD5E1")
-                }
-            });
         }
 
         WiringRowsPanel.Children.Clear();
@@ -451,6 +612,7 @@ public partial class PortWorkspaceView : UserControl
 
     private void LoadSettingsJsonIntoUi()
     {
+        int gen = ++_loadUiGen;
         _loadingUi = true;
         try
         {
@@ -542,15 +704,503 @@ public partial class PortWorkspaceView : UserControl
             DeadzoneSlider.Value = Math.Clamp(GetDouble(ctrl, "deadzone", 0.15) * 100.0, 0.0, 40.0);
             SwapZAndLCheck.IsChecked = GetBool(ctrl, "swap_z_and_l", false);
             SwapLeftStickDpadCheck.IsChecked = GetBool(ctrl, "swap_left_stick_and_dpad", false);
+
+            PopulateGameSpecificSettings(root);
         }
         catch
         {
         }
         finally
         {
-            _loadingUi = false;
+            UpdateSliderLabels();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_loadUiGen == gen)
+                {
+                    _loadingUi = false;
+                }
+            }, DispatcherPriority.Background);
+        }
+    }
+
+    private void RefreshPerGameScopeBars()
+    {
+        if (DisplayPerGameBarHost is null || ControlsPerGameBarHost is null || GameSettingsPerGameBarHost is null)
+        {
+            return;
+        }
+
+        bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
+        if (_snapshot is null || isPc)
+        {
+            DisplayPerGameBarHost.Content = null;
+            DisplayPerGameBarHost.IsVisible = false;
+            ControlsPerGameBarHost.Content = null;
+            ControlsPerGameBarHost.IsVisible = false;
+            GameSettingsPerGameBarHost.Content = null;
+            GameSettingsPerGameBarHost.IsVisible = false;
+            return;
+        }
+
+        DisplayPerGameBarHost.IsVisible = true;
+        DisplayPerGameBarHost.Content = BuildPerGameScopeBar(includeResetDefaults: true);
+        ControlsPerGameBarHost.IsVisible = true;
+        ControlsPerGameBarHost.Content = BuildPerGameScopeBar(includeResetDefaults: true);
+        GameSettingsPerGameBarHost.IsVisible = true;
+        GameSettingsPerGameBarHost.Content = BuildPerGameScopeBar(includeResetDefaults: false);
+    }
+
+    private Border BuildPerGameScopeBar(bool includeResetDefaults)
+    {
+        string gameTitle = _snapshot?.Title ?? "Unknown";
+        string? settingsPath = _report.SettingsJsonPath;
+        bool hasPortDir = !string.IsNullOrEmpty(_report.PortDir) && Directory.Exists(_report.PortDir);
+        bool hasFile = !string.IsNullOrEmpty(settingsPath) && File.Exists(settingsPath);
+
+        var leftRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        leftRow.Children.Add(new Border
+        {
+            Background = ParseBrush("#064E3B"),
+            BorderBrush = ParseBrush("#10B981"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(7, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = "PER-GAME",
+                FontSize = 9.5,
+                FontWeight = FontWeight.ExtraBold,
+                LetterSpacing = 0.5,
+                Foreground = ParseBrush("#6EE7B7")
+            }
+        });
+        leftRow.Children.Add(new TextBlock
+        {
+            Text = $"Exclusive to {gameTitle}",
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = ParseBrush("#F8FAFC"),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        leftRow.Children.Add(new TextBlock
+        {
+            Text = hasPortDir ? "userdata/settings.json" : "Port folder not created yet",
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
+            FontSize = 11,
+            Foreground = ParseBrush(hasPortDir ? "#64748B" : "#F59E0B"),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        if (!string.IsNullOrEmpty(settingsPath))
+        {
+            ToolTip.SetTip(leftRow, settingsPath);
+        }
+
+        var rightRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var openJsonBtn = new Button
+        {
+            Classes = { "secondaryPillBtn" },
+            Content = "Open settings.json",
+            MinHeight = 27,
+            Padding = new Thickness(10, 3),
+            FontSize = 11,
+            IsEnabled = hasPortDir,
+            Opacity = hasPortDir ? 1.0 : 0.45
+        };
+        openJsonBtn.Click += (_, _) =>
+        {
+            try
+            {
+                if (hasFile && !string.IsNullOrEmpty(settingsPath))
+                {
+                    Process.Start(new ProcessStartInfo { FileName = settingsPath, UseShellExecute = true });
+                }
+                else if (hasPortDir)
+                {
+                    Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = _report.PortDir, UseShellExecute = true });
+                }
+            }
+            catch { }
+        };
+        rightRow.Children.Add(openJsonBtn);
+
+        if (includeResetDefaults)
+        {
+            var resetBtn = new Button
+            {
+                Classes = { "secondaryPillBtn" },
+                Content = "Reset Defaults",
+                MinHeight = 27,
+                Padding = new Thickness(10, 3),
+                FontSize = 11,
+                IsEnabled = hasPortDir,
+                Opacity = hasPortDir ? 1.0 : 0.45
+            };
+            resetBtn.Click += (_, _) => ResetBaselineDefaultsForActiveGame();
+            rightRow.Children.Add(resetBtn);
+        }
+
+        var saveBtn = new Button
+        {
+            Classes = { "primaryPillBtn" },
+            Background = ParseBrush("#065F46"),
+            BorderBrush = ParseBrush("#10B981"),
+            Foreground = ParseBrush("#6EE7B7"),
+            Content = "Save",
+            MinHeight = 27,
+            Padding = new Thickness(12, 3),
+            FontSize = 11,
+            IsEnabled = hasPortDir,
+            Opacity = hasPortDir ? 1.0 : 0.45
+        };
+        saveBtn.Click += (_, _) =>
+        {
+            _autoSaveTimer.Stop();
+            SaveSettingsToDisk(explicitSave: true);
+        };
+        rightRow.Children.Add(saveBtn);
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(leftRow, 0);
+        Grid.SetColumn(rightRow, 1);
+        grid.Children.Add(leftRow);
+        grid.Children.Add(rightRow);
+
+        return new Border
+        {
+            Background = ParseBrush("#0D1017"),
+            BorderBrush = ParseBrush("#1E293B"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 7),
+            Child = grid
+        };
+    }
+
+    private void PopulateGameSpecificSettings(JsonObject root)
+    {
+        _gameSpecificEditors.Clear();
+        if (GameSettingsRowsPanel is null || GameSettingsTabItem is null) return;
+        GameSettingsRowsPanel.Children.Clear();
+
+        var groups = new List<(string GroupTitle, string? Section, List<(string Key, JsonValue Val)> Entries)>();
+
+        var rootScalars = new List<(string Key, JsonValue Val)>();
+        foreach (KeyValuePair<string, JsonNode?> kv in root)
+        {
+            if (kv.Value is JsonValue scalar && !BaselineSettingKeys.Contains(kv.Key))
+            {
+                rootScalars.Add((kv.Key, scalar));
+            }
+        }
+        if (rootScalars.Count > 0)
+        {
+            groups.Add(("GENERAL", null, rootScalars));
+        }
+
+        foreach (KeyValuePair<string, JsonNode?> kv in root)
+        {
+            if (kv.Value is not JsonObject subObj) continue;
+            string secName = kv.Key;
+            var secScalars = new List<(string Key, JsonValue Val)>();
+            foreach (KeyValuePair<string, JsonNode?> subKv in subObj)
+            {
+                if (subKv.Value is not JsonValue scalar) continue;
+                string qualified = $"{secName}.{subKv.Key}";
+                if (BaselineSettingKeys.Contains(qualified)) continue;
+                secScalars.Add((subKv.Key, scalar));
+            }
+            if (secScalars.Count > 0)
+            {
+                string title = secName.ToLowerInvariant() switch
+                {
+                    "display" => "DISPLAY (GAME-SPECIFIC)",
+                    "controls" => "CONTROLS (GAME-SPECIFIC)",
+                    _ => secName.ToUpperInvariant()
+                };
+                groups.Add((title, secName, secScalars));
+            }
+        }
+
+        int totalCount = groups.Sum(g => g.Entries.Count);
+        GameSettingsTabItem.Header = "Advanced";
+
+        if (totalCount == 0)
+        {
+            string gameTitle = _snapshot?.Title ?? "this game";
+            GameSettingsRowsPanel.Children.Add(new Border
+            {
+                Background = ParseBrush("#0D1017"),
+                BorderBrush = ParseBrush("#252834"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(14, 12),
+                Child = new StackPanel
+                {
+                    Spacing = 4,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = $"No extra game-specific settings in {gameTitle}",
+                            FontSize = 12.5,
+                            FontWeight = FontWeight.Bold,
+                            Foreground = ParseBrush("#F8FAFC")
+                        },
+                        new TextBlock
+                        {
+                            Text = "All baseline Display, Audio, and Controls options save exclusively to this game's own userdata/settings.json. Any extra game-specific keys added to settings.json will appear here automatically.",
+                            FontSize = 11.5,
+                            Foreground = ParseBrush("#94A3B8"),
+                            TextWrapping = TextWrapping.Wrap
+                        }
+                    }
+                }
+            });
+            return;
+        }
+
+        foreach ((string groupTitle, string? section, List<(string Key, JsonValue Val)> entries) in groups)
+        {
+            var cardStack = new StackPanel { Spacing = 8 };
+            cardStack.Children.Add(new TextBlock
+            {
+                Text = groupTitle,
+                FontSize = 10,
+                FontWeight = FontWeight.Bold,
+                Foreground = ParseBrush("#64748B"),
+                LetterSpacing = 0.5
+            });
+
+            foreach ((string key, JsonValue val) in entries)
+            {
+                cardStack.Children.Add(BuildGameSpecificRow(section, key, val));
+            }
+
+            GameSettingsRowsPanel.Children.Add(new Border
+            {
+                Background = ParseBrush("#0D1017"),
+                BorderBrush = ParseBrush("#252834"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12, 10),
+                Child = cardStack
+            });
+        }
+    }
+
+    private Control BuildGameSpecificRow(string? section, string key, JsonValue val)
+    {
+        JsonValueKind kind = val.GetValueKind();
+        string rawText = val.ToString();
+        bool isInteger = kind == JsonValueKind.Number
+            && val.TryGetValue(out long _)
+            && !rawText.Contains('.', StringComparison.Ordinal);
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("240,*"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var labelStack = new StackPanel
+        {
+            Spacing = 1,
+            Margin = new Thickness(0, 0, 12, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        labelStack.Children.Add(new TextBlock
+        {
+            Text = FormatSettingLabel(key),
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = ParseBrush("#E2E8F0")
+        });
+        labelStack.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrEmpty(section) ? key : $"{section}.{key}",
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
+            FontSize = 10,
+            Foreground = ParseBrush("#64748B")
+        });
+        Grid.SetColumn(labelStack, 0);
+        grid.Children.Add(labelStack);
+
+        Func<JsonNode?> reader;
+        if (kind is JsonValueKind.True or JsonValueKind.False)
+        {
+            bool initial = kind == JsonValueKind.True;
+            var cb = new CheckBox
+            {
+                IsChecked = initial,
+                Content = initial ? "Enabled" : "Disabled",
+                Foreground = ParseBrush("#E2E8F0"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                cb.Content = cb.IsChecked == true ? "Enabled" : "Disabled";
+                if (!_loadingUi) SaveSettingsToDisk();
+            };
+            reader = () => JsonValue.Create(cb.IsChecked == true);
+            Grid.SetColumn(cb, 1);
+            grid.Children.Add(cb);
+        }
+        else if (kind == JsonValueKind.Number)
+        {
+            string formattedNum = isInteger && val.TryGetValue(out long lv)
+                ? lv.ToString(CultureInfo.InvariantCulture)
+                : (val.TryGetValue(out double dv) ? dv.ToString("0.####", CultureInfo.InvariantCulture) : rawText);
+            var numBox = new TextBox
+            {
+                Text = formattedNum,
+                Width = 150,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = ParseBrush("#13151D"),
+                Foreground = ParseBrush("#F8FAFC"),
+                BorderBrush = ParseBrush("#272A35"),
+                CornerRadius = new CornerRadius(5),
+                FontSize = 12,
+                Padding = new Thickness(8, 5),
+                MinHeight = 29
+            };
+            string lastText = formattedNum;
+            numBox.TextChanged += (_, _) =>
+            {
+                string cur = numBox.Text ?? "";
+                if (string.Equals(cur, lastText, StringComparison.Ordinal)) return;
+                lastText = cur;
+                if (!_loadingUi) ScheduleAutoSave();
+            };
+            reader = () =>
+            {
+                string txt = (numBox.Text ?? "").Trim();
+                if (isInteger && long.TryParse(txt, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedInt))
+                {
+                    return JsonValue.Create(parsedInt);
+                }
+                if (double.TryParse(txt, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedDouble))
+                {
+                    return JsonValue.Create(parsedDouble);
+                }
+                return null;
+            };
+            Grid.SetColumn(numBox, 1);
+            grid.Children.Add(numBox);
+        }
+        else
+        {
+            string strVal = val.TryGetValue(out string? s) && s is not null ? s : rawText.Trim('"');
+            var tb = new TextBox
+            {
+                Text = strVal,
+                Width = 260,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = ParseBrush("#13151D"),
+                Foreground = ParseBrush("#F8FAFC"),
+                BorderBrush = ParseBrush("#272A35"),
+                CornerRadius = new CornerRadius(5),
+                FontSize = 12,
+                Padding = new Thickness(8, 5),
+                MinHeight = 29
+            };
+            string lastText = strVal;
+            tb.TextChanged += (_, _) =>
+            {
+                string cur = tb.Text ?? "";
+                if (string.Equals(cur, lastText, StringComparison.Ordinal)) return;
+                lastText = cur;
+                if (!_loadingUi) ScheduleAutoSave();
+            };
+            reader = () => JsonValue.Create(tb.Text ?? "");
+            Grid.SetColumn(tb, 1);
+            grid.Children.Add(tb);
+        }
+
+        _gameSpecificEditors.Add(new GameSpecificEditor(section, key, kind, isInteger, reader));
+        return grid;
+    }
+
+    private static string FormatSettingLabel(string key)
+    {
+        string[] parts = (key ?? "")
+            .Split('_', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 0) return key ?? "";
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i];
+            if (UpperAcronyms.Contains(p))
+            {
+                parts[i] = p.ToUpperInvariant();
+            }
+            else
+            {
+                parts[i] = char.ToUpperInvariant(p[0]) + (p.Length > 1 ? p[1..] : "");
+            }
+        }
+        return string.Join(" ", parts);
+    }
+
+    private void ResetBaselineDefaultsForActiveGame()
+    {
+        if (_snapshot is null) return;
+        bool isN64 = string.Equals(_snapshot.PlatformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase);
+
+        int gen = ++_loadUiGen;
+        _loadingUi = true;
+        try
+        {
+            if (isN64)
+            {
+                GraphicsApiCombo.SelectedItem = "Vulkan (Recommended)";
+            }
+            DisplayModeCombo.SelectedItem = "Borderless Windowed";
+            WidescreenCheck.IsChecked = true;
+            RebuildResolutionOptions(widescreen: true, preserveIndex: 0);
+            CustomWidthBox.Text = "";
+            CustomHeightBox.Text = "";
+            VsyncCheck.IsChecked = true;
+            FpsCombo.SelectedItem = isN64 ? "60" : "Native";
+            MsaaCombo.SelectedItem = "Off (1x)";
+            ScalingCombo.SelectedItem = "Smooth (Bilinear)";
+            SharpenSlider.Value = 0;
+            VolumeSlider.Value = 100;
+            MuteCheck.IsChecked = false;
+            InputApiCombo.SelectedItem = "Auto (XInput + DirectInput)";
+            RumbleCheck.IsChecked = true;
+            DeadzoneSlider.Value = 15;
+            SwapZAndLCheck.IsChecked = false;
+            SwapLeftStickDpadCheck.IsChecked = false;
             UpdateSliderLabels();
         }
+        finally
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_loadUiGen == gen)
+                {
+                    _loadingUi = false;
+                }
+            }, DispatcherPriority.Background);
+        }
+
+        if (isN64)
+        {
+            PopulatePadMappingTable();
+        }
+        SaveSettingsToDisk(explicitSave: true);
     }
 
     private static int MatchResolutionPresetIndex(int w, int h, bool widescreen)
@@ -598,18 +1248,27 @@ public partial class PortWorkspaceView : UserControl
             }
         }
 
+        bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
         bool isN64 = string.Equals(_snapshot?.PlatformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase);
         double maxKb = isN64 ? 128.0 : 8000.0;
         double usedKb = totalBytes / 1024.0;
         double usedPct = Math.Clamp(100.0 * usedKb / maxKb, 0.0, 100.0);
-        McSummaryTitle.Text = isN64
-            ? "N64 EEPROM & Controller Pak (userdata/memcard)"
-            : "8 MB Folder Memory Card (userdata/memcard)";
-        McSummaryDetail.Text = hasMc
-            ? (isN64
-                ? $"{usedPct:0.0}% allocated ({usedKb:0.0} KB / EEPROM + Controller Pak)"
-                : $"{usedPct:0.0}% allocated ({usedKb:0.0} KB / 8,000 KB PS2 card)")
-            : "Memcard folder not initialized yet (launches create userdata/memcard automatically)";
+        if (isPc)
+        {
+            McSummaryTitle.Text = "PC Game Saves (Managed In-Game)";
+            McSummaryDetail.Text = "Native PC titles manage save files in their own save or portable User Data folder.";
+        }
+        else
+        {
+            McSummaryTitle.Text = isN64
+                ? "N64 EEPROM & Controller Pak (userdata/memcard)"
+                : "8 MB Folder Memory Card (userdata/memcard)";
+            McSummaryDetail.Text = hasMc
+                ? (isN64
+                    ? $"{usedPct:0.0}% allocated ({usedKb:0.0} KB / EEPROM + Controller Pak)"
+                    : $"{usedPct:0.0}% allocated ({usedKb:0.0} KB / 8,000 KB PS2 card)")
+                : "Memcard folder not initialized yet (launches create userdata/memcard automatically)";
+        }
 
         McBarHost.Children.Clear();
         McBarHost.Children.Add(BuildProgressBar(usedPct, ParseBrush("#10B981"), 6));
@@ -651,6 +1310,109 @@ public partial class PortWorkspaceView : UserControl
         return newest.HasValue ? $"Slot 1: Saved ({newest.Value:yyyy-MM-dd HH:mm})" : "Slot 1: Empty";
     }
 
+    private string? ResolveActivePortLogPath()
+        => !string.IsNullOrWhiteSpace(_report.PortLogPath)
+            ? _report.PortLogPath
+            : PortLogService.ResolveLogPath(_report.PortDir ?? _snapshot?.PcPortDir);
+
+    private void OnPortLogFileUpdated(string updatedPath)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            string? activePath = ResolveActivePortLogPath();
+            if (string.IsNullOrWhiteSpace(activePath)) return;
+            try
+            {
+                if (string.Equals(Path.GetFullPath(activePath), Path.GetFullPath(updatedPath), StringComparison.OrdinalIgnoreCase))
+                {
+                    PopulatePortLog();
+                }
+            }
+            catch { }
+        }, DispatcherPriority.Background);
+    }
+
+    private void OnMainTabSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(MainTabs?.SelectedItem, LogTabItem))
+        {
+            PopulatePortLog();
+        }
+    }
+
+    private void PopulatePortLog()
+    {
+        if (PortLogViewerBox is null || PortLogMetaText is null || PortLogEmptyText is null)
+        {
+            return;
+        }
+
+        string? logPath = ResolveActivePortLogPath();
+        if (string.IsNullOrWhiteSpace(logPath))
+        {
+            PortLogMetaText.Text = "0 B · Port folder not created yet";
+            PortLogViewerBox.Text = "";
+            PortLogEmptyText.IsVisible = true;
+            if (OpenPortLogBtn is not null) OpenPortLogBtn.IsEnabled = false;
+            if (ResetPortLogBtn is not null) ResetPortLogBtn.IsEnabled = false;
+            return;
+        }
+
+        PortLogSnapshot snap = PortLogService.ReadLog(logPath);
+        if (!snap.Exists || snap.SizeBytes == 0)
+        {
+            PortLogMetaText.Text = snap.Exists
+                ? $"0 B · Cleared ({snap.LastModifiedLocal})"
+                : "0 B · Empty (no sessions recorded yet)";
+            PortLogViewerBox.Text = "";
+            PortLogEmptyText.IsVisible = true;
+            if (OpenPortLogBtn is not null) OpenPortLogBtn.IsEnabled = snap.Exists;
+            if (ResetPortLogBtn is not null) ResetPortLogBtn.IsEnabled = false;
+            return;
+        }
+
+        string truncNote = snap.Truncated ? " · Showing latest 256 KB" : "";
+        PortLogMetaText.Text = $"{snap.SizeLabel} · {snap.LineCount:N0} line(s) · Updated {snap.LastModifiedLocal}{truncNote}";
+        PortLogViewerBox.Text = snap.Content;
+        PortLogEmptyText.IsVisible = string.IsNullOrWhiteSpace(snap.Content);
+        if (OpenPortLogBtn is not null) OpenPortLogBtn.IsEnabled = true;
+        if (ResetPortLogBtn is not null) ResetPortLogBtn.IsEnabled = true;
+    }
+
+    private void OnRefreshPortLogClicked(object? sender, RoutedEventArgs e)
+        => PopulatePortLog();
+
+    private void OnOpenPortLogFileClicked(object? sender, RoutedEventArgs e)
+    {
+        string? logPath = ResolveActivePortLogPath();
+        if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath))
+        {
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = logPath, UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void OnResetPortLogClicked(object? sender, RoutedEventArgs e)
+    {
+        string? logPath = ResolveActivePortLogPath();
+        if (string.IsNullOrWhiteSpace(logPath))
+        {
+            return;
+        }
+        PortLogService.ResetLog(logPath);
+        PopulatePortLog();
+        if (AutoSaveStatusText is not null)
+        {
+            AutoSaveStatusText.Text = "Log cleared";
+            _savedBadgeClearTimer.Stop();
+            _savedBadgeClearTimer.Start();
+        }
+    }
+
     private void OnSliderLabelUpdate(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (!_loadingUi)
@@ -668,7 +1430,7 @@ public partial class PortWorkspaceView : UserControl
         DeadzoneValueText.Text = $"{DeadzoneSlider.Value:0}%";
     }
 
-    private void SaveSettingsToDisk()
+    private void SaveSettingsToDisk(bool explicitSave = false)
     {
         string? path = _report.SettingsJsonPath;
         if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(_report.PortDir) || !Directory.Exists(_report.PortDir))
@@ -783,10 +1545,44 @@ public partial class PortWorkspaceView : UserControl
             if (qs["load_key"] is null) qs["load_key"] = "F9";
             if (qs["slots"] is null) qs["slots"] = 1;
 
-            var opts = new JsonSerializerOptions { WriteIndented = true };
-            File.WriteAllText(path, root.ToJsonString(opts) + "\n");
+            foreach (GameSpecificEditor editor in _gameSpecificEditors)
+            {
+                JsonNode? nextNode = editor.ReadNode();
+                if (nextNode is null) continue;
+                if (string.IsNullOrEmpty(editor.Section))
+                {
+                    root[editor.Key] = nextNode;
+                }
+                else
+                {
+                    JsonObject targetSec = root[editor.Section] as JsonObject ?? new JsonObject();
+                    root[editor.Section] = targetSec;
+                    targetSec[editor.Key] = nextNode;
+                }
+            }
 
-            AutoSaveStatusText.Text = "Saved";
+            var opts = new JsonSerializerOptions { WriteIndented = true };
+            string nextJson = root.ToJsonString(opts) + "\n";
+            string? prevJson = null;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    prevJson = File.ReadAllText(path);
+                }
+            }
+            catch
+            {
+            }
+            if (!explicitSave && string.Equals(prevJson, nextJson, StringComparison.Ordinal))
+            {
+                return;
+            }
+            File.WriteAllText(path, nextJson);
+
+            AutoSaveStatusText.Text = explicitSave && _snapshot is not null
+                ? $"Saved to {_snapshot.Title} ✓"
+                : "Saved";
             _savedBadgeClearTimer.Stop();
             _savedBadgeClearTimer.Start();
             SettingsSaved?.Invoke();
@@ -796,76 +1592,329 @@ public partial class PortWorkspaceView : UserControl
         }
     }
 
-    private void OnLaunchPortClicked(object? sender, RoutedEventArgs e)
+    private void PopulatePcLaunchConfigUi()
     {
-        if (string.IsNullOrEmpty(_report.ExePath) || !File.Exists(_report.ExePath)) return;
-        _autoSaveTimer.Stop();
-        SaveSettingsToDisk();
-        string workDir = !string.IsNullOrWhiteSpace(_snapshot?.PcInstallDir) && Directory.Exists(_snapshot.PcInstallDir)
-            ? _snapshot.PcInstallDir
-            : Path.GetDirectoryName(_report.ExePath)!;
+        if (PcLaunchExeCombo is null || PcLaunchArgsBox is null) return;
+        bool prevLoading = _loadingUi;
+        int gen = _loadUiGen;
+        _loadingUi = true;
         try
         {
-            Process.Start(new ProcessStartInfo
+            string? installDir = _snapshot?.PcInstallDir;
+            string? semanticDir = _snapshot?.SemanticDir ?? _snapshot?.GameDir;
+            PcIntakeManifest? intake = !string.IsNullOrWhiteSpace(semanticDir)
+                ? PcGameDeployService.TryReadIntakeManifest(semanticDir)
+                : null;
+
+            var candidates = new List<string>();
+            void AddCandidate(string? relOrPath)
             {
-                FileName = _report.ExePath,
-                WorkingDirectory = workDir,
-                UseShellExecute = true
-            });
+                if (string.IsNullOrWhiteSpace(relOrPath)) return;
+                string rel = relOrPath.Trim();
+                if (!string.IsNullOrWhiteSpace(installDir) && Path.IsPathRooted(rel))
+                {
+                    try
+                    {
+                        string relative = Path.GetRelativePath(installDir, rel);
+                        if (!relative.StartsWith("..", StringComparison.Ordinal))
+                        {
+                            rel = relative;
+                        }
+                    }
+                    catch { }
+                }
+                rel = rel.Replace('\\', '/');
+                if (!candidates.Contains(rel, StringComparer.OrdinalIgnoreCase))
+                {
+                    candidates.Add(rel);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
+            {
+                try
+                {
+                    PcGameScanResult scan = PcGameDeployService.ScanPcGameFolder(installDir);
+                    foreach (PcBinaryCandidate c in scan.CandidateExes)
+                    {
+                        AddCandidate(c.RelativePath);
+                    }
+                }
+                catch { }
+            }
+
+            string? resolvedFull = ResolveLaunchableExePath(_snapshot, _report);
+            AddCandidate(intake?.LaunchExeRelative);
+            AddCandidate(resolvedFull);
+            AddCandidate(intake?.MainExeRelative);
+
+            PcLaunchExeCombo.ItemsSource = candidates;
+            string? activeTarget = !string.IsNullOrWhiteSpace(intake?.LaunchExeRelative)
+                ? intake.LaunchExeRelative.Replace('\\', '/')
+                : (!string.IsNullOrWhiteSpace(resolvedFull) && !string.IsNullOrWhiteSpace(installDir)
+                    ? Path.GetRelativePath(installDir, resolvedFull).Replace('\\', '/')
+                    : intake?.MainExeRelative?.Replace('\\', '/'));
+
+            int selIdx = -1;
+            if (!string.IsNullOrWhiteSpace(activeTarget))
+            {
+                selIdx = candidates.FindIndex(c => string.Equals(c, activeTarget, StringComparison.OrdinalIgnoreCase));
+            }
+            if (selIdx < 0 && candidates.Count > 0) selIdx = 0;
+            PcLaunchExeCombo.SelectedIndex = selIdx;
+            PcLaunchArgsBox.Text = intake?.LaunchArgs ?? _report.LaunchArgs ?? "";
         }
-        catch { }
+        finally
+        {
+            if (!prevLoading)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_loadUiGen == gen)
+                    {
+                        _loadingUi = false;
+                    }
+                }, DispatcherPriority.Background);
+            }
+        }
+    }
+
+    private void UpdatePcLaunchStatusTexts()
+    {
+        string? exePath = ResolveLaunchableExePath(_snapshot, _report);
+        bool hasExe = exePath is not null;
+
+        if (PcControlsExePathText is not null)
+        {
+            PcControlsExePathText.Text = hasExe
+                ? $"Executable: {exePath}"
+                : "Executable: (not found — link or reconnect this PC game)";
+        }
+        if (PcControlsLaunchBtn is not null)
+        {
+            PcControlsLaunchBtn.IsEnabled = hasExe;
+            PcControlsLaunchBtn.Opacity = hasExe ? 1.0 : 0.45;
+        }
+        if (LaunchPortBtn is not null)
+        {
+            LaunchPortBtn.IsEnabled = hasExe;
+            LaunchPortBtn.Opacity = hasExe ? 1.0 : 0.45;
+        }
+        if (PcLaunchVanillaBtn is not null)
+        {
+            PcLaunchVanillaBtn.IsEnabled = hasExe;
+            PcLaunchVanillaBtn.Opacity = hasExe ? 1.0 : 0.45;
+        }
+        if (WiringSummaryValue is not null)
+        {
+            WiringSummaryValue.Text = hasExe
+                ? $"In-Game Controls · {Path.GetFileName(exePath)} ready"
+                : "In-Game Controls · Executable not found";
+            WiringSummaryValue.Foreground = ParseBrush(hasExe ? "#4ADE80" : "#F59E0B");
+        }
+        if (WiringBarHost is not null)
+        {
+            WiringBarHost.Children.Clear();
+            WiringBarHost.Children.Add(BuildProgressBar(hasExe ? 100.0 : 0.0, ParseBrush(hasExe ? "#22C55E" : "#F59E0B"), 7));
+        }
+    }
+
+    private void SavePcLaunchConfig(bool notify)
+    {
+        if (_snapshot is null || !string.Equals(_snapshot.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        string? selectedRel = PcLaunchExeCombo?.SelectedItem?.ToString()?.Trim();
+        string? args = string.IsNullOrWhiteSpace(PcLaunchArgsBox?.Text) ? null : PcLaunchArgsBox.Text.Trim();
+
+        _report.LaunchArgs = args;
+        if (_snapshot.PortReport is not null && !ReferenceEquals(_snapshot.PortReport, _report))
+        {
+            _snapshot.PortReport.LaunchArgs = args;
+        }
+
+        if (!string.IsNullOrWhiteSpace(selectedRel))
+        {
+            string normalized = selectedRel.Replace('/', Path.DirectorySeparatorChar);
+            string fullExe = Path.IsPathRooted(normalized)
+                ? Path.GetFullPath(normalized)
+                : (!string.IsNullOrWhiteSpace(_snapshot.PcInstallDir)
+                    ? Path.GetFullPath(Path.Combine(_snapshot.PcInstallDir, normalized))
+                    : "");
+            if (!string.IsNullOrWhiteSpace(fullExe) && File.Exists(fullExe))
+            {
+                _report.ExePath = fullExe;
+                if (_snapshot.PortReport is not null && !ReferenceEquals(_snapshot.PortReport, _report))
+                {
+                    _snapshot.PortReport.ExePath = fullExe;
+                }
+            }
+        }
+
+        string? semanticDir = _snapshot.SemanticDir ?? _snapshot.GameDir;
+        if (!string.IsNullOrWhiteSpace(semanticDir))
+        {
+            PcGameDeployService.SaveLaunchConfig(semanticDir, selectedRel, args);
+        }
+
+        UpdatePcLaunchStatusTexts();
+        AutoSaveStatusText.Text = "Saved";
+        _savedBadgeClearTimer.Stop();
+        _savedBadgeClearTimer.Start();
+
+        if (notify)
+        {
+            SettingsSaved?.Invoke();
+        }
+    }
+
+    private void OnPcLaunchConfigChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!_loadingUi)
+        {
+            _pcLaunchSaveTimer.Stop();
+            SavePcLaunchConfig(notify: true);
+        }
+    }
+
+    private void OnPcLaunchArgsTextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (!_loadingUi)
+        {
+            _pcLaunchSaveTimer.Stop();
+            _pcLaunchSaveTimer.Start();
+        }
+    }
+
+    private static string? ResolveLaunchArgs(GameCanvasSnapshot? snap, PortBoilerplateReport? report)
+        => !string.IsNullOrWhiteSpace(report?.LaunchArgs)
+            ? report.LaunchArgs
+            : (!string.IsNullOrWhiteSpace(snap?.PortReport?.LaunchArgs) ? snap.PortReport.LaunchArgs : null);
+
+    public static string? ResolveLaunchableExePath(GameCanvasSnapshot? snap, PortBoilerplateReport? report = null)
+    {
+        if (!string.IsNullOrWhiteSpace(report?.ExePath) && File.Exists(report.ExePath))
+        {
+            return report.ExePath;
+        }
+        if (!string.IsNullOrWhiteSpace(snap?.PortReport?.ExePath) && File.Exists(snap.PortReport.ExePath))
+        {
+            return snap.PortReport.ExePath;
+        }
+        if (snap is not null
+            && string.Equals(snap.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(snap.RomFilePath)
+            && snap.RomFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            && File.Exists(snap.RomFilePath))
+        {
+            return snap.RomFilePath;
+        }
+        if (snap is not null
+            && string.Equals(snap.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase))
+        {
+            string? semanticDir = snap.SemanticDir ?? snap.GameDir;
+            if (!string.IsNullOrWhiteSpace(semanticDir))
+            {
+                string? intakeExe = PcGameDeployService.ResolveLaunchExecutable(
+                    PcGameDeployService.TryReadIntakeManifest(semanticDir));
+                if (intakeExe is not null)
+                {
+                    return intakeExe;
+                }
+            }
+
+            string? vanillaDir = PcGameDeployService.ResolveEffectiveVanillaDir(snap.PcInstallDir);
+            if (!string.IsNullOrWhiteSpace(vanillaDir)
+                && Directory.Exists(vanillaDir)
+                && !string.IsNullOrWhiteSpace(snap.RomFilePath)
+                && snap.RomFilePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                string cand = Path.Combine(vanillaDir, Path.GetFileName(snap.RomFilePath));
+                if (File.Exists(cand))
+                {
+                    return cand;
+                }
+            }
+        }
+        return null;
+    }
+
+    public static bool TryLaunchGameExecutable(GameCanvasSnapshot? snap, PortBoilerplateReport? report = null)
+    {
+        string? exePath = ResolveLaunchableExePath(snap, report);
+        if (string.IsNullOrWhiteSpace(exePath))
+        {
+            return false;
+        }
+
+        string? launchArgs = ResolveLaunchArgs(snap, report);
+        string workDir = Path.GetDirectoryName(exePath) ?? snap?.PcInstallDir ?? "";
+        bool isPc = string.Equals(snap?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
+        string? logPath = isPc
+            ? null
+            : (report?.PortLogPath ?? PortLogService.ResolveLogPath(report?.PortDir ?? snap?.PcPortDir));
+        string title = !string.IsNullOrWhiteSpace(snap?.Title)
+            ? snap.Title
+            : Path.GetFileNameWithoutExtension(exePath);
+
+        return PortLogService.LaunchWithLogging(exePath, launchArgs ?? "", workDir, title, logPath);
+    }
+
+    public void ShowActionFeedback(string message)
+    {
+        if (AutoSaveStatusText is null) return;
+        AutoSaveStatusText.Text = message;
+        _savedBadgeClearTimer.Stop();
+        _savedBadgeClearTimer.Start();
+    }
+
+    private void OnModdedPillClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_snapshot is not null)
+        {
+            OpenModdedRequested?.Invoke(_snapshot);
+        }
+    }
+
+    private void OnPushToHandheldClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_snapshot is not null)
+        {
+            PushToHandheldRequested?.Invoke(_snapshot);
+        }
+    }
+
+    private void OnLaunchPortClicked(object? sender, RoutedEventArgs e)
+    {
+        bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
+        if (!isPc && !_isPortReadyToLaunch && _snapshot is not null)
+        {
+            GeneratePromptRequested?.Invoke(_snapshot);
+            return;
+        }
+
+        _autoSaveTimer.Stop();
+        _pcLaunchSaveTimer.Stop();
+        if (!isPc && !string.IsNullOrEmpty(_report.PortDir) && Directory.Exists(_report.PortDir))
+        {
+            SaveSettingsToDisk();
+        }
+        if (ResolveLaunchableExePath(_snapshot, _report) is null) return;
+        TryLaunchGameExecutable(_snapshot, _report);
     }
 
     private void UpdatePcDeployPanel()
     {
-        if (PcDeployPanel is null) return;
-        bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
-        PcDeployPanel.IsVisible = isPc;
-        if (!isPc || _snapshot is null) return;
-
-        string? installDir = _snapshot.PcInstallDir;
-        string? portDir = _report.PortDir ?? _snapshot.PcPortDir;
-        PcDeployStatus status = PcGameDeployService.GetDeployStatus(installDir, portDir);
-
-        PcInstallDirText.Text = !string.IsNullOrWhiteSpace(installDir)
-            ? $"Install Folder: {installDir}"
-            : "Install Folder: (not linked — link via Workspace > + Link PC Game)";
-
-        if (status.IsDeployed)
+        if (PcDeployPanel is not null)
         {
-            PcDeployStatusBadgeText.Text = status.BackedUpFileCount > 0
-                ? $"DEPLOYED · {status.DeployedFileCount} files ({status.BackedUpFileCount} backed up)"
-                : $"DEPLOYED · {status.DeployedFileCount} files";
-            PcDeployStatusBadgeBorder.Background = ParseBrush("#064E3B");
-            PcDeployStatusBadgeBorder.BorderBrush = ParseBrush("#10B981");
-            PcDeployStatusBadgeText.Foreground = ParseBrush("#6EE7B7");
+            PcDeployPanel.IsVisible = false;
         }
-        else
+        if (BannersPanel is not null)
         {
-            PcDeployStatusBadgeText.Text = status.InstallDirExists ? "VANILLA (NOT DEPLOYED)" : "INSTALL MISSING";
-            PcDeployStatusBadgeBorder.Background = ParseBrush(status.InstallDirExists ? "#161821" : "#241217");
-            PcDeployStatusBadgeBorder.BorderBrush = ParseBrush(status.InstallDirExists ? "#2C303D" : "#DC2626");
-            PcDeployStatusBadgeText.Foreground = ParseBrush(status.InstallDirExists ? "#CBD5E1" : "#FCA5A5");
+            BannersPanel.IsVisible = (PcDeployPanel?.IsVisible == true) || (HybridPrepBanner?.IsVisible == true);
         }
-
-        string stageLabel = status.StageFileCount > 0
-            ? $"{status.StageFileCount} deployable file(s) ready ({ToolchainManagerService.FormatBytes(status.StageTotalBytes)}) from '{Path.GetFileName(status.StageDir ?? "out")}/'"
-            : "No built files staged yet — build clean outputs into pc port/<Game>/out/ or stage files in deploy/.";
-        PcStageSummaryText.Text = stageLabel;
-
-        PcDeployBtn.IsEnabled = status.InstallDirExists && status.StageFileCount > 0;
-        PcDeployBtn.Opacity = PcDeployBtn.IsEnabled ? 1.0 : 0.45;
-
-        PcRestoreVanillaBtn.IsEnabled = status.InstallDirExists && status.IsDeployed;
-        PcRestoreVanillaBtn.Opacity = PcRestoreVanillaBtn.IsEnabled ? 1.0 : 0.45;
-
-        PcExportReleaseBtn.IsEnabled = !string.IsNullOrWhiteSpace(portDir) && status.StageFileCount > 0;
-        PcExportReleaseBtn.Opacity = PcExportReleaseBtn.IsEnabled ? 1.0 : 0.45;
-
-        bool canLaunch = !string.IsNullOrEmpty(_report.ExePath) && File.Exists(_report.ExePath);
-        PcLaunchVanillaBtn.IsEnabled = canLaunch;
-        PcLaunchVanillaBtn.Opacity = canLaunch ? 1.0 : 0.45;
-        PcLaunchVanillaBtn.Content = status.IsDeployed ? "Launch Modded Game" : "Launch Vanilla Game";
     }
 
     private void ShowPcDeployStatus(string message, bool isError)

@@ -95,6 +95,17 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
             return BuildFarCryRosettaSnapshot(title, gameDir, rosettaPath, meta);
         }
 
+        string defaultSummaryPath = Path.Combine(decompRoot, "docs", "progress", "summary.json");
+        string? summaryPath = progressOverride is not null
+            && progressOverride.EndsWith("summary.json", StringComparison.OrdinalIgnoreCase)
+            && File.Exists(progressOverride)
+            ? progressOverride
+            : (File.Exists(defaultSummaryPath) ? defaultSummaryPath : null);
+        if (summaryPath is not null)
+        {
+            return BuildPcSemanticSummarySnapshot(title, gameDir, decompRoot, summaryPath, meta, slotOverrides);
+        }
+
         string tuReportPath = Path.Combine(decompRoot, "readability_and_tu_report.json");
         string telemetryPath = progressOverride is not null && progressOverride.EndsWith("observer_telemetry.json", StringComparison.OrdinalIgnoreCase)
             ? progressOverride
@@ -251,7 +262,8 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
         }
         double rawCompiledPct = HonestPct(l5Compiled, Math.Max(totalTuGroups, 1));
         double verifiedPct = abiMismatches == 0 ? rawCompiledPct : Math.Min(99.9, rawCompiledPct);
-        double modPct = hookablePct >= 100.0 ? 100.0 : Math.Min(hookablePct, 99.9);
+        double cappedHookablePct = hookablePct >= 100.0 ? 100.0 : Math.Min(hookablePct, 99.9);
+        double modPct = verifiedPct > 0.0 ? Math.Round(cappedHookablePct * (verifiedPct / 100.0), 1) : 0.0;
         double l5CleanPct = l5Files > 0 ? HonestPct(l5Clean, l5Files) : 0.0;
 
         string engineLabel = meta?.Engine ?? "Custom Engine";
@@ -284,7 +296,9 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
             PlatformId = Id,
             Title = title,
             Subtitle = $"{binaryName} · {engineLabel} · {compLabel}",
-            TotalCodeBytes = totalBytes > 0 ? totalBytes : (units.Sum(u => u.SizeBytes) > 0 ? units.Sum(u => u.SizeBytes) : totalBinFuncs * 128L),
+            TotalCodeBytes = engineBytes > 0
+                ? engineBytes
+                : (totalBytes > 0 ? totalBytes : (units.Sum(u => u.SizeBytes) > 0 ? units.Sum(u => u.SizeBytes) : totalBinFuncs * 128L)),
             StatusBadge = badge,
             StatusAccentHex = badgeHex,
             DataSourceNote = "PC Ghidra/TU Telemetry",
@@ -413,9 +427,7 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
         }
 
         string? installDir = intake?.InstallDir;
-        string? mainExeFull = !string.IsNullOrWhiteSpace(installDir) && !string.IsNullOrWhiteSpace(intake?.MainExeRelative)
-            ? Path.GetFullPath(Path.Combine(installDir, intake.MainExeRelative.Replace('/', Path.DirectorySeparatorChar)))
-            : null;
+        string? resolvedLaunchExe = PcGameDeployService.ResolveLaunchExecutable(intake);
         PcDeployStatus deployStatus = PcGameDeployService.GetDeployStatus(installDir, portDir);
 
         return new PortBoilerplateReport
@@ -428,7 +440,8 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
             PortDir = portDir,
             SettingsJsonPath = !string.IsNullOrWhiteSpace(portDir) ? Path.Combine(portDir, "userdata", "settings.json") : null,
             MemcardDir = !string.IsNullOrWhiteSpace(portDir) ? Path.Combine(portDir, "userdata", "memcard") : null,
-            ExePath = !string.IsNullOrWhiteSpace(mainExeFull) && File.Exists(mainExeFull) ? mainExeFull : null,
+            ExePath = resolvedLaunchExe,
+            LaunchArgs = intake?.LaunchArgs,
             WiredCount = (deployStatus.StageFileCount > 0 ? 1 : 0) + (deployStatus.IsDeployed ? 1 : 0),
             TotalCount = 2,
             Capabilities =
@@ -683,9 +696,7 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
         string installDir = intake.InstallDir;
         string mainExeRel = intake.MainExeRelative;
         string mainExeName = Path.GetFileName(mainExeRel);
-        string mainExeFull = !string.IsNullOrWhiteSpace(installDir) && !string.IsNullOrWhiteSpace(mainExeRel)
-            ? Path.GetFullPath(Path.Combine(installDir, mainExeRel.Replace('/', Path.DirectorySeparatorChar)))
-            : "";
+        string? resolvedLaunchExe = PcGameDeployService.ResolveLaunchExecutable(intake);
 
         PcIntakeBinaryRecord? mainBin = intake.Binaries.FirstOrDefault(b =>
             string.Equals(b.RelativePath, mainExeRel, StringComparison.OrdinalIgnoreCase)) ?? intake.Binaries.FirstOrDefault();
@@ -748,7 +759,8 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
             PortDir = portDir,
             SettingsJsonPath = !string.IsNullOrWhiteSpace(portDir) ? Path.Combine(portDir, "userdata", "settings.json") : null,
             MemcardDir = !string.IsNullOrWhiteSpace(portDir) ? Path.Combine(portDir, "userdata", "memcard") : null,
-            ExePath = File.Exists(mainExeFull) ? mainExeFull : null,
+            ExePath = resolvedLaunchExe,
+            LaunchArgs = intake.LaunchArgs,
             WiredCount = (deployStatus.StageFileCount > 0 ? 1 : 0) + (deployStatus.IsDeployed ? 1 : 0),
             TotalCount = 2,
             Capabilities =
@@ -776,12 +788,29 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
             ]
         };
 
+        long estCodeBytes = intake.EstimatedCodeBytes ?? 0;
+        string? estCodeSource = intake.EstimatedCodeSource;
+        if (estCodeBytes <= 0)
+        {
+            string intakeDir = Path.Combine(semanticDir, "intake");
+            CodeSizeEstimate? est = BinaryCodeEstimatorService.EstimatePcBinaries(
+                intakeDir,
+                intake.Binaries.Select(b => b.RelativePath).ToList());
+            if (est is not null && est.EstimatedCodeBytes > 0)
+            {
+                estCodeBytes = est.EstimatedCodeBytes;
+                estCodeSource = est.SourceLabel;
+            }
+        }
+
         return new GameCanvasSnapshot
         {
             PlatformId = Id,
             Title = title,
             Subtitle = $"Windows {arch} · {mainExeName} · {intake.Binaries.Count} snapshotted binaries",
-            TotalCodeBytes = totalSnapBytes,
+            TotalCodeBytes = estCodeBytes > 0 ? estCodeBytes : totalSnapBytes,
+            IsCodeSizeEstimated = estCodeBytes > 0,
+            CodeSizeEstimateNote = estCodeBytes > 0 ? (estCodeSource ?? "PE .text (est. non-SDK)") : null,
             StatusBadge = deployStatus.IsDeployed ? "DEPLOYED" : "LINKED PC GAME",
             StatusAccentHex = deployStatus.IsDeployed ? "#10B981" : "#22C55E",
             DataSourceNote = $"Intake snapshot: {Path.Combine(semanticDir, "intake", PcGameDeployService.IntakeManifestFileName)}",
@@ -880,6 +909,320 @@ public sealed class PcPlatformProvider : ConsoleBoilerplateProvider
             DebtPills =
             [
                 new() { Label = deployStatus.IsDeployed ? "Deployed to game" : "Clean Golem staging", Count = 0 }
+            ],
+            Units = units
+        };
+    }
+
+    private GameCanvasSnapshot BuildPcSemanticSummarySnapshot(
+        string title,
+        string gameDir,
+        string decompRoot,
+        string summaryPath,
+        ManifestMeta? meta,
+        ProjectSlotMap? slotOverrides)
+    {
+        string binaryName = "Game.exe";
+        string generated = "live";
+        long matchedCode = 0, completeCode = 0, totalCode = 0;
+        long matchedFuncs = 0, namedFuncs = 0, totalFuncs = 0, gameTotalFuncs = 0;
+        long sdkFuncs = 0, sdkCodeBytes = 0;
+        long oracleOverrides = 0, shadowCalls = 0, shadowMismatches = 0;
+        long completeUnits = 0, totalUnits = 0;
+        int authoredFiles = 0, authoredFuncs = 0, cleanFiles = 0, lintFindings = 0, unresolvedUnique = 0;
+        long authoredBytes = 0;
+        long recStructs = 0, totStructs = 0, namedFields = 0, totFields = 0, namedGlobals = 0, totGlobals = 0;
+        long fieldUses = 0, namedFieldUses = 0;
+        int fnPtrCasts = 0, gotos = 0, plainCasts = 0, rawCases = 0, placeholderParams = 0;
+        int i686Pass = 0, cconvMismatches = 0, crossTuAbiMismatches = 0;
+        var units = new List<UnitRow>();
+        PipelineStep? stage5Step = null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(summaryPath));
+            var root = doc.RootElement;
+            binaryName = GetStr(root, "elf", binaryName);
+            generated = GetStr(root, "generated", generated);
+            stage5Step = BuildStage5DecompReadyStep(root, gameDir, title);
+            gameTotalFuncs = ResolveStudioTotalFuncs(root, 0);
+
+            if (root.TryGetProperty("categories", out var catArr) && catArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var c in catArr.EnumerateArray())
+                {
+                    if (c.ValueKind == JsonValueKind.Object
+                        && string.Equals(GetStr(c, "id"), "sce", StringComparison.OrdinalIgnoreCase)
+                        && c.TryGetProperty("measures", out var cm))
+                    {
+                        sdkFuncs = GetLong(cm, "total_functions");
+                        sdkCodeBytes = GetLong(cm, "total_code");
+                    }
+                }
+            }
+
+            if (root.TryGetProperty("measures", out var m))
+            {
+                matchedCode = GetLong(m, "semantic_verified_code", GetLong(m, "matched_code"));
+                completeCode = GetLong(m, "complete_code");
+                totalCode = GetLong(m, "total_code");
+                matchedFuncs = GetLong(m, "semantic_verified_functions", GetLong(m, "matched_functions"));
+                namedFuncs = GetLong(m, "named_functions");
+                totalFuncs = GetLong(m, "total_functions");
+                oracleOverrides = GetLong(m, "oracle_verified_functions");
+                shadowCalls = GetLong(m, "oracle_shadow_calls");
+                shadowMismatches = GetLong(m, "oracle_shadow_mismatches");
+                completeUnits = GetLong(m, "complete_units");
+                totalUnits = GetLong(m, "total_units");
+            }
+
+            if (root.TryGetProperty("authored_c", out var ac))
+            {
+                authoredFiles = GetInt(ac, "files");
+                authoredFuncs = GetInt(ac, "functions");
+                authoredBytes = GetLong(ac, "code_bytes");
+                cleanFiles = GetInt(ac, "clean_files");
+                lintFindings = GetInt(ac, "lint_findings");
+                unresolvedUnique = GetInt(ac, "unresolved_extern_unique");
+            }
+
+            if (root.TryGetProperty("readability", out var r))
+            {
+                recStructs = GetLong(r, "recovered_structs");
+                totStructs = GetLong(r, "total_structs");
+                namedFields = GetLong(r, "named_fields");
+                totFields = GetLong(r, "total_fields");
+                namedGlobals = GetLong(r, "named_globals");
+                totGlobals = GetLong(r, "total_globals");
+                fieldUses = GetLong(r, "field_uses");
+                namedFieldUses = GetLong(r, "named_field_uses");
+                fnPtrCasts = GetInt(r, "fn_ptr_casts");
+                gotos = GetInt(r, "gotos");
+                plainCasts = GetInt(r, "plain_pointer_casts");
+                rawCases = GetInt(r, "raw_case_labels");
+                placeholderParams = GetInt(r, "placeholder_params");
+            }
+
+            if (root.TryGetProperty("units", out var uArr) && uArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var u in uArr.EnumerateArray())
+                {
+                    long ct = GetLong(u, "code_total");
+                    long cm = GetLong(u, "code_matched");
+                    long ft = GetLong(u, "functions_total");
+                    long fm = GetLong(u, "functions_matched");
+                    long fn = GetLong(u, "functions_named");
+                    bool comp = u.TryGetProperty("complete", out var cmp) && cmp.ValueKind == JsonValueKind.True;
+                    double rowPct = ct > 0 ? Pct(cm, ct) : (comp ? 100.0 : 0.0);
+                    double fnPct = ft > 0 ? Pct(fm, ft) : (comp ? 100.0 : 0.0);
+                    double nmPct = ft > 0 ? Pct(fn, ft) : (comp ? 100.0 : 0.0);
+                    units.Add(new UnitRow
+                    {
+                        Name = GetStr(u, "name"),
+                        Category = GetStr(u, "category", "game"),
+                        SizeBytes = ct,
+                        SizeLabel = ct > 0 ? FormatBytes(ct) : "—",
+                        CodePct = rowPct,
+                        CodeLabel = $"{rowPct:0.0}%",
+                        FuncsLabel = $"{fnPct:0.0}%",
+                        NamedLabel = $"{nmPct:0.0}%",
+                        StatusLabel = GetStr(u, "status", comp ? "Semantic C99" : "ASM"),
+                        IsComplete = comp
+                    });
+                }
+            }
+        }
+        catch { }
+
+        double hookablePct = 0.0;
+        int caveCount = 0;
+        string readinessPath = Path.Combine(decompRoot, "ghidra_dump", "macro", "mod_readiness.json");
+        if (File.Exists(readinessPath))
+        {
+            TryReadModReadinessMeta(readinessPath, out hookablePct, out caveCount);
+        }
+
+        string verifyReportPath = Path.Combine(decompRoot, "build", "semantic_verify_report.json");
+        bool hasAbiReport = File.Exists(verifyReportPath);
+        if (hasAbiReport)
+        {
+            try
+            {
+                using var vdoc = JsonDocument.Parse(File.ReadAllText(verifyReportPath));
+                var vr = vdoc.RootElement;
+                i686Pass = GetInt(vr, "clang_i686_pass");
+                cconvMismatches = GetInt(vr, "cconv_mismatches");
+                crossTuAbiMismatches = GetInt(vr, "cross_tu_abi_mismatches");
+            }
+            catch { }
+        }
+
+        stage5Step ??= BuildStage5DecompReadyStep(null, gameDir, title);
+        long studioTotalFuncs = gameTotalFuncs > 0 ? gameTotalFuncs : totalFuncs;
+        long quarantineFuncs = sdkFuncs > 0 ? sdkFuncs : Math.Max(0, totalFuncs - studioTotalFuncs);
+        double namedPct = HonestPct(namedFuncs, Math.Max(totalFuncs, 1));
+        double quarantinePct = HonestPct(quarantineFuncs, Math.Max(totalFuncs, 1));
+        double discoveredTypesPct = HonestPct(recStructs + namedFields + namedGlobals, Math.Max(totStructs + totFields + totGlobals, 1));
+        double typesPct = namedPct >= 100.0 ? discoveredTypesPct : Math.Round(discoveredTypesPct * (namedPct / 100.0), 1);
+
+        long cleanCBytes = Math.Max(completeCode, authoredBytes);
+        long cleanCFuncs = Math.Max(authoredFuncs, matchedFuncs);
+        double rawByteC99 = totalCode > 0 ? HonestPct(cleanCBytes, totalCode, decimals: 2) : 0.0;
+        double rawFuncC99 = studioTotalFuncs > 0 ? HonestPct(cleanCFuncs, studioTotalFuncs, decimals: 2) : rawByteC99;
+        double c99Pct = (studioTotalFuncs > 0 && cleanCFuncs < studioTotalFuncs && cleanCBytes >= totalCode)
+            ? rawFuncC99
+            : rawByteC99;
+        if (authoredFiles > 0 && cleanFiles < authoredFiles)
+        {
+            c99Pct = Math.Round(c99Pct * ((double)cleanFiles / authoredFiles), 2);
+        }
+        if (lintFindings > 0 || (studioTotalFuncs > 0 && cleanCFuncs < studioTotalFuncs))
+        {
+            c99Pct = Math.Min(c99Pct, 99.99);
+        }
+
+        int abiMismatches = crossTuAbiMismatches + cconvMismatches + unresolvedUnique;
+        double rawVerifiedPct = (studioTotalFuncs > 0 && matchedFuncs < studioTotalFuncs && matchedCode >= totalCode)
+            ? HonestPct(matchedFuncs, studioTotalFuncs, decimals: 2)
+            : HonestPct(matchedCode, Math.Max(totalCode, 1), decimals: 2);
+        double verifiedPct = abiMismatches == 0 && (authoredFiles == 0 || cleanFiles >= authoredFiles)
+            ? rawVerifiedPct
+            : Math.Min(99.9, rawVerifiedPct);
+
+        string engineLabel = meta?.Engine ?? "Custom Engine";
+        string archLabel = meta?.Arch ?? "x86 Win32";
+        string compLabel = meta?.Compiler ?? "MSVC";
+        PcIntakeManifest? intake = PcGameDeployService.TryReadIntakeManifest(gameDir);
+        string? installDir = intake?.InstallDir;
+        PortBoilerplateReport? portReport = BuildTelemetryPcPortReport(title, gameDir, slotOverrides);
+        double stage5Pct = stage5Step.Percent;
+
+        return new GameCanvasSnapshot
+        {
+            PlatformId = Id,
+            Title = title,
+            Subtitle = $"{binaryName} · {engineLabel} · {compLabel} Origin → Semantic C99",
+            TotalCodeBytes = totalCode > 0 ? totalCode : authoredBytes,
+            StatusBadge = $"{verifiedPct:0.0}% DECOMP · {stage5Pct:0.0}% READY",
+            StatusAccentHex = (verifiedPct >= 100.0 && stage5Pct >= 100.0) ? "#10B981" : (verifiedPct > 0 || namedPct > 0 ? "#22C55E" : "#64748B"),
+            DataSourceNote = $"{Path.GetRelativePath(gameDir, summaryPath)} ({generated})",
+            PcInstallDir = installDir,
+            DropdownPctLabel = $"{verifiedPct:0.0}% Decomp · {stage5Pct:0.0}% Ready",
+            DropdownPctHex = StageColor(verifiedPct),
+            PrimaryPctLabel = $"{verifiedPct:0.0}% Decomp",
+            PrimaryPctHex = StageColor(verifiedPct),
+            SecondaryPctLabel = $"{stage5Pct:0.0}% Ready",
+            SecondaryPctHex = StageColor(stage5Pct),
+            PortReport = portReport,
+            PlatformStrip =
+            [
+                new() { Label = "BINARY", Value = $"{binaryName} ({archLabel})", AccentHex = "#6EE7B7" },
+                new() { Label = "ENGINE", Value = engineLabel, AccentHex = "#CBD5E1" },
+                new() { Label = "VERIFY", Value = hasAbiReport && i686Pass > 0 ? $"Clang x64+i686 ({i686Pass})" : "Semantic C99 (Clang)", AccentHex = "#6EE7B7" },
+                new() { Label = "OVERRIDES", Value = $"{oracleOverrides:N0} fns", AccentHex = oracleOverrides > 0 ? "#93C5FD" : "#94A3B8" }
+            ],
+            PipelineSteps =
+            [
+                Step("0", "Blackbox & Lift", totalFuncs > 0 ? 100.0 : 0.0, $"{(totalFuncs > 0 ? 100 : 0)}%", $"{binaryName} · {totalFuncs:N0} fns",
+                    detailKind: "intake",
+                    summaryHeadline: $"{binaryName} ({archLabel}) · {engineLabel} ({compLabel})",
+                    summaryNote: "Layer 0 untouched retail PE binary + Stage 0/1 function & module catalog.",
+                    metrics:
+                    [
+                        Metric("Retail Binary", binaryName, $"{archLabel} · {compLabel}", totalFuncs > 0 ? 100.0 : 0.0, "#6EE7B7"),
+                        Metric("Catalog Functions", $"{totalFuncs:N0}", $"{studioTotalFuncs:N0} game · {quarantineFuncs:N0} SDK/CRT", 100.0, "#93C5FD"),
+                        Metric("Total Code", $"{FormatBytes(totalCode + sdkCodeBytes)}", $"{FormatBytes(totalCode)} game · {FormatBytes(sdkCodeBytes)} SDK", 100.0, "#CBD5E1"),
+                        Metric("PE Detour Contract", hookablePct > 0 ? $"{hookablePct:0.0}%" : "N/A", caveCount > 0 ? $"{caveCount:N0} injection caves" : "Optional MinHook metadata", hookablePct > 0 ? hookablePct : null, "#6EE7B7")
+                    ]),
+                Step("1", "Symbols & SDK", namedPct, $"{namedPct:0.0}%", $"{studioTotalFuncs:N0}/{studioTotalFuncs:N0} · {quarantineFuncs:N0} SDK",
+                    detailKind: "symbols",
+                    summaryHeadline: $"{namedFuncs:N0} / {totalFuncs:N0} symbols mapped · {quarantineFuncs:N0} SDK/CRT quarantined",
+                    summaryNote: "Separates vendor middleware/CRT first, then maps verified engine symbols in symbol_addrs.txt.",
+                    metrics:
+                    [
+                        Metric("Symbols Mapped", $"{namedPct:0.0}%", $"{namedFuncs:N0} of {totalFuncs:N0} catalog symbols", namedPct),
+                        Metric("SDK/CRT Quarantined", $"{quarantineFuncs:N0}", $"{quarantinePct:0.0}% of binary quarantined", null, "#10B981"),
+                        Metric("Remaining Unnamed", $"{Math.Max(0, totalFuncs - namedFuncs):N0}", "Unverified functions", null, Math.Max(0, totalFuncs - namedFuncs) == 0 ? "#10B981" : "#94A3B8")
+                    ]),
+                Step("2", "Types & Structs", typesPct, $"{typesPct:0.0}%", $"{recStructs:N0}/{totStructs:N0} structs · {namedFields:N0} flds",
+                    detailKind: "types",
+                    summaryHeadline: $"{recStructs:N0}/{totStructs:N0} structs · {namedFields:N0}/{totFields:N0} fields · {namedGlobals:N0}/{totGlobals:N0} globals",
+                    summaryNote: "Measures typed structs, fields, and named globals across decomp/include/ and config/symbol_addrs.txt.",
+                    metrics:
+                    [
+                        Metric("Structs Recovered", $"{Pct(recStructs, totStructs):0.0}%", $"{recStructs:N0} of {totStructs:N0} structs", Pct(recStructs, totStructs)),
+                        Metric("Struct Fields Named", $"{Pct(namedFields, totFields):0.0}%", $"{namedFields:N0} of {totFields:N0} fields", Pct(namedFields, totFields)),
+                        Metric("Globals Named", $"{Pct(namedGlobals, totGlobals):0.0}%", $"{namedGlobals:N0} of {totGlobals:N0} globals", Pct(namedGlobals, totGlobals))
+                    ]),
+                Step("3", "Clean C", c99Pct, $"{c99Pct:0.00}%", $"{authoredFiles:N0} C99 files · {lintFindings} lint",
+                    detailKind: "clean_c",
+                    summaryHeadline: $"{authoredFiles:N0} authored C99 files ({cleanFiles:N0} clean) · {lintFindings:N0} lint findings",
+                    summaryNote: "Pure C99 translation units in decomp/src/game/ verified with semantic_verify.py --strict.",
+                    metrics:
+                    [
+                        Metric("Authored C99 Files", $"{authoredFiles:N0}", $"{cleanFiles:N0} clean · {completeUnits:N0}/{Math.Max(totalUnits, 1):N0} units", c99Pct),
+                        Metric("Functions Lifted", $"{cleanCFuncs:N0} / {studioTotalFuncs:N0}", $"{FormatBytes(cleanCBytes)} / {FormatBytes(totalCode)}", rawFuncC99),
+                        Metric("Readability Lint", $"{lintFindings:N0}", lintFindings == 0 ? "0 findings" : $"{lintFindings:N0} findings", null, lintFindings == 0 ? "#10B981" : "#F59E0B")
+                    ]),
+                Step("4", "Clang Verify", verifiedPct, $"{verifiedPct:0.00}%", $"{cleanFiles:N0}/{Math.Max(authoredFiles, 1):N0} ok · {abiMismatches} ABI",
+                    detailKind: "verify",
+                    summaryHeadline: $"{matchedFuncs:N0} / {studioTotalFuncs:N0} lifted · {oracleOverrides:N0} overrides · {abiMismatches:N0} ABI issues",
+                    summaryNote: "Strict Clang (-Wall -Wextra -Werror) compilation, unresolved-extern check, and cross-TU ABI verification.",
+                    metrics:
+                    [
+                        Metric("Verified Code", $"{verifiedPct:0.00}%", $"{FormatBytes(matchedCode)} / {FormatBytes(totalCode)}", verifiedPct),
+                        Metric("i686 COFF & ABI", hasAbiReport ? $"{i686Pass:N0}/{authoredFiles:N0} ok" : $"{cleanFiles:N0}/{authoredFiles:N0} ok", $"{abiMismatches:N0} ABI/extern mismatches", null, abiMismatches == 0 ? "#10B981" : "#EF4444"),
+                        Metric("Oracle Overrides", $"{oracleOverrides:N0}", shadowMismatches == 0 ? $"{shadowCalls:N0} shadow checks · 0 err" : $"{shadowMismatches:N0} mismatches", null, shadowMismatches == 0 ? "#38BDF8" : "#EF4444")
+                    ]),
+                stage5Step
+            ],
+            HeroCards =
+            [
+                new()
+                {
+                    Title = "Symbols & Quarantine",
+                    Value = $"{namedPct:0.0}%",
+                    Subtitle = $"{namedFuncs:N0} / {totalFuncs:N0} symbols mapped",
+                    SecondarySubtitle = $"{quarantineFuncs:N0} SDK/CRT quarantined",
+                    Percent = namedPct,
+                    AccentHex = StageColor(namedPct)
+                },
+                new()
+                {
+                    Title = "Semantic Decomp",
+                    Value = $"{verifiedPct:0.00}%",
+                    Subtitle = $"{matchedFuncs:N0} / {studioTotalFuncs:N0} functions lifted",
+                    SecondarySubtitle = $"{FormatBytes(matchedCode)} / {FormatBytes(totalCode)} · {authoredFiles} C files ({cleanFiles} clean)",
+                    Percent = verifiedPct,
+                    AccentHex = StageColor(verifiedPct)
+                },
+                new()
+                {
+                    Title = "Decomp Ready",
+                    Value = $"{stage5Pct:0.0}%",
+                    Subtitle = stage5Step.Detail,
+                    SecondarySubtitle = caveCount > 0 ? $"{oracleOverrides:N0} overrides · {caveCount:N0} PE caves" : $"{oracleOverrides:N0} overrides registered",
+                    Percent = stage5Pct,
+                    AccentHex = StageColor(stage5Pct)
+                }
+            ],
+            Categories = [],
+            ReadabilityRows =
+            [
+                new() { Label = "Structs recovered", ValueLabel = $"{Pct(recStructs, totStructs):0.0}%", Detail = $"{recStructs:N0} of {totStructs:N0}", Percent = Pct(recStructs, totStructs) },
+                new() { Label = "Struct fields named", ValueLabel = $"{Pct(namedFields, totFields):0.0}%", Detail = $"{namedFields:N0} of {totFields:N0}", Percent = Pct(namedFields, totFields) },
+                new() { Label = "Field uses named", ValueLabel = $"{Pct(namedFieldUses, fieldUses):0.0}%", Detail = $"{namedFieldUses:N0} of {fieldUses:N0}", Percent = Pct(namedFieldUses, fieldUses) },
+                new() { Label = "Authored C99 TUs", ValueLabel = $"{Pct(cleanFiles, Math.Max(authoredFiles, 1)):0.0}%", Detail = $"{cleanFiles} of {authoredFiles} TUs clean", Percent = Pct(cleanFiles, Math.Max(authoredFiles, 1)) }
+            ],
+            DebtPills =
+            [
+                new() { Label = "Lint findings", Count = lintFindings },
+                new() { Label = "ABI mismatches", Count = abiMismatches },
+                new() { Label = "Placeholder params", Count = placeholderParams },
+                new() { Label = "Plain casts", Count = plainCasts },
+                new() { Label = "Fn-ptr casts", Count = fnPtrCasts },
+                new() { Label = "Gotos", Count = gotos },
+                new() { Label = "Raw cases", Count = rawCases }
             ],
             Units = units
         };

@@ -105,7 +105,13 @@ public sealed class PortBoilerplateReport
     public string? PortDir { get; set; }
     public string? SettingsJsonPath { get; set; }
     public string? MemcardDir { get; set; }
+    public string? PortLogPath { get; set; }
     public string? ExePath { get; set; }
+    public string? VanillaExePath { get; set; }
+    public string? ModsManifestPath { get; set; }
+    public int GameplayModCount { get; set; }
+    public List<string> GameplayModNames { get; set; } = [];
+    public string? LaunchArgs { get; set; }
     public int WiredCount { get; set; }
     public int TotalCount { get; set; }
     public double PortPercent => TotalCount > 0 ? Math.Round(100.0 * WiredCount / TotalCount, 1) : 0.0;
@@ -118,6 +124,8 @@ public sealed class GameCanvasSnapshot
     public string Title { get; set; } = "";
     public string Subtitle { get; set; } = "";
     public long TotalCodeBytes { get; set; }
+    public bool IsCodeSizeEstimated { get; set; }
+    public string? CodeSizeEstimateNote { get; set; }
     public string StatusBadge { get; set; } = "";
     public string StatusAccentHex { get; set; } = "#3B82F6";
     public string DataSourceNote { get; set; } = "";

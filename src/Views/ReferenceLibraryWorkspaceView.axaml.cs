@@ -231,9 +231,14 @@ public partial class ReferenceLibraryWorkspaceView : UserControl
             bool isPort = entry.Category == "pc_port";
             string materialText = GetMaterialText(entry, isPort);
 
-            string pillBgHex = entry.IsMissing ? "#3B1219" : (isPort ? "#13213D" : "#241738");
-            string pillBorderHex = entry.IsMissing ? "#EF4444" : (isPort ? "#1E40AF" : "#7E22CE");
-            string pillFgHex = entry.IsMissing ? "#FCA5A5" : (isPort ? "#93C5FD" : "#D8B4FE");
+            bool isLeaked = materialText.Contains("Leaked", StringComparison.OrdinalIgnoreCase);
+            bool isOpenEngine = materialText.Contains("Open-source engine", StringComparison.OrdinalIgnoreCase);
+            string pillBgHex = entry.IsMissing ? "#3B1219"
+                : (isLeaked ? "#2B1E0A" : (isOpenEngine ? "#0B291E" : (isPort ? "#13213D" : "#241738")));
+            string pillBorderHex = entry.IsMissing ? "#EF4444"
+                : (isLeaked ? "#B45309" : (isOpenEngine ? "#059669" : (isPort ? "#1E40AF" : "#7E22CE")));
+            string pillFgHex = entry.IsMissing ? "#FCA5A5"
+                : (isLeaked ? "#FCD34D" : (isOpenEngine ? "#6EE7B7" : (isPort ? "#93C5FD" : "#D8B4FE")));
 
             var rowGrid = new Grid
             {

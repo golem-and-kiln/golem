@@ -1,0 +1,249 @@
+using System.IO.Compression;
+using System.Text.Json;
+
+namespace Golem.Sync;
+
+public sealed class PortTargetDiscovery
+{
+    public string PortDir { get; set; } = "";
+    public string? WindowsExePath { get; set; }
+    public string? WindowsBinDir { get; set; }
+    public string? LinuxExePath { get; set; }
+    public string? LinuxBinDir { get; set; }
+    public List<string> ModFolders { get; set; } = [];
+    public bool HasAnyBinary => !string.IsNullOrWhiteSpace(WindowsExePath) || !string.IsNullOrWhiteSpace(LinuxExePath);
+}
+
+public static class ReleaseBundlePacker
+{
+    private static readonly string[] ExcludeExeSubstrs =
+    [
+        "test", "compiler", "tool", "glslang", "bench", "sampler", "replay", "a.exe", "_vanilla"
+    ];
+
+    private static readonly HashSet<string> SkippedRuntimeExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pdb", ".ilk", ".exp", ".lib", ".a", ".o", ".obj", ".log", ".tmp", ".dmp"
+    };
+
+    public static PortTargetDiscovery DiscoverPortTargets(string portDir)
+    {
+        var result = new PortTargetDiscovery { PortDir = portDir };
+        if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir))
+        {
+            return result;
+        }
+
+        string outDir = Path.Combine(portDir, "out");
+        if (Directory.Exists(outDir))
+        {
+            // Windows binaries
+            var winExes = Directory.EnumerateFiles(outDir, "*.exe", SearchOption.AllDirectories)
+                .Where(f =>
+                {
+                    string low = Path.GetFileName(f).ToLowerInvariant();
+                    return !ExcludeExeSubstrs.Any(bad => low.Contains(bad, StringComparison.Ordinal));
+                })
+                .OrderBy(f => f.Contains("linux", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenBy(f => f.Length)
+                .ToList();
+
+            if (winExes.Count > 0)
+            {
+                result.WindowsExePath = winExes[0];
+                result.WindowsBinDir = Path.GetDirectoryName(winExes[0]);
+            }
+
+            // Linux ELF binaries
+            string[] linuxSubDirs =
+            [
+                Path.Combine(outDir, "linux-x64"),
+                Path.Combine(outDir, "linux-clang"),
+                Path.Combine(outDir, "linux")
+            ];
+
+            var linuxCandidates = new List<string>();
+            foreach (string sub in linuxSubDirs)
+            {
+                if (!Directory.Exists(sub)) continue;
+                linuxCandidates.AddRange(Directory.EnumerateFiles(sub, "*", SearchOption.TopDirectoryOnly)
+                    .Where(IsRunnableLinuxBinary));
+            }
+
+            if (linuxCandidates.Count == 0)
+            {
+                linuxCandidates.AddRange(Directory.EnumerateFiles(outDir, "*", SearchOption.AllDirectories)
+                    .Where(f => !f.EndsWith(".so", StringComparison.OrdinalIgnoreCase)
+                        && !Path.GetFileName(f).Contains(".so.", StringComparison.OrdinalIgnoreCase)
+                        && IsRunnableLinuxBinary(f)));
+            }
+
+            if (linuxCandidates.Count > 0)
+            {
+                result.LinuxExePath = linuxCandidates[0];
+                result.LinuxBinDir = Path.GetDirectoryName(linuxCandidates[0]);
+            }
+        }
+
+        string modsDir = Path.Combine(portDir, "mods");
+        if (Directory.Exists(modsDir))
+        {
+            result.ModFolders = Directory.EnumerateDirectories(modsDir)
+                .Select(Path.GetFileName)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .Cast<string>()
+                .ToList();
+        }
+
+        return result;
+    }
+
+    public static async Task<(string ZipPath, ReleaseManifest Manifest)> PackRcBundleAsync(
+        string gameTitle,
+        string platform,
+        string portDir,
+        string? romPath,
+        string version,
+        string sourceDevice,
+        string destZipPath,
+        bool includeMods = true,
+        CancellationToken ct = default)
+    {
+        PortTargetDiscovery targets = DiscoverPortTargets(portDir);
+        if (!targets.HasAnyBinary)
+        {
+            throw new InvalidOperationException($"No runnable Windows or Linux build found under '{Path.Combine(portDir, "out")}'.");
+        }
+
+        string gameId = SyncPathHelper.SlugifyGameId(gameTitle);
+        string safeVersion = SyncPathHelper.SanitizeSegment(string.IsNullOrWhiteSpace(version)
+            ? $"rc-{DateTime.UtcNow:yyyyMMdd-HHmmss}"
+            : version);
+
+        string? romFileName = null;
+        string? romSha = null;
+        long romSize = 0;
+        if (!string.IsNullOrWhiteSpace(romPath) && File.Exists(romPath))
+        {
+            romFileName = Path.GetFileName(romPath);
+            romSize = new FileInfo(romPath).Length;
+            romSha = await SyncPathHelper.ComputeSha256Async(romPath, ct).ConfigureAwait(false);
+        }
+
+        string platLower = (platform ?? "").Trim().ToLowerInvariant();
+        string romArgFlag = platLower == "ps2" ? "--disc" : "--rom";
+        string? memcardArgFlag = platLower == "ps2" ? "--memcard" : null;
+
+        var manifest = new ReleaseManifest
+        {
+            GameId = gameId,
+            GameTitle = gameTitle,
+            Platform = platLower,
+            Version = safeVersion,
+            CreatedAtUtc = DateTime.UtcNow.ToString("O"),
+            SourceDevice = sourceDevice,
+            RomFileName = romFileName,
+            RomSha256 = romSha,
+            RomSizeBytes = romSize,
+            RomArgFlag = romArgFlag,
+            MemcardArgFlag = memcardArgFlag,
+            ModFolders = includeMods ? targets.ModFolders : []
+        };
+
+        string? parentDir = Path.GetDirectoryName(destZipPath);
+        if (!string.IsNullOrWhiteSpace(parentDir))
+        {
+            Directory.CreateDirectory(parentDir);
+        }
+        if (File.Exists(destZipPath))
+        {
+            File.Delete(destZipPath);
+        }
+
+        using var zip = ZipFile.Open(destZipPath, ZipArchiveMode.Create);
+
+        if (!string.IsNullOrWhiteSpace(targets.LinuxExePath) && !string.IsNullOrWhiteSpace(targets.LinuxBinDir))
+        {
+            string exeName = Path.GetFileName(targets.LinuxExePath);
+            manifest.LinuxRelativeExe = $"linux-x64/{exeName}";
+            await AddRuntimeFolderAsync(zip, targets.LinuxBinDir, "linux-x64", ct).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(targets.WindowsExePath) && !string.IsNullOrWhiteSpace(targets.WindowsBinDir))
+        {
+            string exeName = Path.GetFileName(targets.WindowsExePath);
+            manifest.WindowsRelativeExe = $"win-x64/{exeName}";
+            await AddRuntimeFolderAsync(zip, targets.WindowsBinDir, "win-x64", ct).ConfigureAwait(false);
+        }
+
+        if (includeMods && targets.ModFolders.Count > 0)
+        {
+            string modsRoot = Path.Combine(portDir, "mods");
+            await AddFolderTreeAsync(zip, modsRoot, "mods", ct).ConfigureAwait(false);
+        }
+
+        // Also copy any runtime data folders required by the port (like data/ if small & non-retail) only if explicitly beside exe
+        ZipArchiveEntry manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
+        await using (Stream ms = manifestEntry.Open())
+        {
+            await JsonSerializer.SerializeAsync(ms, manifest, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+        }
+
+        return (destZipPath, manifest);
+    }
+
+    private static bool IsRunnableLinuxBinary(string path)
+    {
+        string name = Path.GetFileName(path).ToLowerInvariant();
+        if (ExcludeExeSubstrs.Any(bad => name.Contains(bad, StringComparison.Ordinal))) return false;
+        if (name.EndsWith(".exe", StringComparison.Ordinal) || name.EndsWith(".dll", StringComparison.Ordinal)) return false;
+        return SyncPathHelper.IsElfBinary(path);
+    }
+
+    private static async Task AddRuntimeFolderAsync(ZipArchive zip, string sourceDir, string zipPrefix, CancellationToken ct)
+    {
+        foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            ct.ThrowIfCancellationRequested();
+            string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(sourceDir, file));
+            if (rel.StartsWith("userdata/", StringComparison.OrdinalIgnoreCase)) continue;
+            if (SyncPathHelper.IsRetailMediaFile(file)) continue;
+
+            string fileName = Path.GetFileName(file);
+            string ext = Path.GetExtension(file);
+            if (SkippedRuntimeExts.Contains(ext)) continue;
+
+            string lowName = fileName.ToLowerInvariant();
+            if ((ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(ext))
+                && ExcludeExeSubstrs.Any(bad => lowName.Contains(bad, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            await WriteEntryFromFileAsync(zip, file, $"{zipPrefix}/{rel}", ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task AddFolderTreeAsync(ZipArchive zip, string sourceDir, string zipPrefix, CancellationToken ct)
+    {
+        if (!Directory.Exists(sourceDir)) return;
+        foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (SyncPathHelper.IsRetailMediaFile(file)) continue;
+            string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(sourceDir, file));
+            await WriteEntryFromFileAsync(zip, file, $"{zipPrefix}/{rel}", ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task WriteEntryFromFileAsync(ZipArchive zip, string filePath, string entryPath, CancellationToken ct)
+    {
+        var fi = new FileInfo(filePath);
+        ZipArchiveEntry entry = zip.CreateEntry(entryPath, CompressionLevel.Optimal);
+        entry.LastWriteTime = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
+        await using Stream es = entry.Open();
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 128, useAsync: true);
+        await fs.CopyToAsync(es, ct).ConfigureAwait(false);
+    }
+}

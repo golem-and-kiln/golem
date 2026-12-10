@@ -163,6 +163,54 @@
               </StackPanel>
             </StackPanel>
 
+            <!-- Custom Toolchain Tab Content -->
+            <StackPanel x:Name="CustomPanel" IsVisible="False" Spacing="12" Margin="0,2,0,0">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,12,0">
+                  <TextBlock Text="Custom Toolchain"
+                             FontSize="14.5"
+                             FontWeight="Bold"
+                             Foreground="#F8FAFC" />
+                  <TextBlock Text="Add your own local executables, folders, GitHub releases, direct downloads, or Python packages for Golem and AI agents."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <Button x:Name="AddCustomToolBtn"
+                          Classes="primaryPillBtn"
+                          Content="+ Add Custom Tool"
+                          MinHeight="28"
+                          Padding="12,4"
+                          FontSize="11"
+                          Click="OnAddCustomToolClicked" />
+                </StackPanel>
+              </Grid>
+
+              <!-- Pin to front of line bar -->
+              <Border Background="#0D0F14"
+                      BorderBrush="#1E2230"
+                      BorderThickness="1"
+                      CornerRadius="8"
+                      Padding="12,8">
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                  <CheckBox x:Name="PinCustomFirstCheckBox"
+                            Content="Pin to front of line"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            Foreground="#E2E8F0"
+                            IsCheckedChanged="OnPinCustomFirstChanged" />
+                  <TextBlock Text="Moves the Custom tab to sit to the left of Baseline."
+                             FontSize="11.5"
+                             Foreground="#64748B"
+                             VerticalAlignment="Center" />
+                </StackPanel>
+              </Border>
+
+              <!-- Custom Tools List -->
+              <StackPanel x:Name="CustomToolsListPanel" Spacing="9" />
+            </StackPanel>
+
           </StackPanel>
         </Border>
 

@@ -69,6 +69,18 @@ public static class Program
         string? titleArg = null;
         string? outFileArg = null;
         bool noManifestArg = false;
+        bool modStatusArg = false;
+        string? modStatusFilterArg = null;
+        string? modSnapshotArg = null;
+        string? modConsolidateArg = null;
+        string? modExportArg = null;
+        string? modNameArg = null;
+        string? modNoteArg = null;
+        bool ensureToolchainRequested = false;
+        string? ensureToolchainArg = null;
+        string? installToolArg = null;
+        bool includeOptionalArg = false;
+        bool forceArg = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -82,6 +94,44 @@ public static class Program
                     break;
                 case "--status-json":
                     statusJsonArg = true;
+                    break;
+                case "--mod-status":
+                    modStatusArg = true;
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        modStatusFilterArg = args[++i];
+                    }
+                    break;
+                case "--mod-snapshot" when i + 1 < args.Length:
+                    modSnapshotArg = args[++i];
+                    break;
+                case "--mod-consolidate" when i + 1 < args.Length:
+                    modConsolidateArg = args[++i];
+                    break;
+                case "--mod-export" when i + 1 < args.Length:
+                    modExportArg = args[++i];
+                    break;
+                case "--name" when i + 1 < args.Length:
+                    modNameArg = args[++i];
+                    break;
+                case "--note" when i + 1 < args.Length:
+                    modNoteArg = args[++i];
+                    break;
+                case "--ensure-toolchain":
+                    ensureToolchainRequested = true;
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        ensureToolchainArg = args[++i];
+                    }
+                    break;
+                case "--install-tool" when i + 1 < args.Length:
+                    installToolArg = args[++i];
+                    break;
+                case "--include-optional":
+                    includeOptionalArg = true;
+                    break;
+                case "--force":
+                    forceArg = true;
                     break;
                 case "--connect-game" when i + 1 < args.Length:
                     connectGameArg = args[++i];
@@ -153,7 +203,13 @@ public static class Program
             || !string.IsNullOrWhiteSpace(connectGameArg)
             || !string.IsNullOrWhiteSpace(addRootArg)
             || !string.IsNullOrWhiteSpace(linkToolIdArg)
-            || !string.IsNullOrWhiteSpace(exportDecompArg))
+            || !string.IsNullOrWhiteSpace(exportDecompArg)
+            || ensureToolchainRequested
+            || !string.IsNullOrWhiteSpace(installToolArg)
+            || modStatusArg
+            || !string.IsNullOrWhiteSpace(modSnapshotArg)
+            || !string.IsNullOrWhiteSpace(modConsolidateArg)
+            || !string.IsNullOrWhiteSpace(modExportArg))
         {
             return RunHeadlessCliCommand(
                 hubRootArg,
@@ -166,7 +222,19 @@ public static class Program
                 platformArg,
                 titleArg,
                 noManifestArg,
-                outFileArg);
+                outFileArg,
+                modStatusArg,
+                modStatusFilterArg,
+                modSnapshotArg,
+                modConsolidateArg,
+                modExportArg,
+                modNameArg,
+                modNoteArg,
+                ensureToolchainRequested,
+                ensureToolchainArg,
+                installToolArg,
+                includeOptionalArg,
+                forceArg);
         }
 
         if (!string.IsNullOrWhiteSpace(renderPngArg) || !string.IsNullOrWhiteSpace(renderPortPngArg) || selfTestArg)
@@ -267,7 +335,19 @@ public static class Program
         string? platformArg,
         string? titleArg,
         bool noManifest,
-        string? outFile)
+        string? outFile,
+        bool modStatus = false,
+        string? modStatusFilter = null,
+        string? modSnapshotTarget = null,
+        string? modConsolidateTarget = null,
+        string? modExportTarget = null,
+        string? modName = null,
+        string? modNote = null,
+        bool ensureToolchainRequested = false,
+        string? ensureToolchainArg = null,
+        string? installToolArg = null,
+        bool includeOptional = false,
+        bool force = false)
     {
         var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
         try
@@ -278,6 +358,7 @@ public static class Program
             IReadOnlyList<IPlatformProvider> providers = PlatformRegistry.CreateDefaultProviders();
 
             object? payload = null;
+            int exitCode = 0;
 
             if (!string.IsNullOrWhiteSpace(connectGamePath))
             {
@@ -314,6 +395,108 @@ public static class Program
                 var (_, records) = registry.ResolveAllProjects(hubRoot, providers);
                 registry.WriteAiContextSnapshot(hubRoot, toolchain, records, PlatformIds.Ps2, null, "toolchain");
                 payload = new { ok = true, action = "link-tool", tool_id = tool.Id, scan, context_path = registry.ContextFilePath };
+            }
+            else if (ensureToolchainRequested)
+            {
+                string targetScope = !string.IsNullOrWhiteSpace(ensureToolchainArg)
+                    ? ensureToolchainArg.Trim()
+                    : (string.IsNullOrWhiteSpace(platformArg) ? "shared" : platformArg.Trim());
+                bool autoAllowed = registry.GetDownloadToolsAsNeeded();
+
+                bool blockedBySetting = false;
+                if (!autoAllowed && !force)
+                {
+                    string? platFilter = string.Equals(targetScope, "all", StringComparison.OrdinalIgnoreCase)
+                        ? null
+                        : targetScope;
+                    var (_, missingReq) = string.Equals(targetScope, "misc", StringComparison.OrdinalIgnoreCase)
+                        ? ("misc", (IReadOnlyList<ToolchainToolDef>)Array.Empty<ToolchainToolDef>())
+                        : toolchain.GetMissingRequiredForPlatform(platFilter, hubRoot);
+                    var missingAuto = missingReq.Where(ToolchainManagerService.IsAutoDownloadable).ToList();
+                    if (missingAuto.Count > 0)
+                    {
+                        blockedBySetting = true;
+                        exitCode = 2;
+                        payload = new
+                        {
+                            ok = false,
+                            action = "ensure-toolchain",
+                            platform = targetScope,
+                            download_tools_as_needed = false,
+                            missing = missingAuto.Select(t => new { id = t.Id, scope = t.Scope, name = t.Name }).ToList(),
+                            error = "Download tools as needed is disabled in Golem Settings. Enable it in Settings -> Toolchain, install via Toolchain tab, or pass --force."
+                        };
+                    }
+                }
+
+                if (!blockedBySetting)
+                {
+                    var stderrProgress = new Progress<ToolchainProgress>(p =>
+                        Console.Error.WriteLine($"[{p.Percent:0}%] {p.Message}"));
+                    ToolchainEnsureResult res = toolchain.EnsureToolchainForPlatformAsync(
+                        targetScope,
+                        hubRoot,
+                        stderrProgress,
+                        CancellationToken.None,
+                        includeOptional: includeOptional).GetAwaiter().GetResult();
+                    var (_, records) = registry.ResolveAllProjects(hubRoot, providers);
+                    string ctxPlat = res.TargetScope is "n64" or "ps1" or "ps2" or "pc" ? res.TargetScope : PlatformIds.Ps2;
+                    registry.WriteAiContextSnapshot(hubRoot, toolchain, records, ctxPlat, null, "toolchain");
+                    if (res.Failed.Count > 0) exitCode = 1;
+                    payload = new
+                    {
+                        ok = res.Failed.Count == 0,
+                        action = "ensure-toolchain",
+                        platform = res.TargetScope,
+                        download_tools_as_needed = autoAllowed,
+                        installed = res.Installed,
+                        already_ready = res.AlreadyReady,
+                        failed = res.Failed,
+                        manual_required = res.ManualRequired.Select(t => new
+                        {
+                            id = t.Id,
+                            scope = t.Scope,
+                            name = t.Name,
+                            install_kind = t.InstallKind.ToString(),
+                            website_url = t.WebsiteUrl
+                        }).ToList(),
+                        all_required_ready = res.AllRequiredReady,
+                        context_path = registry.ContextFilePath
+                    };
+                }
+            }
+            else if (!string.IsNullOrWhiteSpace(installToolArg))
+            {
+                string[] ids = installToolArg.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var stderrProgress = new Progress<ToolchainProgress>(p =>
+                    Console.Error.WriteLine($"[{p.Percent:0}%] {p.Message}"));
+                ToolchainEnsureResult res = toolchain.EnsureToolchainForPlatformAsync(
+                    null,
+                    hubRoot,
+                    stderrProgress,
+                    CancellationToken.None,
+                    explicitToolIds: ids).GetAwaiter().GetResult();
+                var (_, records) = registry.ResolveAllProjects(hubRoot, providers);
+                registry.WriteAiContextSnapshot(hubRoot, toolchain, records, PlatformIds.Ps2, null, "toolchain");
+                if (res.Failed.Count > 0) exitCode = 1;
+                payload = new
+                {
+                    ok = res.Failed.Count == 0,
+                    action = "install-tool",
+                    installed = res.Installed,
+                    already_ready = res.AlreadyReady,
+                    failed = res.Failed,
+                    manual_required = res.ManualRequired.Select(t => new
+                    {
+                        id = t.Id,
+                        scope = t.Scope,
+                        name = t.Name,
+                        install_kind = t.InstallKind.ToString(),
+                        website_url = t.WebsiteUrl
+                    }).ToList(),
+                    all_required_ready = res.AllRequiredReady,
+                    context_path = registry.ContextFilePath
+                };
             }
             else if (!string.IsNullOrWhiteSpace(exportDecompGame))
             {
@@ -363,6 +546,86 @@ public static class Program
                     audit_passed = exportResult.Audit.Passed
                 };
             }
+            else if (modStatus)
+            {
+                GolemWorkspaceConfig cfg = registry.LoadConfig();
+                var matches = cfg.ModProjects
+                    .Where(m => string.IsNullOrWhiteSpace(modStatusFilter)
+                        || string.Equals(m.Title, modStatusFilter, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(m.Id, modStatusFilter, StringComparison.OrdinalIgnoreCase))
+                    .Select(m =>
+                    {
+                        ModDiffSummary diff = ModWorkspaceService.ComputeLiveDiff(m);
+                        ModSnapshotStoreStats store = ModWorkspaceService.GetSnapshotStoreStats(m);
+                        return new
+                        {
+                            id = m.Id,
+                            title = m.Title,
+                            origin = m.Origin,
+                            status = m.Status,
+                            hold_note = m.HoldNote,
+                            tags = m.Tags,
+                            workspace_root = m.WorkspaceRoot,
+                            vanilla_path = m.VanillaPath,
+                            modded_path = m.ModdedPath,
+                            workshop_path = m.WorkshopPath,
+                            decomp_path = m.DecompPath,
+                            use_hardlinks = m.UseHardlinks,
+                            changed_files = diff.TotalChangedCount,
+                            added = diff.AddedCount,
+                            modified = diff.ModifiedCount,
+                            deleted = diff.DeletedCount,
+                            snapshot_count = store.SnapshotCount,
+                            objects_bytes = store.ObjectsBytes,
+                            last_snapshot_utc = m.LastSnapshotUtc
+                        };
+                    })
+                    .ToList();
+                payload = new { ok = true, action = "mod-status", count = matches.Count, mods = matches };
+            }
+            else if (!string.IsNullOrWhiteSpace(modSnapshotTarget))
+            {
+                ModProjectEntry mod = FindModProjectOrThrow(registry, modSnapshotTarget);
+                ModSnapshotManifest snap = ModWorkspaceService.CreateSnapshot(
+                    registry,
+                    mod,
+                    string.IsNullOrWhiteSpace(modName) ? "CLI Snapshot" : modName,
+                    modNote);
+                var (_, records) = registry.ResolveAllProjects(hubRoot, providers);
+                registry.WriteAiContextSnapshot(hubRoot, toolchain, records, PlatformIds.Pc, mod.Title, "mods");
+                payload = new { ok = true, action = "mod-snapshot", game = mod.Title, snapshot = snap };
+            }
+            else if (!string.IsNullOrWhiteSpace(modConsolidateTarget))
+            {
+                ModProjectEntry mod = FindModProjectOrThrow(registry, modConsolidateTarget);
+                ModSnapshotConsolidateResult res = ModWorkspaceService.ConsolidateSnapshots(
+                    registry,
+                    mod,
+                    modName,
+                    modNote);
+                var (_, records) = registry.ResolveAllProjects(hubRoot, providers);
+                registry.WriteAiContextSnapshot(hubRoot, toolchain, records, PlatformIds.Pc, mod.Title, "mods");
+                payload = new { ok = true, action = "mod-consolidate", game = mod.Title, result = res };
+            }
+            else if (!string.IsNullOrWhiteSpace(modExportTarget))
+            {
+                ModProjectEntry mod = FindModProjectOrThrow(registry, modExportTarget);
+                string defaultZip = Path.Combine(
+                    mod.WorkshopPath,
+                    "exports",
+                    $"{PublishSanitizerService.GetGameSlug(mod.Title)}_mod.zip");
+                string targetZip = string.IsNullOrWhiteSpace(outFile) ? defaultZip : Path.GetFullPath(outFile);
+                (int fileCount, long zipBytes, string writtenPath) = ModWorkspaceService.ExportCleanModZip(mod, targetZip);
+                payload = new
+                {
+                    ok = true,
+                    action = "mod-export",
+                    game = mod.Title,
+                    output_zip = writtenPath,
+                    file_count = fileCount,
+                    zip_bytes = zipBytes
+                };
+            }
             else if (statusJson)
             {
                 var (_, records) = registry.ResolveAllProjects(hubRoot, providers);
@@ -379,7 +642,7 @@ public static class Program
                 File.WriteAllText(fullOut, json);
             }
             Console.WriteLine(json);
-            return 0;
+            return exitCode;
         }
         catch (Exception ex)
         {
@@ -397,5 +660,15 @@ public static class Program
             Console.Error.WriteLine(errJson);
             return 1;
         }
+    }
+
+    private static ModProjectEntry FindModProjectOrThrow(WorkspaceRegistryService registry, string query)
+    {
+        GolemWorkspaceConfig cfg = registry.LoadConfig();
+        ModProjectEntry? match = cfg.ModProjects.FirstOrDefault(m =>
+            string.Equals(m.Title, query, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(m.Id, query, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(PublishSanitizerService.GetGameSlug(m.Title), PublishSanitizerService.GetGameSlug(query), StringComparison.OrdinalIgnoreCase));
+        return match ?? throw new InvalidOperationException($"Mod project not found for '{query}'.");
     }
 }

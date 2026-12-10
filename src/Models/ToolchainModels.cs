@@ -38,6 +38,7 @@ public sealed class ToolchainToolDef
     public string AssetRegex { get; init; } = "";
     public string DirectDownloadUrl { get; init; } = "";
     public string DirectFileName { get; init; } = "";
+    public string[] MirrorUrls { get; init; } = [];
     public string[] PipPackages { get; init; } = [];
     public string[] ExpectedMarkerFiles { get; init; } = [];
     public string[] HubFallbackSubpaths { get; init; } = [];
@@ -85,3 +86,21 @@ public sealed record ToolchainCheckResult(
     int CheckedCount,
     int ErrorCount,
     string? LastError);
+
+public sealed record ToolchainToolInstallOutcome(
+    string ToolId,
+    string Scope,
+    string Name,
+    bool Succeeded,
+    string Status,
+    string? Path,
+    string? Version,
+    string? Error);
+
+public sealed record ToolchainEnsureResult(
+    string TargetScope,
+    IReadOnlyList<ToolchainToolInstallOutcome> Installed,
+    IReadOnlyList<ToolchainToolInstallOutcome> AlreadyReady,
+    IReadOnlyList<ToolchainToolInstallOutcome> Failed,
+    IReadOnlyList<ToolchainToolDef> ManualRequired,
+    bool AllRequiredReady);

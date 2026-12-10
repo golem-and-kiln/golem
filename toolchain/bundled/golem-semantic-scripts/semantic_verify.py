@@ -69,6 +69,7 @@ COMMENTS_AND_STRINGS_RE = re.compile(
 )
 MATCH_NOTE_RE = re.compile(r"(?://|/\*)\s*match:")
 BATCH_FILENAME_RE = re.compile(r"(?:^|_)band_[0-9a-f]+|(?:^|_)w\d+$", re.I)
+PART_FILENAME_RE = re.compile(r"(?:^|_)(?:part|chunk|batch|slice)\d+$", re.I)
 
 SDK_QUARANTINE_MARKERS = (
     "sdk_quarantined",
@@ -355,7 +356,7 @@ def anti_cheat_findings(c_path: Path) -> list[tuple[int, str, str]]:
     return _iter_rule_findings(code, ANTI_CHEAT_RULES)
 
 
-def builtin_lint_findings(c_path: Path) -> list[tuple[int, str, str]]:
+def builtin_lint_findings(c_path: Path, allow_part_filenames: bool = False) -> list[tuple[int, str, str]]:
     text = c_path.read_text(encoding="utf-8", errors="replace")
     code = blank_comments_and_strings(text)
     noted: set[int] = set()
@@ -367,6 +368,8 @@ def builtin_lint_findings(c_path: Path) -> list[tuple[int, str, str]]:
     out: list[tuple[int, str, str]] = []
     if BATCH_FILENAME_RE.search(c_path.stem):
         out.append((1, "batch-filename", c_path.name))
+    if not allow_part_filenames and PART_FILENAME_RE.search(c_path.stem):
+        out.append((1, "part-filename", c_path.name))
     out.extend(_iter_rule_findings(code, BUILTIN_READABILITY_RULES, noted))
     return out
 
@@ -833,12 +836,16 @@ def main() -> int:
     ap.add_argument("--init-catalog", action="store_true", help="Synthesize baseline counts if functions_catalog.json is absent")
     ap.add_argument("--observer", action="store_true", help="Notify Decomp Observer after emitting summary.json")
     ap.add_argument("--clang-results", type=Path, default=None, help="Optional precomputed JSON map of relpath -> bool")
+    ap.add_argument("--allow-part-filenames", action="store_true", help="Allow legacy numbered _partXX/_chunkXX filenames")
     args = ap.parse_args()
 
     repo = args.repo.resolve()
     if not repo.is_dir():
         print(f"[semantic_verify] Repo directory not found: {repo}", file=sys.stderr)
         return 2
+
+    verify_cfg = load_json_if(repo / "config" / "verify_config.json")
+    allow_part_filenames = bool(args.allow_part_filenames or verify_cfg.get("allow_part_filenames", False))
 
     platform = detect_platform(repo, args.platform)
     mode, verify_label = detect_mode_and_verify(repo, platform)
@@ -949,12 +956,15 @@ def main() -> int:
         if lint_mod is not None and hasattr(lint_mod, "findings"):
             file_findings = list(lint_mod.findings(str(cp)))
             seen_findings = {(int(f[0]), str(f[1])) for f in file_findings if len(f) >= 2}
+            if not allow_part_filenames and PART_FILENAME_RE.search(cp.stem) and (1, "part-filename") not in seen_findings:
+                file_findings.append((1, "part-filename", cp.name))
+                seen_findings.add((1, "part-filename"))
             for af in anti_cheat_findings(cp):
                 if (af[0], af[1]) not in seen_findings:
                     file_findings.append(af)
                     seen_findings.add((af[0], af[1]))
         else:
-            file_findings = builtin_lint_findings(cp)
+            file_findings = builtin_lint_findings(cp, allow_part_filenames=allow_part_filenames)
 
         missing_externs = unresolved_by_rel.get(rel, [])
         if missing_externs:

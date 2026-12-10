@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using DecompObserver.Services;
 
 namespace DecompObserver.Models;
 
@@ -7,13 +8,32 @@ public sealed class GolemWorkspaceConfig
     public int SchemaVersion { get; set; } = 1;
     public string? DefaultWorkspaceRoot { get; set; }
     public bool AutoDiscoverHubRoot { get; set; } = true;
+    public bool SearchFoldersRecursively { get; set; } = false;
+    public bool DownloadToolsAsNeeded { get; set; } = true;
     public List<RomSourceFolderEntry> RomSourceFolders { get; set; } = [];
     public List<ConnectedRomEntry> ConnectedRoms { get; set; } = [];
     public List<WatchedRootEntry> WatchedRoots { get; set; } = [];
     public List<ConnectedProjectEntry> ConnectedProjects { get; set; } = [];
     public List<ReferenceLibraryLinkEntry> ReferenceFolders { get; set; } = [];
+    public List<CommunityPortEntry> CommunityPorts { get; set; } = [];
+    public List<ModProjectEntry> ModProjects { get; set; } = [];
+    public string? LastModParentFolder { get; set; }
+    public int ModSnapshotStalenessDays { get; set; } = 3;
     public string? LlmNotes { get; set; }
+    public bool PinCustomToolchainFirst { get; set; } = false;
+    public List<CustomToolchainItem> CustomToolchainItems { get; set; } = [];
+    public string? SteamGridDbApiKey { get; set; }
+    public HandheldSyncSettings HandheldSync { get; set; } = new();
     public string? UpdatedAtUtc { get; set; }
+}
+
+public sealed class HandheldSyncSettings
+{
+    public string DeviceAlias { get; set; } = "";
+    public int ListenPort { get; set; } = 53319;
+    public string ManualTargetHost { get; set; } = "";
+    public int ManualTargetPort { get; set; } = 53318;
+    public bool EnableLanReceiver { get; set; } = true;
 }
 
 public sealed class ReferenceLibraryLinkEntry
@@ -62,6 +82,8 @@ public sealed class ConnectedRomEntry
     public bool IsCopiedToGolem { get; set; }
     public List<string> CompanionFiles { get; set; } = [];
     public long SizeBytes { get; set; }
+    public long EstimatedCodeBytes { get; set; }
+    public string? EstimatedCodeSource { get; set; }
     public string SemanticDir { get; set; } = "";
     public string PcPortDir { get; set; } = "";
     public string? AddedAtUtc { get; set; }
@@ -87,12 +109,39 @@ public sealed class RomFolderScanResult
     public long TotalCandidateBytes { get; set; }
 }
 
+public sealed class DiscoveredPcGameCandidate
+{
+    public string Title { get; set; } = "";
+    public string InstallDir { get; set; } = "";
+    public string RelativeDisplayPath { get; set; } = "";
+    public string MainExeRelative { get; set; } = "";
+    public List<string> SelectedBinaries { get; set; } = [];
+    public string Architecture { get; set; } = "Unknown";
+    public long SizeBytes { get; set; }
+    public bool AlreadyConnected { get; set; }
+    public PcGameScanResult ScanResult { get; set; } = new();
+}
+
+public sealed class SmartGameFolderScanResult
+{
+    public string FolderPath { get; set; } = "";
+    public bool RecursiveUsed { get; set; }
+    public bool HadSubdirectories { get; set; }
+    public List<DiscoveredRomCandidate> RomCandidates { get; set; } = [];
+    public List<DiscoveredPcGameCandidate> PcGameCandidates { get; set; } = [];
+    public int IgnoredFileCount { get; set; }
+}
+
 public sealed record RomCopyProgress(
     int CurrentIndex,
     int TotalCount,
     string CurrentFileName,
     double OverallPercent,
-    string Message);
+    string Message,
+    string? ItemKey = null,
+    double ItemPercent = 0.0,
+    string? ItemPhase = null,
+    long? EstimatedCodeBytes = null);
 
 public sealed class WatchedRootEntry
 {
@@ -225,6 +274,9 @@ public sealed class GolemAiContextSnapshot
     [JsonPropertyName("reference_library_root")]
     public string ReferenceLibraryRoot { get; set; } = "";
 
+    [JsonPropertyName("blueprints_root")]
+    public string BlueprintsRoot { get; set; } = "";
+
     [JsonPropertyName("for_agents_path")]
     public string ForAgentsPath { get; set; } = "";
 
@@ -233,6 +285,9 @@ public sealed class GolemAiContextSnapshot
 
     [JsonPropertyName("default_workspace_root")]
     public string? DefaultWorkspaceRoot { get; set; }
+
+    [JsonPropertyName("download_tools_as_needed")]
+    public bool DownloadToolsAsNeeded { get; set; } = true;
 
     [JsonPropertyName("rom_source_folders")]
     public List<AiRomSourceFolderEntry> RomSourceFolders { get; set; } = [];
@@ -251,6 +306,15 @@ public sealed class GolemAiContextSnapshot
 
     [JsonPropertyName("reference_library")]
     public List<AiReferenceLibraryEntry> ReferenceLibrary { get; set; } = [];
+
+    [JsonPropertyName("blueprints")]
+    public List<AiBlueprintEntry> Blueprints { get; set; } = [];
+
+    [JsonPropertyName("community_ports")]
+    public List<AiCommunityPortEntry> CommunityPorts { get; set; } = [];
+
+    [JsonPropertyName("mods")]
+    public List<AiModProjectEntry> Mods { get; set; } = [];
 
     [JsonPropertyName("agent_notes")]
     public AiAgentNotes AgentNotes { get; set; } = new();
@@ -402,6 +466,9 @@ public sealed class AiProjectEntry
     [JsonPropertyName("pc_port_dir")]
     public string? PcPortDir { get; set; }
 
+    [JsonPropertyName("port_log_path")]
+    public string? PortLogPath { get; set; }
+
     [JsonPropertyName("root_path")]
     public string RootPath { get; set; } = "";
 
@@ -459,6 +526,15 @@ public sealed class AiBugReportEntry
     [JsonPropertyName("note_preview")]
     public string NotePreview { get; set; } = "";
 
+    [JsonPropertyName("origin")]
+    public string Origin { get; set; } = "player";
+
+    [JsonPropertyName("requires_user_inspection")]
+    public bool RequiresUserInspection { get; set; }
+
+    [JsonPropertyName("inspection_reason")]
+    public string InspectionReason { get; set; } = "";
+
     [JsonPropertyName("unpacked_dir")]
     public string UnpackedDir { get; set; } = "";
 
@@ -485,4 +561,84 @@ public sealed class AiPcDeployState
 
     [JsonPropertyName("stage_dir")]
     public string? StageDir { get; set; }
+}
+
+public sealed class CustomToolchainItem
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string SourceKind { get; set; } = "local"; // "local", "github", "url", "pip"
+    public string LocalPath { get; set; } = "";
+    public string GitHubRepo { get; set; } = "";
+    public string AssetRegex { get; set; } = "";
+    public string DirectDownloadUrl { get; set; } = "";
+    public string PipPackages { get; set; } = "";
+    public string WebsiteUrl { get; set; } = "";
+    public string? AddedAtUtc { get; set; }
+
+    public ToolchainToolDef ToToolDef()
+    {
+        string normalizedRepo = NormalizeGitHubRepo(GitHubRepo);
+        string kind = (SourceKind ?? "local").Trim().ToLowerInvariant();
+        ToolchainInstallKind installKind = kind switch
+        {
+            "github" => ToolchainInstallKind.GitHubRelease,
+            "url" => ToolchainInstallKind.DirectUrl,
+            "pip" => ToolchainInstallKind.PipPackageGroup,
+            _ => ToolchainInstallKind.VisitAndImport
+        };
+
+        string[] pipList = (PipPackages ?? "")
+            .Split([' ', ',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        string directFile = $"{Id}.zip";
+        if (!string.IsNullOrWhiteSpace(DirectDownloadUrl) && Uri.TryCreate(DirectDownloadUrl.Trim(), UriKind.Absolute, out Uri? dlUri))
+        {
+            string candidate = Path.GetFileName(dlUri.AbsolutePath);
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                directFile = candidate;
+            }
+        }
+
+        string effectiveWebsite = !string.IsNullOrWhiteSpace(WebsiteUrl)
+            ? WebsiteUrl.Trim()
+            : (kind == "github" && !string.IsNullOrWhiteSpace(normalizedRepo)
+                ? $"https://github.com/{normalizedRepo}"
+                : "");
+
+        return new ToolchainToolDef
+        {
+            Id = Id,
+            Scope = "custom",
+            Name = Name,
+            Description = Description,
+            CategoryTag = "CUSTOM",
+            InstallKind = installKind,
+            IsOptional = true,
+            WebsiteUrl = effectiveWebsite,
+            GitHubRepo = normalizedRepo,
+            AssetRegex = string.IsNullOrWhiteSpace(AssetRegex) ? @"(?i)\.(zip|7z|exe)$" : AssetRegex.Trim(),
+            DirectDownloadUrl = (DirectDownloadUrl ?? "").Trim(),
+            DirectFileName = directFile,
+            PipPackages = pipList
+        };
+    }
+
+    public static string NormalizeGitHubRepo(string? input)
+    {
+        string raw = (input ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        if (Uri.TryCreate(raw, UriKind.Absolute, out Uri? uri)
+            && uri.Host.Contains("github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            string[] segs = uri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 2)
+            {
+                return $"{segs[0]}/{segs[1].Replace(".git", "", StringComparison.OrdinalIgnoreCase)}";
+            }
+        }
+        return raw.Trim('/');
+    }
 }

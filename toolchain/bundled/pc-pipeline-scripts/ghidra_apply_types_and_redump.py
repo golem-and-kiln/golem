@@ -28,11 +28,35 @@ from typing import Any
 
 PIPELINE_ROOT = Path(__file__).resolve().parent.parent
 REPO_ROOT = PIPELINE_ROOT.parent
+TOOLCHAIN_ROOT = PIPELINE_ROOT.parent
 UTILITIES_ROOT = REPO_ROOT / "utilities"
-JDK_DIR = UTILITIES_ROOT / "bin" / "jdk"
-GHIDRA_DIR = UTILITIES_ROOT / "bin" / "ghidra"
+
+
+def _resolve_tool_dir(scope_subpath: str, legacy_dir: Path, marker_rel: str) -> Path:
+    candidates = [
+        TOOLCHAIN_ROOT / "pc" / scope_subpath,
+        TOOLCHAIN_ROOT / "shared" / scope_subpath,
+        legacy_dir,
+    ]
+    for base in candidates:
+        if not base.exists():
+            continue
+        if (base / marker_rel).exists():
+            return base
+        for sub in base.iterdir():
+            if sub.is_dir() and (sub / marker_rel).exists():
+                return sub
+    return candidates[0]
+
+
+JDK_DIR = _resolve_tool_dir("jdk", UTILITIES_ROOT / "bin" / "jdk", "bin/java.exe")
+GHIDRA_DIR = _resolve_tool_dir("ghidra", UTILITIES_ROOT / "bin" / "ghidra", "support/analyzeHeadless.bat")
 ANALYZE_HEADLESS = GHIDRA_DIR / "support" / "analyzeHeadless.bat"
-GHIDRA_SCRIPTS_DIR = PIPELINE_ROOT / "scripts" / "ghidra_scripts"
+GHIDRA_SCRIPTS_DIR = (
+    Path(__file__).resolve().parent / "ghidra_scripts"
+    if (Path(__file__).resolve().parent / "ghidra_scripts").exists()
+    else PIPELINE_ROOT / "scripts" / "ghidra_scripts"
+)
 
 
 def parse_va(val: Any) -> int:

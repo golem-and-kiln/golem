@@ -35,7 +35,7 @@
                        FontSize="22"
                        FontWeight="Bold"
                        Foreground="#F8FAFC" />
-            <TextBlock Text="A multi-platform studio built for clean-room semantic decompilation, smoke-tested native Windows PC ports, and read-only upstream Reference tracking."
+            <TextBlock Text="A multi-platform studio for clean-room semantic decompilation, smoke-tested native Windows PC ports, Mods, Blueprints, GDDS engineering docs, Bug Reports, and read-only Reference tracking."
                        FontSize="12.5"
                        Foreground="#CBD5E1"
                        LineHeight="18"

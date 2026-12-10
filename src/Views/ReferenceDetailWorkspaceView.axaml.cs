@@ -93,10 +93,13 @@ public partial class ReferenceDetailWorkspaceView : UserControl
     {
         bool isPort = report.Category == "pc_port";
         (string platLabel, _, string platBadgeBgHex) = GetPlatformColors(report.Platform);
-        string accentHex = report.IsMissing ? "#EF4444" : (isPort ? "#3B82F6" : "#A855F7");
-        string matBgHex = isPort ? "#13213D" : "#241738";
-        string matBorderHex = isPort ? "#1E40AF" : "#7E22CE";
-        string matFgHex = isPort ? "#93C5FD" : "#D8B4FE";
+        bool isLeaked = report.MaterialType.Contains("Leaked", StringComparison.OrdinalIgnoreCase);
+        bool isOpenEngine = report.MaterialType.Contains("Open-source engine", StringComparison.OrdinalIgnoreCase);
+        string accentHex = report.IsMissing ? "#EF4444"
+            : (isLeaked ? "#F59E0B" : (isOpenEngine ? "#10B981" : (isPort ? "#3B82F6" : "#A855F7")));
+        string matBgHex = isLeaked ? "#2B1E0A" : (isOpenEngine ? "#0B291E" : (isPort ? "#13213D" : "#241738"));
+        string matBorderHex = isLeaked ? "#B45309" : (isOpenEngine ? "#059669" : (isPort ? "#1E40AF" : "#7E22CE"));
+        string matFgHex = isLeaked ? "#FCD34D" : (isOpenEngine ? "#6EE7B7" : (isPort ? "#93C5FD" : "#D8B4FE"));
 
         var card = new Border
         {

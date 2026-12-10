@@ -4,6 +4,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using DecompObserver.Models;
 
 namespace DecompObserver.Views;
@@ -43,6 +44,11 @@ public partial class KfCanvasView : UserControl
     private int _activeStepIndex;
     private string? _lastStepsSignature;
     private string? _lastDetailSignature;
+    private bool _isDecompComplete;
+    private readonly DispatcherTimer _feedbackClearTimer;
+
+    public event Action<GameCanvasSnapshot>? GeneratePromptRequested;
+    public event Action<GameCanvasSnapshot>? ViewPortRequested;
 
     public int ActiveStepIndex => _activeStepIndex;
     public bool IsUnitsTableVisible => UnitsSectionGrid.IsVisible;
@@ -64,11 +70,77 @@ public partial class KfCanvasView : UserControl
     {
         InitializeComponent();
         UpdateFilterButtonVisuals();
+        _feedbackClearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
+        _feedbackClearTimer.Tick += (_, _) =>
+        {
+            _feedbackClearTimer.Stop();
+            if (DecompActionStatusText is not null) DecompActionStatusText.Text = "";
+        };
+    }
+
+    public void ShowActionFeedback(string message)
+    {
+        if (DecompActionStatusText is null) return;
+        DecompActionStatusText.Text = message;
+        _feedbackClearTimer.Stop();
+        _feedbackClearTimer.Start();
+    }
+
+    private void OnDecompPrimaryActionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_currentSnapshot is null) return;
+        if (_isDecompComplete)
+        {
+            ViewPortRequested?.Invoke(_currentSnapshot);
+        }
+        else
+        {
+            GeneratePromptRequested?.Invoke(_currentSnapshot);
+        }
     }
 
     public void Bind(GameCanvasSnapshot snapshot)
     {
         _currentSnapshot = snapshot;
+
+        int totalStages = snapshot.PipelineSteps.Count;
+        int completeStages = snapshot.PipelineSteps.Count(s => s.Percent >= 100.0);
+        double overallPct = totalStages > 0
+            ? snapshot.PipelineSteps.Average(s => Math.Clamp(s.Percent, 0.0, 100.0))
+            : 0.0;
+        _isDecompComplete = totalStages > 0 && completeStages == totalStages;
+
+        if (DecompTitleText is not null)
+        {
+            DecompTitleText.Text = snapshot.Title;
+        }
+        if (DecompProgressValueText is not null && DecompProgressBarHost is not null)
+        {
+            IBrush pctBrush = overallPct >= 90.0
+                ? ParseBrush("#10B981", "#10B981")
+                : (overallPct >= 50.0 ? ParseBrush("#38BDF8", "#38BDF8") : ParseBrush("#F59E0B", "#F59E0B"));
+            DecompProgressValueText.Text = $"{overallPct:0.0}% ({completeStages} of {totalStages} stages complete)";
+            DecompProgressValueText.Foreground = pctBrush;
+            DecompProgressBarHost.Children.Clear();
+            DecompProgressBarHost.Children.Add(BuildBar(overallPct, pctBrush, 7, new Thickness(0)));
+        }
+        if (DecompPrimaryActionBtn is not null)
+        {
+            if (_isDecompComplete)
+            {
+                DecompPrimaryActionBtn.Content = "View Port";
+                DecompPrimaryActionBtn.Background = ParseBrush("#065F46", "#065F46");
+                DecompPrimaryActionBtn.BorderBrush = ParseBrush("#10B981", "#10B981");
+                DecompPrimaryActionBtn.Foreground = ParseBrush("#6EE7B7", "#6EE7B7");
+            }
+            else
+            {
+                DecompPrimaryActionBtn.Content = "Generate Prompt";
+                DecompPrimaryActionBtn.Background = ParseBrush("#1D4ED8", "#1D4ED8");
+                DecompPrimaryActionBtn.BorderBrush = ParseBrush("#3B82F6", "#3B82F6");
+                DecompPrimaryActionBtn.Foreground = ParseBrush("#FFFFFF", "#FFFFFF");
+            }
+        }
 
         if (!string.Equals(_boundGameTitle, snapshot.Title, StringComparison.Ordinal))
         {

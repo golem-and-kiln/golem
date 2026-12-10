@@ -29,6 +29,7 @@ public partial class SettingsWorkspaceView : UserControl
     private readonly Dictionary<string, string> _toolErrorNotes = new(StringComparer.OrdinalIgnoreCase);
 
     public const string ScopeAgents = "agents";
+    public const string ScopeCustom = "custom";
 
     private ToolchainManagerService _toolchain = new();
     private WorkspaceRegistryService _workspaceRegistry = new();
@@ -36,26 +37,76 @@ public partial class SettingsWorkspaceView : UserControl
     private string _activeScopeId = "shared";
     private GameCanvasSnapshot? _activeSnapshot;
     private bool _bulkRunning;
+    private bool _suppressPinCustomEvent;
 
     public event Action? ToolchainChanged;
 
     public string ActiveScopeId => _activeScopeId;
     public bool IsAgentsPanelVisible => AgentsPanel.IsVisible;
+    public bool IsCustomPanelVisible => CustomPanel.IsVisible;
     public bool IsToolchainCardsPanelVisible => ToolchainCardsPanel.IsVisible;
     public int AgentDocsCardCount => AgentDocsListPanel.Children.Count;
     public int AgentPromptsCardCount => AgentPromptsListPanel.Children.Count;
+    public int CustomToolCardCount => _workspaceRegistry.GetCustomToolchainItems().Count;
+    public bool IsCustomPinnedFirst => _workspaceRegistry.GetPinCustomToolchainFirst();
+
+    public IReadOnlyList<string> GetRenderedScopeTabLabels()
+    {
+        var labels = new List<string>();
+        foreach (Control child in ToolchainScopeTabsPanel.Children)
+        {
+            if (child is not Button btn) continue;
+            switch (btn.Content)
+            {
+                case TextBlock tb when !string.IsNullOrWhiteSpace(tb.Text):
+                    labels.Add(tb.Text);
+                    break;
+                case StackPanel sp:
+                    TextBlock? firstTb = sp.Children.OfType<TextBlock>().FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(firstTb?.Text))
+                    {
+                        labels.Add(firstTb.Text);
+                    }
+                    break;
+            }
+        }
+        return labels;
+    }
+
+    public void SetPinCustomToolchainFirst(bool pinFirst)
+    {
+        _workspaceRegistry.SetPinCustomToolchainFirst(pinFirst);
+        _suppressPinCustomEvent = true;
+        try
+        {
+            PinCustomFirstCheckBox.IsChecked = pinFirst;
+        }
+        finally
+        {
+            _suppressPinCustomEvent = false;
+        }
+        RenderToolchainSection();
+        ToolchainChanged?.Invoke();
+    }
 
     public SettingsWorkspaceView()
     {
         InitializeComponent();
     }
 
-    public void Bind(string hubRoot, WorkspaceRegistryService? workspaceRegistry = null)
+    public void Bind(
+        string hubRoot,
+        WorkspaceRegistryService? workspaceRegistry = null,
+        ToolchainManagerService? toolchain = null,
+        bool renderNow = true)
     {
         _hubRoot = hubRoot;
         _workspaceRegistry = workspaceRegistry ?? new WorkspaceRegistryService();
-        _toolchain = new ToolchainManagerService();
-        RenderToolchainSection();
+        _toolchain = toolchain ?? new ToolchainManagerService();
+        if (renderNow)
+        {
+            RenderToolchainSection();
+        }
     }
 
     public void SetActiveGameSnapshot(GameCanvasSnapshot? snapshot)
@@ -77,6 +128,13 @@ public partial class SettingsWorkspaceView : UserControl
         if (string.Equals(scopeId, ScopeAgents, StringComparison.OrdinalIgnoreCase))
         {
             _activeScopeId = ScopeAgents;
+            RenderToolchainSection();
+            return;
+        }
+
+        if (string.Equals(scopeId, ScopeCustom, StringComparison.OrdinalIgnoreCase))
+        {
+            _activeScopeId = ScopeCustom;
             RenderToolchainSection();
             return;
         }
@@ -122,7 +180,7 @@ public partial class SettingsWorkspaceView : UserControl
             .ToList();
 
         var missingAuto = autoTools
-            .Where(x => x.Scan.Status == ToolchainStatus.NotInstalled)
+            .Where(x => !x.Tool.IsOptional && x.Scan.Status == ToolchainStatus.NotInstalled)
             .Select(x => x.Tool)
             .ToList();
         var updatableAuto = autoTools
@@ -133,7 +191,7 @@ public partial class SettingsWorkspaceView : UserControl
         var toProcess = missingAuto.Concat(updatableAuto).ToList();
         if (toProcess.Count == 0)
         {
-            ShowInfoModal("Up to Date", $"All {scopeInfo.Label} tools are already installed and up to date.");
+            ShowInfoModal("Up to Date", $"All required {scopeInfo.Label} tools are already installed and up to date.");
             return;
         }
 
@@ -239,13 +297,27 @@ public partial class SettingsWorkspaceView : UserControl
             ToolchainScopeActionsGrid.IsVisible = false;
             ToolchainCardsPanel.IsVisible = false;
             ToolchainCardsPanel.Children.Clear();
+            CustomPanel.IsVisible = false;
             AgentsPanel.IsVisible = true;
 
             RenderAgentsPanel();
             return;
         }
 
+        if (string.Equals(_activeScopeId, ScopeCustom, StringComparison.OrdinalIgnoreCase))
+        {
+            ToolchainScopeActionsGrid.IsVisible = false;
+            ToolchainCardsPanel.IsVisible = false;
+            ToolchainCardsPanel.Children.Clear();
+            AgentsPanel.IsVisible = false;
+            CustomPanel.IsVisible = true;
+
+            RenderCustomPanel();
+            return;
+        }
+
         AgentsPanel.IsVisible = false;
+        CustomPanel.IsVisible = false;
         ToolchainScopeActionsGrid.IsVisible = true;
         ToolchainCardsPanel.IsVisible = true;
 
@@ -257,63 +329,93 @@ public partial class SettingsWorkspaceView : UserControl
             .Select(t => (Tool: t, Scan: _toolchain.InspectTool(t, _hubRoot)))
             .ToList();
 
-        long totalEstBytes = tools.Sum(t => t.EstimatedInstalledBytes);
+        long requiredEstBytes = tools.Where(t => !t.IsOptional).Sum(t => t.EstimatedInstalledBytes);
+        long optionalEstBytes = tools.Where(t => t.IsOptional).Sum(t => t.EstimatedInstalledBytes);
         long installedBytes = _toolchain.GetScopeDiskUsageBytes(scopeInfo.Id);
-        if (string.Equals(scopeInfo.Id, "shared", StringComparison.OrdinalIgnoreCase))
+        string installedSuffix = installedBytes > 0 ? $" · {ToolchainManagerService.FormatBytes(installedBytes)} installed" : "";
+        if (requiredEstBytes == 0)
         {
-            ToolchainScopeSpaceText.Text =
-                $"Required for every platform · Estimated space: ~{ToolchainManagerService.FormatBytes(totalEstBytes)}" +
-                (installedBytes > 0 ? $" · {ToolchainManagerService.FormatBytes(installedBytes)} installed" : "");
+            ToolchainScopeSpaceText.Text = optionalEstBytes > 0
+                ? $"Optional per-game utilities (~{ToolchainManagerService.FormatBytes(optionalEstBytes)} total){installedSuffix}"
+                : $"Optional per-game utilities{installedSuffix}";
         }
         else
         {
-            ToolchainScopeSpaceText.Text =
-                $"{scopeInfo.Label} estimated space: ~{ToolchainManagerService.FormatBytes(totalEstBytes)}" +
-                (installedBytes > 0 ? $" · {ToolchainManagerService.FormatBytes(installedBytes)} installed" : "");
+            string reqPart = $"~{ToolchainManagerService.FormatBytes(requiredEstBytes)} required";
+            string optPart = optionalEstBytes > 0 ? $" (+~{ToolchainManagerService.FormatBytes(optionalEstBytes)} optional)" : "";
+            ToolchainScopeSpaceText.Text = string.Equals(scopeInfo.Id, "shared", StringComparison.OrdinalIgnoreCase)
+                ? $"Required for every platform · Estimated space: {reqPart}{optPart}{installedSuffix}"
+                : $"{scopeInfo.Label} estimated space: {reqPart}{optPart}{installedSuffix}";
         }
+
         int missingAutoCount = inspected.Count(x =>
-            x.Tool.InstallKind is ToolchainInstallKind.GitHubRelease or ToolchainInstallKind.DirectUrl or ToolchainInstallKind.PipPackageGroup
+            !x.Tool.IsOptional
+            && x.Tool.InstallKind is ToolchainInstallKind.GitHubRelease or ToolchainInstallKind.DirectUrl or ToolchainInstallKind.PipPackageGroup
             && x.Scan.Status == ToolchainStatus.NotInstalled);
         int updatableAutoCount = inspected.Count(x =>
             x.Tool.InstallKind is ToolchainInstallKind.GitHubRelease or ToolchainInstallKind.DirectUrl or ToolchainInstallKind.PipPackageGroup
             && _toolchain.HasCachedUpdateAvailable(x.Tool, x.Scan));
+        DownloadScopeAllBtn.IsVisible = missingAutoCount > 0 || updatableAutoCount > 0;
         DownloadScopeAllBtn.Content = (missingAutoCount == 0 && updatableAutoCount > 0)
             ? $"Update {scopeInfo.Label} ({updatableAutoCount})"
             : (missingAutoCount > 0 && updatableAutoCount > 0)
                 ? $"Install & Update {scopeInfo.Label}"
                 : $"Download All {scopeInfo.Label}";
 
-        var notInstalledTools = inspected
-            .Where(x => x.Scan.Status == ToolchainStatus.NotInstalled)
+        var requiredNotInstalled = inspected
+            .Where(x => !x.Tool.IsOptional && x.Scan.Status == ToolchainStatus.NotInstalled)
             .ToList();
-        var installedTools = inspected
-            .Where(x => x.Scan.Status != ToolchainStatus.NotInstalled)
+        var requiredInstalled = inspected
+            .Where(x => !x.Tool.IsOptional && x.Scan.Status != ToolchainStatus.NotInstalled)
+            .ToList();
+        var optionalTools = inspected
+            .Where(x => x.Tool.IsOptional)
             .ToList();
 
         ToolchainCardsPanel.Children.Clear();
-        if (notInstalledTools.Count > 0)
+        bool hasRenderedAbove = false;
+        if (requiredNotInstalled.Count > 0)
         {
-            ToolchainCardsPanel.Children.Add(MakeSectionHeader("NOT INSTALLED", notInstalledTools.Count, "#F59E0B"));
-            foreach ((ToolchainToolDef tool, ToolchainScanResult scan) in notInstalledTools)
+            ToolchainCardsPanel.Children.Add(MakeSectionHeader("NOT INSTALLED", requiredNotInstalled.Count, "#F59E0B"));
+            foreach ((ToolchainToolDef tool, ToolchainScanResult scan) in requiredNotInstalled)
             {
                 ToolchainCardsPanel.Children.Add(BuildToolCard(tool, scan));
             }
+            hasRenderedAbove = true;
         }
 
-        if (notInstalledTools.Count > 0 && installedTools.Count > 0)
+        if (requiredInstalled.Count > 0)
         {
-            ToolchainCardsPanel.Children.Add(new Border
+            if (hasRenderedAbove)
             {
-                Height = 1,
-                Background = ParseBrush("#222634", "#222634"),
-                Margin = new Thickness(0, 6, 0, 4)
-            });
+                ToolchainCardsPanel.Children.Add(new Border
+                {
+                    Height = 1,
+                    Background = ParseBrush("#222634", "#222634"),
+                    Margin = new Thickness(0, 6, 0, 4)
+                });
+            }
+            ToolchainCardsPanel.Children.Add(MakeSectionHeader("INSTALLED", requiredInstalled.Count, "#34D399"));
+            foreach ((ToolchainToolDef tool, ToolchainScanResult scan) in requiredInstalled)
+            {
+                ToolchainCardsPanel.Children.Add(BuildToolCard(tool, scan));
+            }
+            hasRenderedAbove = true;
         }
 
-        if (installedTools.Count > 0)
+        if (optionalTools.Count > 0)
         {
-            ToolchainCardsPanel.Children.Add(MakeSectionHeader("INSTALLED", installedTools.Count, "#34D399"));
-            foreach ((ToolchainToolDef tool, ToolchainScanResult scan) in installedTools)
+            if (hasRenderedAbove)
+            {
+                ToolchainCardsPanel.Children.Add(new Border
+                {
+                    Height = 1,
+                    Background = ParseBrush("#222634", "#222634"),
+                    Margin = new Thickness(0, 6, 0, 4)
+                });
+            }
+            ToolchainCardsPanel.Children.Add(MakeSectionHeader("OPTIONAL", optionalTools.Count, "#A78BFA"));
+            foreach ((ToolchainToolDef tool, ToolchainScanResult scan) in optionalTools)
             {
                 ToolchainCardsPanel.Children.Add(BuildToolCard(tool, scan));
             }
@@ -323,11 +425,17 @@ public partial class SettingsWorkspaceView : UserControl
     private void RenderScopeTabs()
     {
         ToolchainScopeTabsPanel.Children.Clear();
+        bool pinCustomFirst = _workspaceRegistry.GetPinCustomToolchainFirst();
+
+        if (pinCustomFirst)
+        {
+            ToolchainScopeTabsPanel.Children.Add(BuildCustomTabButton());
+        }
+
         foreach (ToolchainScopeInfo scope in _toolchain.Scopes)
         {
             bool active = string.Equals(scope.Id, _activeScopeId, StringComparison.OrdinalIgnoreCase);
-            (int ready, int total) = _toolchain.GetScopeCounts(scope.Id, _hubRoot);
-            int notInstalled = Math.Max(0, total - ready);
+            int notInstalled = _toolchain.GetMissingRequiredCount(scope.Id, _hubRoot);
             IBrush accent = ParseBrush(scope.AccentHex, "#3B82F6");
 
             var row = new StackPanel
@@ -398,6 +506,64 @@ public partial class SettingsWorkspaceView : UserControl
         };
         agentsTabBtn.Click += (_, _) => SelectScope(ScopeAgents);
         ToolchainScopeTabsPanel.Children.Add(agentsTabBtn);
+
+        if (!pinCustomFirst)
+        {
+            ToolchainScopeTabsPanel.Children.Add(BuildCustomTabButton());
+        }
+    }
+
+    private Button BuildCustomTabButton()
+    {
+        bool customActive = string.Equals(_activeScopeId, ScopeCustom, StringComparison.OrdinalIgnoreCase);
+        int customCount = _workspaceRegistry.GetCustomToolchainItems().Count;
+
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        row.Children.Add(new TextBlock
+        {
+            Text = "Custom",
+            FontSize = 11.5,
+            FontWeight = FontWeight.Bold,
+            Foreground = customActive ? ParseBrush("#FFFFFF", "#FFFFFF") : ParseBrush("#CBD5E1", "#CBD5E1"),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        if (customCount > 0)
+        {
+            row.Children.Add(new Border
+            {
+                Background = ParseBrush("#0E2433", "#0E2433"),
+                BorderBrush = ParseBrush("#0891B2", "#0891B2"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(6, 1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = customCount.ToString(),
+                    FontSize = 10,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = ParseBrush("#67E8F9", "#67E8F9"),
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            });
+        }
+
+        var btn = new Button
+        {
+            Classes = { "platformTabBtn" },
+            Background = customActive ? ParseBrush("#1E2230", "#1E2230") : ParseBrush("#0D0F14", "#0D0F14"),
+            BorderBrush = customActive ? ParseBrush("#06B6D4", "#06B6D4") : ParseBrush("#222634", "#222634"),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 6),
+            Content = row
+        };
+        btn.Click += (_, _) => SelectScope(ScopeCustom);
+        return btn;
     }
 
     private Border BuildToolCard(ToolchainToolDef tool, ToolchainScanResult scan)
@@ -477,49 +643,7 @@ public partial class SettingsWorkspaceView : UserControl
         leftCol.Children.Add(descBlock);
 
         // Inline loading bar & status text
-        if (hasActiveJob && activeJob is not null)
-        {
-            var progressStack = new StackPanel
-            {
-                Spacing = 4,
-                Margin = new Thickness(0, 4, 0, 0)
-            };
-            var progressBar = new ProgressBar
-            {
-                Minimum = 0,
-                Maximum = 100,
-                Value = Math.Clamp(activeJob.Progress.Percent, 0, 100),
-                IsIndeterminate = activeJob.Progress.IsIndeterminate,
-                Height = 5,
-                CornerRadius = new CornerRadius(3),
-                Background = ParseBrush("#1A1E2B", "#1A1E2B"),
-                Foreground = ParseBrush("#38BDF8", "#38BDF8")
-            };
-            var statusText = new TextBlock
-            {
-                Text = activeJob.IsCancelling ? "Cancelling..." : activeJob.Progress.Message,
-                FontSize = 11.5,
-                Foreground = ParseBrush(activeJob.IsCancelling ? "#FCA5A5" : "#38BDF8", "#38BDF8"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            activeJob.ProgressBarControl = progressBar;
-            activeJob.StatusTextControl = statusText;
-
-            progressStack.Children.Add(progressBar);
-            progressStack.Children.Add(statusText);
-            leftCol.Children.Add(progressStack);
-        }
-        else if (hasErrNote && !string.IsNullOrWhiteSpace(errNote))
-        {
-            leftCol.Children.Add(new TextBlock
-            {
-                Text = errNote,
-                FontSize = 11.5,
-                Foreground = ParseBrush("#F87171", "#F87171"),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-        }
+        AppendProgressOrError(leftCol, activeJob, hasErrNote, errNote);
 
         // Right-column actions
         Control rightActions = BuildToolActionControls(tool, scan, activeJob);
@@ -626,18 +750,34 @@ public partial class SettingsWorkspaceView : UserControl
             };
             actionRow.Children.Add(unlinkBtn);
 
-            Button dlBtn = MakeCompactButton("Download", isPrimary: false);
-            dlBtn.Click += async (_, _) => await RunToolInstallJobAsync(
-                tool,
-                (prog, ct) => _toolchain.DownloadAndInstallAsync(tool, _hubRoot, prog, ct));
-            actionRow.Children.Add(dlBtn);
+            if (tool.InstallKind != ToolchainInstallKind.VisitAndImport)
+            {
+                Button dlBtn = MakeCompactButton("Download", isPrimary: false);
+                dlBtn.Click += async (_, _) => await RunToolInstallJobAsync(
+                    tool,
+                    (prog, ct) => _toolchain.DownloadAndInstallAsync(tool, _hubRoot, prog, ct));
+                actionRow.Children.Add(dlBtn);
+            }
+        }
+        else if (tool.InstallKind == ToolchainInstallKind.VisitAndImport)
+        {
+            if (!string.IsNullOrWhiteSpace(tool.WebsiteUrl))
+            {
+                Button siteBtn = MakeCompactButton("Website", isPrimary: false);
+                string url = tool.WebsiteUrl;
+                siteBtn.Click += (_, _) =>
+                {
+                    try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); } catch { }
+                };
+                actionRow.Children.Add(siteBtn);
+            }
+
+            Button linkBtn = MakeCompactButton("Link Existing", isPrimary: true);
+            linkBtn.Click += (_, _) => ShowLinkToolModal(tool, null);
+            actionRow.Children.Add(linkBtn);
         }
         else
         {
-            Button linkBtn = MakeCompactButton("Link Existing", isPrimary: false);
-            linkBtn.Click += (_, _) => ShowLinkToolModal(tool, null);
-            actionRow.Children.Add(linkBtn);
-
             Button dlBtn = MakeCompactButton("Download", isPrimary: true);
             dlBtn.Click += async (_, _) => await RunToolInstallJobAsync(
                 tool,
@@ -651,13 +791,15 @@ public partial class SettingsWorkspaceView : UserControl
     private async Task RunBulkInstallAsync(IReadOnlyList<ToolchainToolDef> queue, bool isUpdate)
     {
         if (_bulkRunning || queue.Count == 0) return;
+        List<ToolchainToolDef> sortedQueue = ToolchainManagerService.SortToolsForInstall(queue);
+        if (sortedQueue.Count == 0) return;
 
         _bulkRunning = true;
         DownloadScopeAllBtn.IsEnabled = false;
         CheckLatestBtn.IsEnabled = false;
 
         var preQueuedJobs = new Dictionary<string, ActiveToolJob>(StringComparer.OrdinalIgnoreCase);
-        foreach (ToolchainToolDef tool in queue)
+        foreach (ToolchainToolDef tool in sortedQueue)
         {
             if (_toolJobs.ContainsKey(tool.Id)) continue;
             var job = new ActiveToolJob
@@ -669,9 +811,9 @@ public partial class SettingsWorkspaceView : UserControl
             preQueuedJobs[tool.Id] = job;
         }
 
-        if (!queue.Any(t => string.Equals(t.Scope, _activeScopeId, StringComparison.OrdinalIgnoreCase)))
+        if (!sortedQueue.Any(t => string.Equals(t.Scope, _activeScopeId, StringComparison.OrdinalIgnoreCase)))
         {
-            _activeScopeId = queue[0].Scope;
+            _activeScopeId = sortedQueue[0].Scope;
         }
         RenderToolchainSection();
 
@@ -681,7 +823,7 @@ public partial class SettingsWorkspaceView : UserControl
 
         try
         {
-            foreach (ToolchainToolDef tool in queue)
+            foreach (ToolchainToolDef tool in sortedQueue)
             {
                 if (!preQueuedJobs.TryGetValue(tool.Id, out ActiveToolJob? job))
                 {
@@ -1066,6 +1208,53 @@ public partial class SettingsWorkspaceView : UserControl
         ToolchainBannerText.Text = "";
     }
 
+    private static void AppendProgressOrError(StackPanel leftCol, ActiveToolJob? activeJob, bool hasErrNote, string? errNote)
+    {
+        if (activeJob is not null)
+        {
+            var progressStack = new StackPanel
+            {
+                Spacing = 4,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            var progressBar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = 100,
+                Value = Math.Clamp(activeJob.Progress.Percent, 0, 100),
+                IsIndeterminate = activeJob.Progress.IsIndeterminate,
+                Height = 5,
+                CornerRadius = new CornerRadius(3),
+                Background = ParseBrush("#1A1E2B", "#1A1E2B"),
+                Foreground = ParseBrush("#38BDF8", "#38BDF8")
+            };
+            var statusText = new TextBlock
+            {
+                Text = activeJob.IsCancelling ? "Cancelling..." : activeJob.Progress.Message,
+                FontSize = 11.5,
+                Foreground = ParseBrush(activeJob.IsCancelling ? "#FCA5A5" : "#38BDF8", "#38BDF8"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            activeJob.ProgressBarControl = progressBar;
+            activeJob.StatusTextControl = statusText;
+
+            progressStack.Children.Add(progressBar);
+            progressStack.Children.Add(statusText);
+            leftCol.Children.Add(progressStack);
+        }
+        else if (hasErrNote && !string.IsNullOrWhiteSpace(errNote))
+        {
+            leftCol.Children.Add(new TextBlock
+            {
+                Text = errNote,
+                FontSize = 11.5,
+                Foreground = ParseBrush("#F87171", "#F87171"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+        }
+    }
+
     private static StackPanel MakeSectionHeader(string title, int count, string accentHex)
     {
         var row = new StackPanel
@@ -1178,25 +1367,37 @@ public partial class SettingsWorkspaceView : UserControl
                 "agent_docs/PC_PORT_WORKFLOW.md",
                 "PC Port Guide",
                 "#172038", "#2563EB", "#93C5FD",
-                "Native Windows PC port standards, safeguards, and deploy rules.",
+                "Universal native PC port standards, F1/F8/F12 rules, and deploy pipeline.",
                 Path.Combine(agentDocsDir, "PC_PORT_WORKFLOW.md")),
+            new(
+                "agent_docs/MODDING_WORKFLOW.md",
+                "Modding Guide",
+                "#0D2B2A", "#14B8A6", "#5EEAD4",
+                "3-path modding guide: Official Mod SDK contracts, Recomp Forks & tunables.",
+                Path.Combine(agentDocsDir, "MODDING_WORKFLOW.md")),
+            new(
+                "agent_docs/GDDS.md",
+                "GDDS Index",
+                "#261835", "#9333EA", "#D8B4FE",
+                "Gaming Dewey Decimal catalog (000–600) across N64, PS1, PS2, and PC.",
+                Path.Combine(agentDocsDir, "GDDS.md")),
             new(
                 "agent_docs/TOOLCHAIN_REFERENCE.md",
                 "Tools Catalog",
                 "#1F1936", "#7C3AED", "#C4B5FD",
-                "Catalog of every managed and bundled tool across platforms.",
+                "Catalog of every managed, bundled, and optional tool across all 6 scopes.",
                 Path.Combine(agentDocsDir, "TOOLCHAIN_REFERENCE.md")),
             new(
                 "agent_docs/CLI_AND_SYNC.md",
                 "CLI Reference",
                 "#1E2230", "#475569", "#CBD5E1",
-                "Headless CLI commands, GUI summoning, and context schema.",
+                "Headless CLI commands (--mod-*, --ensure-toolchain), GUI flags, and schema.",
                 Path.Combine(agentDocsDir, "CLI_AND_SYNC.md")),
             new(
                 "agent_docs/extras/",
                 "Deep-Dive Codex",
                 "#261835", "#9333EA", "#D8B4FE",
-                "Optional PS2 playbooks and PC/PS1 hardware codexes.",
+                "N64/PS1/PC GDDS books & PS2 renderer/IOP playbooks.",
                 extrasDir,
                 IsDirectory: true)
         };
@@ -1210,11 +1411,22 @@ public partial class SettingsWorkspaceView : UserControl
 
         GameCanvasSnapshot previewSnap = GetPreviewSnapshot();
         string effectiveHubRoot = !string.IsNullOrWhiteSpace(_hubRoot) ? _hubRoot : golemRoot;
+        ModProjectEntry previewMod = _workspaceRegistry.LoadConfig().ModProjects.FirstOrDefault()
+            ?? new ModProjectEntry
+            {
+                Title = previewSnap.Title,
+                Origin = ModOriginIds.CommunitySdkMod,
+                ModApproach = ModApproachIds.SdkNative,
+                WorkspaceRoot = Path.Combine(effectiveHubRoot, "mods", previewSnap.Title),
+                VanillaPath = Path.Combine(effectiveHubRoot, "mods", previewSnap.Title, "Vanilla"),
+                ModdedPath = Path.Combine(effectiveHubRoot, "mods", previewSnap.Title, "Modded"),
+                WorkshopPath = Path.Combine(effectiveHubRoot, "mods", previewSnap.Title, "workshop"),
+                UpstreamPortUrl = "https://github.com/owner/port"
+            };
 
-        AgentPromptsHeaderText.Text = "PROMPT GENERATORS & LOGIC · 4";
         AgentPromptsSubtitleText.Text = _activeSnapshot is not null
             ? $"Preview targets \"{_activeSnapshot.Title}\" ({_activeSnapshot.PlatformId.ToUpperInvariant()})."
-            : "Preview uses a sample game.";
+            : "Preview uses a sample game / mod.";
 
         var promptItems = new List<AgentPromptEntry>
         {
@@ -1223,13 +1435,25 @@ public partial class SettingsWorkspaceView : UserControl
                 "Autonomous Stages 0–5 zero-cheat decomp mission with verify gates.",
                 "FullRunPromptService.BuildDecompPrompt() · src/Services/FullRunPromptService.cs",
                 Path.Combine("src", "Services", "FullRunPromptService.cs"),
-                () => FullRunPromptService.BuildDecompPrompt(previewSnap, effectiveHubRoot, _toolchain, null)),
+                () => FullRunPromptService.BuildDecompPrompt(previewSnap, effectiveHubRoot, _toolchain, null, _workspaceRegistry.GetDownloadToolsAsNeeded())),
             new(
                 "Generate PC Port Prompt",
                 "Autonomous PC port build with 30-second live smoke-test loop.",
                 "FullRunPromptService.BuildPcPortPrompt() · src/Services/FullRunPromptService.cs",
                 Path.Combine("src", "Services", "FullRunPromptService.cs"),
-                () => FullRunPromptService.BuildPcPortPrompt(previewSnap, effectiveHubRoot, _toolchain, null)),
+                () => FullRunPromptService.BuildPcPortPrompt(previewSnap, effectiveHubRoot, _toolchain, null, _workspaceRegistry.GetDownloadToolsAsNeeded())),
+            new(
+                "Generate Mod Prompt",
+                "Context-aware modding prompt (Official Mod SDK, Recomp Fork, or Proxy DLL).",
+                "FullRunPromptService.BuildModPrompt() · src/Services/FullRunPromptService.cs",
+                Path.Combine("src", "Services", "FullRunPromptService.cs"),
+                () => FullRunPromptService.BuildModPrompt(previewMod, new ModDiffSummary(), effectiveHubRoot, _toolchain)),
+            new(
+                "Appraise Port SDK Prompt",
+                "Inspects a community port's loader/docs to lock in workshop/mod_contract.json.",
+                "FullRunPromptService.BuildAppraisePortSdkPrompt() · src/Services/FullRunPromptService.cs",
+                Path.Combine("src", "Services", "FullRunPromptService.cs"),
+                () => FullRunPromptService.BuildAppraisePortSdkPrompt(previewMod, effectiveHubRoot)),
             new(
                 "Copy AI Handoff",
                 "General workspace handshake with paths and standing rules.",
@@ -1243,6 +1467,7 @@ public partial class SettingsWorkspaceView : UserControl
                 Path.Combine("src", "Services", "PortBugReportService.cs"),
                 () => BuildBugReportPreviewPrompt(previewSnap, effectiveHubRoot))
         };
+        AgentPromptsHeaderText.Text = $"PROMPT GENERATORS & LOGIC · {promptItems.Count}";
 
         AgentPromptsListPanel.Children.Clear();
         foreach (AgentPromptEntry prompt in promptItems)
@@ -1513,6 +1738,571 @@ public partial class SettingsWorkspaceView : UserControl
         ModalButtonsPanel.Children.Add(closeBtn);
 
         ModalOverlay.IsVisible = true;
+    }
+
+    private void OnPinCustomFirstChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_suppressPinCustomEvent) return;
+        bool pinFirst = PinCustomFirstCheckBox.IsChecked == true;
+        _workspaceRegistry.SetPinCustomToolchainFirst(pinFirst);
+        RenderScopeTabs();
+        ToolchainChanged?.Invoke();
+    }
+
+    private void OnAddCustomToolClicked(object? sender, RoutedEventArgs e)
+        => ShowCustomToolEditorModal(existing: null);
+
+    private void RenderCustomPanel()
+    {
+        _suppressPinCustomEvent = true;
+        try
+        {
+            PinCustomFirstCheckBox.IsChecked = _workspaceRegistry.GetPinCustomToolchainFirst();
+        }
+        finally
+        {
+            _suppressPinCustomEvent = false;
+        }
+
+        CustomToolsListPanel.Children.Clear();
+        IReadOnlyList<CustomToolchainItem> items = _workspaceRegistry.GetCustomToolchainItems();
+        if (items.Count == 0)
+        {
+            CustomToolsListPanel.Children.Add(new Border
+            {
+                Background = ParseBrush("#0D0F14", "#0D0F14"),
+                BorderBrush = ParseBrush("#1E2230", "#1E2230"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(18, 16),
+                Child = new StackPanel
+                {
+                    Spacing = 6,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = "No custom tools added yet",
+                            FontSize = 13,
+                            FontWeight = FontWeight.Bold,
+                            Foreground = ParseBrush("#F8FAFC", "#F8FAFC")
+                        },
+                        new TextBlock
+                        {
+                            Text = "Click \"+ Add Custom Tool\" above to register a local executable/folder, GitHub release repo, direct download URL, or Python/pip package. Golem will track it and expose it in golem_context.json for AI agents.",
+                            FontSize = 11.5,
+                            Foreground = ParseBrush("#94A3B8", "#94A3B8"),
+                            TextWrapping = TextWrapping.Wrap
+                        }
+                    }
+                }
+            });
+            return;
+        }
+
+        CustomToolsListPanel.Children.Add(MakeSectionHeader("CUSTOM TOOLS", items.Count, "#22D3EE"));
+        foreach (CustomToolchainItem item in items)
+        {
+            CustomToolsListPanel.Children.Add(BuildCustomToolCard(item));
+        }
+    }
+
+    private Border BuildCustomToolCard(CustomToolchainItem item)
+    {
+        bool isLocal = string.Equals(item.SourceKind, "local", StringComparison.OrdinalIgnoreCase);
+        ToolchainToolDef def = item.ToToolDef();
+        ToolchainScanResult? scan = isLocal ? null : _toolchain.InspectTool(def, _hubRoot);
+        ActiveToolJob? activeJob = null;
+        bool hasActiveJob = !isLocal && _toolJobs.TryGetValue(def.Id, out activeJob);
+        string? errNote = null;
+        bool hasErrNote = !isLocal && _toolErrorNotes.TryGetValue(def.Id, out errNote);
+
+        bool localExists = isLocal
+            && !string.IsNullOrWhiteSpace(item.LocalPath)
+            && (File.Exists(item.LocalPath) || Directory.Exists(item.LocalPath));
+
+        var leftCol = new StackPanel
+        {
+            Spacing = 4,
+            Margin = new Thickness(0, 0, 14, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var titleRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = item.Name,
+            FontSize = 13.5,
+            FontWeight = FontWeight.Bold,
+            Foreground = ParseBrush("#F8FAFC", "#F8FAFC"),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        string sourceLabel = (item.SourceKind ?? "local").ToLowerInvariant() switch
+        {
+            "github" => "GitHub",
+            "url" => "Direct URL",
+            "pip" => "pip",
+            _ => "Local"
+        };
+        titleRow.Children.Add(MakeChip(sourceLabel, "#0E2433", "#0891B2", "#67E8F9"));
+
+        if (isLocal)
+        {
+            titleRow.Children.Add(localExists
+                ? MakeChip("Ready", "#0B2018", "#059669", "#6EE7B7")
+                : MakeChip("Missing", "#2A1F0D", "#B45309", "#FCD34D"));
+        }
+        else if (scan is not null && scan.Status != ToolchainStatus.NotInstalled)
+        {
+            titleRow.Children.Add(MakeChip("Installed", "#0B2018", "#059669", "#6EE7B7"));
+        }
+        leftCol.Children.Add(titleRow);
+
+        string subtitleText = !string.IsNullOrWhiteSpace(item.Description)
+            ? item.Description
+            : (item.SourceKind ?? "local").ToLowerInvariant() switch
+            {
+                "github" => $"GitHub Release: {item.GitHubRepo}",
+                "url" => $"Download URL: {item.DirectDownloadUrl}",
+                "pip" => $"Python packages: {item.PipPackages}",
+                _ => "Custom local utility registered with Golem."
+            };
+
+        var descBlock = new TextBlock
+        {
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+        descBlock.Inlines!.Add(new Run(subtitleText)
+        {
+            Foreground = ParseBrush("#94A3B8", "#94A3B8")
+        });
+
+        string? metaDetail = isLocal
+            ? (!string.IsNullOrWhiteSpace(item.LocalPath) ? item.LocalPath : null)
+            : (scan?.Status == ToolchainStatus.Installed
+                ? (!string.IsNullOrWhiteSpace(scan.VersionLabel) ? $"{scan.VersionLabel} · {scan.ResolvedPath}" : scan.ResolvedPath)
+                : (item.SourceKind?.ToLowerInvariant() switch
+                {
+                    "github" => item.GitHubRepo,
+                    "url" => item.DirectDownloadUrl,
+                    "pip" => item.PipPackages,
+                    _ => null
+                }));
+
+        if (!string.IsNullOrWhiteSpace(metaDetail))
+        {
+            descBlock.Inlines.Add(new Run($"  ({metaDetail})")
+            {
+                Foreground = ParseBrush("#64748B", "#64748B"),
+                FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
+                FontSize = 10.5
+            });
+        }
+        leftCol.Children.Add(descBlock);
+
+        AppendProgressOrError(leftCol, hasActiveJob ? activeJob : null, hasErrNote, errNote);
+
+        var actionRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        if (hasActiveJob && activeJob is not null)
+        {
+            Button cancelBtn = MakeCompactButton(activeJob.IsCancelling ? "Cancelling..." : "Cancel", isPrimary: false, isDanger: true);
+            cancelBtn.IsEnabled = !activeJob.IsCancelling;
+            cancelBtn.Click += (_, _) => CancelToolJob(def.Id);
+            activeJob.CancelButtonControl = cancelBtn;
+            actionRow.Children.Add(cancelBtn);
+        }
+        else
+        {
+            if (isLocal)
+            {
+                if (localExists)
+                {
+                    Button openBtn = MakeCompactButton("Open", isPrimary: false);
+                    openBtn.Click += (_, _) => OpenCustomLocalTarget(item.LocalPath);
+                    actionRow.Children.Add(openBtn);
+                }
+            }
+            else if (scan is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(def.WebsiteUrl))
+                {
+                    Button siteBtn = MakeCompactButton("Website", isPrimary: false);
+                    siteBtn.Click += (_, _) => OpenWebsiteUrl(def.WebsiteUrl);
+                    actionRow.Children.Add(siteBtn);
+                }
+
+                if (scan.Status == ToolchainStatus.Installed)
+                {
+                    Button openBtn = MakeCompactButton("Open", isPrimary: false);
+                    openBtn.Click += (_, _) => OpenFolderInExplorer(_toolchain.GetToolInstallDir(def));
+                    actionRow.Children.Add(openBtn);
+
+                    Button reinstallBtn = MakeCompactButton("Reinstall", isPrimary: false);
+                    reinstallBtn.Click += async (_, _) => await RunToolInstallJobAsync(
+                        def,
+                        (prog, ct) => _toolchain.DownloadAndInstallAsync(def, _hubRoot, prog, ct));
+                    actionRow.Children.Add(reinstallBtn);
+                }
+                else
+                {
+                    Button dlBtn = MakeCompactButton("Download", isPrimary: true);
+                    dlBtn.Click += async (_, _) => await RunToolInstallJobAsync(
+                        def,
+                        (prog, ct) => _toolchain.DownloadAndInstallAsync(def, _hubRoot, prog, ct));
+                    actionRow.Children.Add(dlBtn);
+                }
+            }
+
+            Button editBtn = MakeCompactButton("Edit", isPrimary: false);
+            editBtn.Click += (_, _) => ShowCustomToolEditorModal(item);
+            actionRow.Children.Add(editBtn);
+
+            Button removeBtn = MakeCompactButton("Remove", isPrimary: false, isDanger: true);
+            removeBtn.Click += (_, _) =>
+            {
+                _workspaceRegistry.RemoveCustomToolchainItem(item.Id);
+                if (!isLocal)
+                {
+                    _toolchain.RemoveInstalledTool(def);
+                }
+                _toolErrorNotes.Remove(def.Id);
+                RenderToolchainSection();
+                ShowBanner($"Removed custom tool \"{item.Name}\".", isError: false);
+                ToolchainChanged?.Invoke();
+            };
+            actionRow.Children.Add(removeBtn);
+        }
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(leftCol, 0);
+        Grid.SetColumn(actionRow, 1);
+        grid.Children.Add(leftCol);
+        grid.Children.Add(actionRow);
+
+        var card = new Border
+        {
+            Background = ParseBrush("#0D0F14", "#0D0F14"),
+            BorderBrush = ParseBrush("#1E2230", "#1E2230"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 11),
+            Child = grid
+        };
+        if (!string.IsNullOrWhiteSpace(metaDetail))
+        {
+            ToolTip.SetTip(card, metaDetail);
+        }
+        return card;
+    }
+
+    private void ShowCustomToolEditorModal(CustomToolchainItem? existing)
+    {
+        bool isEdit = existing is not null;
+        ModalDialogBorder.MaxWidth = 580;
+        ModalBodyScroll.MaxHeight = 460;
+        ModalTitleText.Text = isEdit ? $"Edit Custom Tool · {existing!.Name}" : "Add Custom Toolchain Item";
+        ModalMessageText.Text = isEdit
+            ? "Update this custom utility's metadata or source."
+            : "Register a local executable/folder, GitHub release, direct download URL, or Python package so Golem and AI agents can use it.";
+        ModalBodyPanel.Children.Clear();
+        ModalButtonsPanel.Children.Clear();
+
+        TextBox MakeInput(string text, string watermark) => new()
+        {
+            Text = text,
+            Watermark = watermark,
+            Background = ParseBrush("#0D0F14", "#0D0F14"),
+            Foreground = ParseBrush("#F8FAFC", "#F8FAFC"),
+            BorderBrush = ParseBrush("#272A35", "#272A35"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(9, 6),
+            FontSize = 12,
+            MinHeight = 32
+        };
+
+        TextBlock MakeFieldLabel(string label) => new()
+        {
+            Text = label,
+            FontSize = 11.5,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = ParseBrush("#CBD5E1", "#CBD5E1"),
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+
+        TextBox nameBox = MakeInput(existing?.Name ?? "", "e.g. RenderDoc, Asset Studio, or Custom Extractor");
+        TextBox descBox = MakeInput(existing?.Description ?? "", "Optional notes about what this tool does or how agents should use it");
+
+        string[] sourceKinds = ["local", "github", "url", "pip"];
+        string[] sourceLabels =
+        [
+            "Local File / Folder",
+            "GitHub Release",
+            "Direct Download URL",
+            "Python / pip Package (via uv)"
+        ];
+        int initialKindIdx = Math.Max(0, Array.IndexOf(sourceKinds, (existing?.SourceKind ?? "local").ToLowerInvariant()));
+
+        var kindCombo = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Background = ParseBrush("#0D0F14", "#0D0F14"),
+            Foreground = ParseBrush("#F8FAFC", "#F8FAFC"),
+            BorderBrush = ParseBrush("#272A35", "#272A35"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            FontSize = 12,
+            MinHeight = 32
+        };
+        foreach (string label in sourceLabels)
+        {
+            kindCombo.Items.Add(label);
+        }
+        kindCombo.SelectedIndex = initialKindIdx;
+
+        // Local inputs
+        TextBox localPathBox = MakeInput(existing?.LocalPath ?? "", "Path to .exe, script, or tool folder...");
+        var localPickRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,Auto,6,Auto") };
+        Grid.SetColumn(localPathBox, 0);
+        localPickRow.Children.Add(localPathBox);
+
+        Button pickFileBtn = MakeCompactButton("File...", isPrimary: false);
+        pickFileBtn.Click += async (_, _) =>
+        {
+            TopLevel? top = TopLevel.GetTopLevel(this);
+            if (top?.StorageProvider is null) return;
+            IReadOnlyList<IStorageFile> picked = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Select Tool Executable or File",
+                AllowMultiple = false
+            });
+            string? local = picked.FirstOrDefault()?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(local))
+            {
+                localPathBox.Text = local;
+                if (string.IsNullOrWhiteSpace(nameBox.Text))
+                {
+                    nameBox.Text = Path.GetFileNameWithoutExtension(local);
+                }
+            }
+        };
+        Grid.SetColumn(pickFileBtn, 2);
+        localPickRow.Children.Add(pickFileBtn);
+
+        Button pickFolderBtn = MakeCompactButton("Folder...", isPrimary: false);
+        pickFolderBtn.Click += async (_, _) =>
+        {
+            TopLevel? top = TopLevel.GetTopLevel(this);
+            if (top?.StorageProvider is null) return;
+            IReadOnlyList<IStorageFolder> picked = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Select Tool Folder",
+                AllowMultiple = false
+            });
+            string? local = picked.FirstOrDefault()?.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(local))
+            {
+                localPathBox.Text = local;
+                if (string.IsNullOrWhiteSpace(nameBox.Text))
+                {
+                    nameBox.Text = Path.GetFileName(local.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                }
+            }
+        };
+        Grid.SetColumn(pickFolderBtn, 4);
+        localPickRow.Children.Add(pickFolderBtn);
+
+        var localSection = new StackPanel
+        {
+            Spacing = 6,
+            Children = { MakeFieldLabel("Local Path"), localPickRow }
+        };
+
+        // GitHub inputs
+        TextBox ghRepoBox = MakeInput(existing?.GitHubRepo ?? "", "owner/repo (or full https://github.com/owner/repo URL)");
+        TextBox ghRegexBox = MakeInput(existing?.AssetRegex ?? "", "Optional asset regex, e.g. (?i)win64.*\\.zip$");
+        var githubSection = new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                MakeFieldLabel("GitHub Repository"),
+                ghRepoBox,
+                MakeFieldLabel("Release Asset Filter (Optional)"),
+                ghRegexBox
+            }
+        };
+
+        // Direct URL input
+        TextBox directUrlBox = MakeInput(existing?.DirectDownloadUrl ?? "", "https://example.com/tool-win64.zip");
+        var urlSection = new StackPanel
+        {
+            Spacing = 6,
+            Children = { MakeFieldLabel("Direct Download URL"), directUrlBox }
+        };
+
+        // Pip input
+        TextBox pipBox = MakeInput(existing?.PipPackages ?? "", "Space-separated package names, e.g. capstone keystone-engine");
+        var pipSection = new StackPanel
+        {
+            Spacing = 6,
+            Children = { MakeFieldLabel("PyPI Package(s)"), pipBox }
+        };
+
+        TextBox websiteBox = MakeInput(existing?.WebsiteUrl ?? "", "Optional docs/homepage URL");
+
+        void SyncSourceVisibility()
+        {
+            int idx = Math.Clamp(kindCombo.SelectedIndex, 0, sourceKinds.Length - 1);
+            localSection.IsVisible = idx == 0;
+            githubSection.IsVisible = idx == 1;
+            urlSection.IsVisible = idx == 2;
+            pipSection.IsVisible = idx == 3;
+        }
+        kindCombo.SelectionChanged += (_, _) => SyncSourceVisibility();
+        SyncSourceVisibility();
+
+        var errText = new TextBlock
+        {
+            IsVisible = false,
+            FontSize = 11.5,
+            Foreground = ParseBrush("#FCA5A5", "#FCA5A5"),
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        ModalBodyPanel.Children.Add(MakeFieldLabel("Tool Name"));
+        ModalBodyPanel.Children.Add(nameBox);
+        ModalBodyPanel.Children.Add(MakeFieldLabel("Description (Optional)"));
+        ModalBodyPanel.Children.Add(descBox);
+        ModalBodyPanel.Children.Add(MakeFieldLabel("Source Type"));
+        ModalBodyPanel.Children.Add(kindCombo);
+        ModalBodyPanel.Children.Add(localSection);
+        ModalBodyPanel.Children.Add(githubSection);
+        ModalBodyPanel.Children.Add(urlSection);
+        ModalBodyPanel.Children.Add(pipSection);
+        ModalBodyPanel.Children.Add(MakeFieldLabel("Website URL (Optional)"));
+        ModalBodyPanel.Children.Add(websiteBox);
+        ModalBodyPanel.Children.Add(errText);
+        ModalBodyScroll.IsVisible = true;
+
+        var cancelBtn = new Button { Classes = { "secondaryPillBtn" }, Content = "Cancel" };
+        cancelBtn.Click += (_, _) => CloseModal();
+
+        var saveBtn = new Button { Classes = { "primaryPillBtn" }, Content = isEdit ? "Save Changes" : "Save Tool" };
+        saveBtn.Click += (_, _) =>
+        {
+            string name = (nameBox.Text ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                errText.Text = "Please enter a tool name.";
+                errText.IsVisible = true;
+                return;
+            }
+
+            int idx = Math.Clamp(kindCombo.SelectedIndex, 0, sourceKinds.Length - 1);
+            string chosenKind = sourceKinds[idx];
+
+            switch (chosenKind)
+            {
+                case "local" when string.IsNullOrWhiteSpace(localPathBox.Text):
+                    errText.Text = "Please choose or paste a local file or folder path.";
+                    errText.IsVisible = true;
+                    return;
+                case "github":
+                {
+                    string repo = CustomToolchainItem.NormalizeGitHubRepo(ghRepoBox.Text);
+                    if (string.IsNullOrWhiteSpace(repo) || !repo.Contains('/'))
+                    {
+                        errText.Text = "Please enter a GitHub repository in owner/repo format.";
+                        errText.IsVisible = true;
+                        return;
+                    }
+                    break;
+                }
+                case "url":
+                {
+                    string dlUrl = (directUrlBox.Text ?? "").Trim();
+                    if (!Uri.TryCreate(dlUrl, UriKind.Absolute, out Uri? parsed)
+                        || (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps))
+                    {
+                        errText.Text = "Please enter a valid http:// or https:// download URL.";
+                        errText.IsVisible = true;
+                        return;
+                    }
+                    break;
+                }
+                case "pip" when string.IsNullOrWhiteSpace(pipBox.Text):
+                    errText.Text = "Please enter at least one PyPI package name.";
+                    errText.IsVisible = true;
+                    return;
+            }
+
+            CustomToolchainItem saved = _workspaceRegistry.SaveCustomToolchainItem(new CustomToolchainItem
+            {
+                Id = existing?.Id ?? "",
+                Name = name,
+                Description = (descBox.Text ?? "").Trim(),
+                SourceKind = chosenKind,
+                LocalPath = (localPathBox.Text ?? "").Trim().Trim('"'),
+                GitHubRepo = CustomToolchainItem.NormalizeGitHubRepo(ghRepoBox.Text),
+                AssetRegex = (ghRegexBox.Text ?? "").Trim(),
+                DirectDownloadUrl = (directUrlBox.Text ?? "").Trim(),
+                PipPackages = (pipBox.Text ?? "").Trim(),
+                WebsiteUrl = (websiteBox.Text ?? "").Trim(),
+                AddedAtUtc = existing?.AddedAtUtc
+            });
+
+            CloseModal();
+            RenderToolchainSection();
+            ShowBanner($"{(isEdit ? "Updated" : "Added")} custom tool \"{saved.Name}\".", isError: false);
+            ToolchainChanged?.Invoke();
+        };
+
+        ModalButtonsPanel.Children.Add(cancelBtn);
+        ModalButtonsPanel.Children.Add(saveBtn);
+        ModalOverlay.IsVisible = true;
+    }
+
+    private static void OpenCustomLocalTarget(string? rawPath)
+    {
+        string path = (rawPath ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                OpenFolderInExplorer(path);
+            }
+            else if (File.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = $"/select,\"{path}\"", UseShellExecute = true });
+            }
+        }
+        catch { }
+    }
+
+    private static void OpenWebsiteUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+        }
+        catch { }
     }
 
     private static void OpenFolderInExplorer(string dir)

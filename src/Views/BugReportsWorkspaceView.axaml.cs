@@ -116,6 +116,9 @@ public partial class BugReportsWorkspaceView : UserControl
               .Append(r.Timestamp).Append('|')
               .Append(r.VBlank).Append('|')
               .Append(r.ZipSizeBytes).Append('|')
+              .Append(r.IsAutonomous ? '1' : '0').Append('|')
+              .Append(r.RequiresUserInspection ? '1' : '0').Append('|')
+              .Append(r.InspectionReason).Append('|')
               .Append(r.Files.Count);
         }
         return sb.ToString();
@@ -177,26 +180,9 @@ public partial class BugReportsWorkspaceView : UserControl
         }
 
         BugListPanel.Children.Clear();
-        if (visible.Count == 0)
+        foreach (PortBugReportItem item in visible)
         {
-            string emptyMsg = _allReports.Count > 0
-                ? $"No reports match '{gameFilter}'."
-                : "No F12 bug reports found across any connected game yet.";
-            BugListPanel.Children.Add(new TextBlock
-            {
-                Text = emptyMsg,
-                FontSize = 11.5,
-                Foreground = ParseBrush("#64748B"),
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(4)
-            });
-        }
-        else
-        {
-            foreach (PortBugReportItem item in visible)
-            {
-                BugListPanel.Children.Add(BuildBugListRow(item));
-            }
+            BugListPanel.Children.Add(BuildBugListRow(item));
         }
 
         RenderSelectedBugReport(visible);
@@ -210,13 +196,16 @@ public partial class BugReportsWorkspaceView : UserControl
         bool multiSelected = selected && _selectedReportKeys.Count > 1;
         bool isPinned = string.Equals(item.Status, "pinned", StringComparison.OrdinalIgnoreCase);
         bool isArchived = string.Equals(item.Status, "archived", StringComparison.OrdinalIgnoreCase);
+        bool isAutoInspect = item.IsAutonomous
+            && item.RequiresUserInspection
+            && !string.IsNullOrWhiteSpace(item.InspectionReason);
 
         string cardBg = isArchived
             ? (selected ? "#141821" : "#0A0C12")
             : (selected ? "#1A2234" : "#0D1017");
         string cardBorder = selected
             ? (isPrimary ? "#60A5FA" : "#3B82F6")
-            : (isPinned ? "#B45309" : (isArchived ? "#1B1E28" : "#252834"));
+            : (isPinned ? "#B45309" : (isArchived ? "#1B1E28" : (isAutoInspect ? "#92400E" : "#252834")));
 
         var card = new Border
         {
@@ -313,14 +302,60 @@ public partial class BugReportsWorkspaceView : UserControl
         top.Children.Add(rightMeta);
         stack.Children.Add(top);
 
-        // Row 1: Timestamp (no bundle size pill)
-        stack.Children.Add(new TextBlock
+        // Row 1: Timestamp (+ optional Needs Inspection pill for autonomous review reports)
+        if (isAutoInspect)
         {
-            Text = item.Timestamp,
-            FontSize = 10,
-            Foreground = ParseBrush(isArchived ? "#64748B" : "#94A3B8"),
-            VerticalAlignment = VerticalAlignment.Center
-        });
+            var tsRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var tsText = new TextBlock
+            {
+                Text = item.Timestamp,
+                FontSize = 10,
+                Foreground = ParseBrush(isArchived ? "#64748B" : "#94A3B8"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(tsText, 0);
+            tsRow.Children.Add(tsText);
+
+            var inspectPill = new Border
+            {
+                Background = ParseBrush("#451A03"),
+                BorderBrush = ParseBrush("#F59E0B"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(5, 1),
+                Child = new TextBlock
+                {
+                    Text = "Needs Inspection",
+                    FontSize = 9,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = ParseBrush("#FDE68A")
+                }
+            };
+            Grid.SetColumn(inspectPill, 1);
+            tsRow.Children.Add(inspectPill);
+            stack.Children.Add(tsRow);
+
+            stack.Children.Add(new TextBlock
+            {
+                Text = $"Why: {item.InspectionReason.Trim()}",
+                FontSize = 11,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = ParseBrush(isArchived ? "#B45309" : "#FDE68A"),
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        }
+        else
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = item.Timestamp,
+                FontSize = 10,
+                Foreground = ParseBrush(isArchived ? "#64748B" : "#94A3B8"),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
 
         // Row 2: 2-line note preview
         stack.Children.Add(new TextBlock
@@ -508,6 +543,13 @@ public partial class BugReportsWorkspaceView : UserControl
             ? "UNKNOWN"
             : $"{item.GameTitle}{(string.IsNullOrWhiteSpace(item.Platform) ? "" : $" · {item.Platform.ToUpperInvariant()}")}";
         BugDetailIdText.Text = item.Id;
+
+        bool showInspection = item.IsAutonomous
+            && item.RequiresUserInspection
+            && !string.IsNullOrWhiteSpace(item.InspectionReason);
+        BugInspectionCard.IsVisible = showInspection;
+        BugInspectionReasonText.Text = showInspection ? item.InspectionReason.Trim() : "";
+        BugNoteSectionTitle.Text = item.IsAutonomous ? "AUTONOMOUS REPORT NOTE" : "PLAYER NOTE";
 
         string note = string.IsNullOrWhiteSpace(item.PlayerNote) ? "(No note recorded)" : item.PlayerNote.Trim();
         int lineCount = note.Replace("\r\n", "\n").Split('\n').Length;
@@ -699,25 +741,36 @@ public partial class BugReportsWorkspaceView : UserControl
             return;
         }
 
-        string title = selected.Count > 1 ? "Archive Copied Tickets?" : "Archive Copied Ticket?";
-        string heading = selected.Count > 1 ? "Bundled LLM Prompt Copied" : "LLM Prompt Copied";
+        string heading = selected.Count > 1 ? $"Delete {selected.Count} bug reports?" : "Delete bug report?";
         string msg = selected.Count > 1
-            ? $"The bundled LLM prompt covering {selected.Count} selected tickets has been copied to your clipboard. Their unpacked files remain on disk so your LLM can inspect them.\n\nArchive those {selected.Count} tickets to the bottom of the list?"
-            : $"The LLM prompt for ticket \"{selected[0].Id}\" has been copied to your clipboard. Its unpacked files remain on disk so your LLM can inspect them.\n\nArchive this ticket to the bottom of the list?";
-        string cancelBtn = selected.Count > 1 ? "No, Keep Active" : "No, Keep Active";
-        string confirmBtn = selected.Count > 1 ? $"Yes, Archive All ({selected.Count})" : "Yes, Archive";
+            ? $"Prompt copied. Delete these {selected.Count} bug reports now?"
+            : "Prompt copied. Delete this bug report now?";
+        string confirmBtn = selected.Count > 1 ? $"Delete ({selected.Count})" : "Delete";
 
-        bool confirmArchive = await ShowConfirmDialogAsync(title, heading, msg, cancelBtn, confirmBtn);
-        if (confirmArchive)
+        bool confirmDelete = await ShowConfirmDialogAsync(heading, heading, msg, "Keep", confirmBtn);
+        if (confirmDelete)
         {
+            ClearLoadedScreenshot();
+            int failedCount = 0;
             foreach (PortBugReportItem t in selected)
             {
-                PortBugReportService.SetStatus(t.PcPortDir, t.Id, "archived");
+                if (!PortBugReportService.DeleteReport(t))
+                {
+                    failedCount++;
+                }
             }
-            RefreshAll(preserveSelection: true);
-            ShowToast(selected.Count > 1
-                ? $"Copied prompt & archived {selected.Count} tickets"
-                : "Copied prompt & archived ticket");
+            _selectedReportKeys.Clear();
+            RefreshAll(preserveSelection: false);
+            if (failedCount > 0)
+            {
+                ShowToast($"Copied prompt, but could not delete {failedCount} report(s)");
+            }
+            else
+            {
+                ShowToast(selected.Count > 1
+                    ? $"Copied prompt & deleted {selected.Count} reports"
+                    : "Copied prompt & deleted report");
+            }
             ReportsChanged?.Invoke();
         }
     }
@@ -793,7 +846,7 @@ public partial class BugReportsWorkspaceView : UserControl
         var dlg = new Window
         {
             Title = windowTitle,
-            Width = 430,
+            Width = 380,
             SizeToContent = SizeToContent.Height,
             CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,

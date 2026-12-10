@@ -9,7 +9,8 @@ public static class FullRunPromptService
         GameCanvasSnapshot snapshot,
         string hubRoot,
         ToolchainManagerService toolchain,
-        string? userLlmNotes = null)
+        string? userLlmNotes = null,
+        bool downloadToolsAsNeeded = true)
     {
         string platformId = (snapshot.PlatformId ?? "").Trim().ToLowerInvariant();
         string platformLabel = FormatPlatformLabel(platformId);
@@ -47,8 +48,8 @@ public static class FullRunPromptService
         sb.AppendLine();
 
         sb.AppendLine("## Live Golem Toolkit Appraisal Snapshot");
-        sb.AppendLine("This is what Golem currently sees in `toolchain/`. You MUST verify these tools against the actual target binary in **Phase 0** before declaring safe unattended execution:");
-        AppendToolkitTable(sb, toolchain, hubRoot, platformId);
+        sb.AppendLine("This is what Golem currently sees in `toolchain/`. Verify these tools against the actual target binary in **Phase 0** before declaring safe unattended execution:");
+        AppendToolkitTable(sb, toolchain, hubRoot, platformId, downloadToolsAsNeeded);
         sb.AppendLine();
         sb.AppendLine($"- **Platform Pipeline Note ({platformLabel}):** {GetPlatformPipelineHint(platformId)}");
         sb.AppendLine();
@@ -60,17 +61,16 @@ public static class FullRunPromptService
             sb.AppendLine();
         }
 
-        sb.AppendLine("## Phase 0 — Mandatory Toolkit & Feasibility Appraisal (The ONLY Pause Gate)");
-        sb.AppendLine("Before writing decompilation code:");
-        sb.AppendLine("1. Read `FOR_AGENTS.md`, `AGENTS.md`, `golem_context.json`, and `agent_docs/SEMANTIC_WORKFLOW.md`.");
-        sb.AppendLine("2. Inspect the retail media / executable (`intake` or read-only `roms/`), check the platform toolchain scope above, and confirm you have every disassembler, static recompiler/lifter, Clang/LLVM toolchain, Python script (`semantic_verify.py`), and extractor needed to go from current state -> Stage 5.");
-        sb.AppendLine("3. **Decision Gate:**");
-        sb.AppendLine("   - **IF Golem's toolkit has everything needed** to finish Stages 0–5 autonomously:");
-        sb.AppendLine($"     - Immediately report to the user: **\"Safe to walk away — I've verified Golem's toolkit has everything needed for {title} ({platformLabel}). I will keep working autonomously until all 6 decomp stages (Stages 0–5: 100% Decomp Ready) pass strict no-cheat verification and sanitized export.\"**");
-        sb.AppendLine("     - Proceed immediately into Phase 1 and Phase 2 without waiting for confirmation.");
-        sb.AppendLine("   - **IF any critical tool or retail media is genuinely missing or broken**:");
-        sb.AppendLine("     - **PAUSE immediately** (the ONLY pause gate). State clearly which tool/file is missing and what to install/link in Golem's **Toolchain** or **Workspace** tab.");
-        sb.AppendLine();
+        AppendPhase0ToolkitBlock(
+            sb,
+            hubRoot,
+            platformId,
+            platformLabel,
+            title,
+            "Read `FOR_AGENTS.md`, `AGENTS.md`, `golem_context.json`, and `agent_docs/SEMANTIC_WORKFLOW.md`.",
+            "Inspect the retail media / executable (`intake` or read-only `roms/`), check the platform toolchain scope above, and confirm you have every disassembler, static recompiler/lifter, Clang/LLVM toolchain, Python script (`semantic_verify.py`), and extractor needed to go from current state -> Stage 5.",
+            $"\"Safe to walk away — I've verified Golem's toolkit has everything needed for {title} ({platformLabel}). I will keep working autonomously until all 6 decomp stages (Stages 0–5: 100% Decomp Ready) pass strict no-cheat verification and sanitized export.\"",
+            downloadToolsAsNeeded);
 
         sb.AppendLine("## Non-Negotiable No-Cheating Semantic Decompilation Law");
         sb.AppendLine("No byte-for-byte instruction matching is required — optimize for genuinely human-readable, idiomatic, typed C99 grounded 1-to-1 in the binary's real symbols and structs. Cheating lint gates or faking 100% scores is strictly forbidden:");
@@ -105,8 +105,9 @@ public static class FullRunPromptService
 
         sb.AppendLine("## Autonomy & Telemetry Rules");
         sb.AppendLine("- **Never** pause between batches or stages once Phase 0 passes.");
+        sb.AppendLine("- **GDDS Knowledge Harvest (Post-Decompilation):** Before delivering the final report, log any newly proven, reusable decompilation findings (compiler/ABI quirks, SDK/overlay traps, recompiler fallthrough/multi-entry fixes, or studio engine architecture) into the matching GDDS shelf under `agent_docs/extras/codex/<platform>/` (or `agent_docs/extras/` for PS2) and update its `000` index + `agent_docs/GDDS.md`. Record only directly verified facts (never fabricate offsets/signatures and never write into read-only `reference_library/`).");
         sb.AppendLine("- **Keep Golem live:** Update `decomp/docs/progress/summary.json` honestly and run `\"" + Path.Combine(hubRoot, "Golem.exe") + "\" --status-json` after major milestones.");
-        sb.AppendLine("- **Final Report:** Only conclude after Stage 5 passes `--strict --require-polish` both before and after `--export-decomp`. Summarize Stage 0–5 metrics, `semantic_verify.py` gate results, and the export path.");
+        sb.AppendLine("- **Final Report:** Only conclude after Stage 5 passes `--strict --require-polish` both before and after `--export-decomp`. Summarize Stage 0–5 metrics, `semantic_verify.py` gate results, harvested GDDS entries (if any), and the export path.");
 
         return sb.ToString();
     }
@@ -115,7 +116,8 @@ public static class FullRunPromptService
         GameCanvasSnapshot snapshot,
         string hubRoot,
         ToolchainManagerService toolchain,
-        string? userLlmNotes = null)
+        string? userLlmNotes = null,
+        bool downloadToolsAsNeeded = true)
     {
         string platformId = (snapshot.PlatformId ?? "").Trim().ToLowerInvariant();
         string platformLabel = FormatPlatformLabel(platformId);
@@ -155,7 +157,7 @@ public static class FullRunPromptService
 
         sb.AppendLine("## Live Golem Toolkit Appraisal Snapshot");
         sb.AppendLine("This is what Golem currently sees in `toolchain/`. Verify these compilers, runtime libraries, and graphics backends in **Phase 0**:");
-        AppendToolkitTable(sb, toolchain, hubRoot, platformId);
+        AppendToolkitTable(sb, toolchain, hubRoot, platformId, downloadToolsAsNeeded);
         sb.AppendLine();
         sb.AppendLine($"- **Platform Pipeline Note ({platformLabel}):** {GetPlatformPipelineHint(platformId)}");
         sb.AppendLine();
@@ -167,17 +169,16 @@ public static class FullRunPromptService
             sb.AppendLine();
         }
 
-        sb.AppendLine("## Phase 0 — Mandatory Toolkit & Feasibility Appraisal (The ONLY Pause Gate)");
-        sb.AppendLine("Before writing port code:");
-        sb.AppendLine("1. Read `FOR_AGENTS.md`, `AGENTS.md`, `golem_context.json`, and `agent_docs/PC_PORT_WORKFLOW.md`.");
-        sb.AppendLine("2. Inspect `semantic/<Game>/` (prefer clean C99 decomp + oracle bridge when ready), existing `pc port/` reference implementations, and the retail media/install path.");
-        sb.AppendLine("3. **Decision Gate:**");
-        sb.AppendLine("   - **IF Golem's toolkit has everything needed** to build and live-test the native Windows PC port autonomously:");
-        sb.AppendLine($"     - Immediately report to the user: **\"Safe to walk away — I've verified Golem's toolkit has everything needed for {title} ({platformLabel})'s PC port. I will build every capability and run automated 30-second live smoke-test & auto-fix loops until the running executable is verified clean.\"**");
-        sb.AppendLine("     - Proceed immediately into Phase 1 and Phase 2.");
-        sb.AppendLine("   - **IF any critical compiler, runtime backend, or retail media is genuinely missing**:");
-        sb.AppendLine("     - **PAUSE immediately** (the ONLY pause gate) and explain exactly what is missing in **Toolchain** or **Workspace**.");
-        sb.AppendLine();
+        AppendPhase0ToolkitBlock(
+            sb,
+            hubRoot,
+            platformId,
+            platformLabel,
+            title,
+            "Read `FOR_AGENTS.md`, `AGENTS.md`, `golem_context.json`, and `agent_docs/PC_PORT_WORKFLOW.md`.",
+            "Inspect `semantic/<Game>/` (prefer clean C99 decomp + oracle bridge when ready), existing `pc port/` reference implementations, and the retail media/install path.",
+            $"\"Safe to walk away — I've verified Golem's toolkit has everything needed for {title} ({platformLabel})'s PC port. I will build every capability and run automated 30-second live smoke-test & auto-fix loops until the running executable is verified clean.\"",
+            downloadToolsAsNeeded);
 
         sb.AppendLine("## Phase 1 — Native Windows PC Port Build & Universal Standards (`agent_docs/PC_PORT_WORKFLOW.md`)");
         sb.AppendLine("Build cleanly inside `pc port/<Game>/` with zero retail media left inside `pc port/` or `releases/`:");
@@ -186,7 +187,8 @@ public static class FullRunPromptService
         sb.AppendLine("   - **Default Borderless + Desktop Native:** Launch by default in **Borderless Windowed at Desktop Native Resolution** (`display_mode: \"borderless\"`, `render_width: 0`, `render_height: 0`, `vsync: true`, `frame_rate: \"native\"`), with live mid-game resolution & display-mode switching and VRR-safe swapchains (`VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT`).");
         sb.AppendLine("   - **Controls & `Custom` Profile:** Provide a **`Custom`** interactive controller/keyboard rebinding profile in `F1 -> Controls` (persisted in `userdata/settings.json`), alongside console-faithful defaults, 1-second idle cursor auto-hide (`ImGuiConfigFlags_NoMouseCursorChange`), and IME-safe `F1` overlay (`SDL_StartTextInput`/`SDL_StopTextInput`, viewport clamping, external windowed overlay when bordered windowed, `ALWAYS_ON_TOP`).");
         sb.AppendLine("   - **Saves, Fast-Forward & Bug Reports:** True `8 MB` folder memory card (`userdata/memcard/`), true `F5`/`F9` single-slot Quick Save/Load, true HAL-level `F8` Fast-Forward (`3.0x` default with audio), and `F12` Bug Report packager (`userdata/reports/golem_br-<game>-xxxxx.zip`, <= 2 MB JPEG + 24 kHz IMA ADPCM WAV + word-wrapped notes).");
-        sb.AppendLine("   - **Platform Safeguards:** Apply all platform rules in `agent_docs/PC_PORT_WORKFLOW.md` (PS2: `PATH 3` 3D widescreen guard, edge wrap-bleed clamp, progressive interlace half-offset & leaked `TEX1` UI guard, surface upload coalescing, movie audio FIFO & IOP heap disjointness; N64: `N64ModernRuntime` + `RT64` Vulkan/SPIR-V, `RefreshRate::Original` unless `G_EX` IDs are implemented, `OS_EVENT_AI` pacing + `musyx_dc_inval`, widescreen CPU portal culling/scissor hooks, `ControllerAndRumblePak`, retro pixel cursor).");
+        sb.AppendLine("   - **Single Unified Port + Tracked Siloed `mods/` (`A -> Z` Load Order):** Ship a single unified executable (`out/<Game>Port.exe`) with NO separate Pure Vanilla build (`<Game>Port_Vanilla.exe`) or `--vanilla` mode. Keep base port fixes (HAL, rendering, audio, `F1`-`F12`, Menu Mouse UX, bug fixes, faithful controls) in `port/` clean, and track all mods done to the port inside siloed `mods/<folder>/` directories (`mod.json` + optional `overrides/`), loaded strictly A -> Z (`Z_modname` loads last), registered in Golem's **Mods** workspace, and exposed in `F1 -> Mods` (**Blueprints** on top, **Custom Mods** underneath, checkboxes + `Save & Reload Port` warning that F5/F9 save states do not transfer and players must save normally first).");
+        sb.AppendLine("   - **Platform Safeguards:** Apply universal rules in `agent_docs/PC_PORT_WORKFLOW.md` plus platform playbooks: PS2 → `agent_docs/extras/PS2_DECOMP_AND_RENDERING_PLAYBOOK.md` §6 (`PATH 3` 3D widescreen guard, edge wrap-bleed clamp, progressive interlace half-offset & leaked `TEX1` UI guard, surface upload coalescing, movie audio FIFO & IOP heap disjointness); N64 → `agent_docs/extras/codex/n64/300_microcodes_and_porting/304_N64_RECOMP_RT64_MUSYX_SAFEGUARDS.md` (`N64ModernRuntime` + `RT64` Vulkan/SPIR-V, `RefreshRate::Original`, `OS_EVENT_AI` pacing + `musyx_dc_inval`, CPU portal culling/scissor hooks, `ControllerAndRumblePak`, retro pixel cursor).");
         sb.AppendLine();
 
         sb.AppendLine("## Phase 2 — Mandatory Automated \"First 30 Seconds\" Smoke-Test & Auto-Fix Loop");
@@ -205,10 +207,11 @@ public static class FullRunPromptService
         sb.AppendLine("   - Repeat the 30-second test -> fix -> rebuild loop until an entire 30-second run passes with zero visual, audio, timing, or stability anomalies.");
         sb.AppendLine();
 
-        sb.AppendLine("## Living Decomp Backport & Final Report");
+        sb.AppendLine("## Living Decomp Backport, GDDS Harvest & Final Report");
         sb.AppendLine("- **Living Decomp Backport:** Whenever porting or 30-second debugging confirms what an unknown constant (`0xDU`), struct field (`flags_150`), or unnamed global (`gMod###_*`) controls in-game, immediately backport the confirmed name into `semantic/<Game>/decomp/` (`include/`, `src/game/`, `config/symbol_addrs.txt`).");
+        sb.AppendLine("- **GDDS Knowledge Harvest (Post-Port):** After the clean 30-second smoke test passes, harvest any newly solved cross-game/platform runtime, renderer, microcode, audio, input, save, or crash fixes (`symptom -> root cause -> exact fix -> verification`) into the matching GDDS shelf (`agent_docs/extras/codex/<platform>/` or `agent_docs/extras/`) + its `000` triage table + `agent_docs/GDDS.md`. Record only verified facts and never write into read-only `reference_library/`.");
         sb.AppendLine("- **Refresh Golem State:** Run `\"" + Path.Combine(hubRoot, "Golem.exe") + "\" --status-json` after completing the port and clean 30-second smoke test.");
-        sb.AppendLine("- **Final Report:** Only hand off a completion notice once capabilities are `100%` wired AND a full 30-second live smoke-test run is verified clean. Report capability score, final `.exe` path, what the 30-second smoke test observed, every defect automatically diagnosed and fixed, and any backported decomp symbols.");
+        sb.AppendLine("- **Final Report:** Only hand off a completion notice once capabilities are `100%` wired AND a full 30-second live smoke-test run is verified clean. Report capability score, final `.exe` path, what the 30-second smoke test observed, every defect automatically diagnosed and fixed, any backported decomp symbols, and any harvested GDDS entries.");
 
         return sb.ToString();
     }
@@ -217,7 +220,8 @@ public static class FullRunPromptService
         GameCanvasSnapshot snapshot,
         string hubRoot,
         ToolchainManagerService toolchain,
-        string? userLlmNotes = null)
+        string? userLlmNotes = null,
+        bool downloadToolsAsNeeded = true)
     {
         string platformId = (snapshot.PlatformId ?? "").Trim().ToLowerInvariant();
         string platformLabel = FormatPlatformLabel(platformId);
@@ -255,8 +259,8 @@ public static class FullRunPromptService
         sb.AppendLine();
 
         sb.AppendLine("## Live Golem Toolkit Appraisal Snapshot");
-        sb.AppendLine("This is what Golem currently sees in `toolchain/`. You MUST verify these tools against the actual target binary in **Phase 0** before declaring safe unattended execution:");
-        AppendToolkitTable(sb, toolchain, hubRoot, platformId);
+        sb.AppendLine("This is what Golem currently sees in `toolchain/`. Verify these tools against the actual target binary in **Phase 0** before declaring safe unattended execution:");
+        AppendToolkitTable(sb, toolchain, hubRoot, platformId, downloadToolsAsNeeded);
         sb.AppendLine();
         sb.AppendLine($"- **Platform Pipeline Note ({platformLabel}):** {GetPlatformPipelineHint(platformId)}");
         sb.AppendLine();
@@ -268,17 +272,16 @@ public static class FullRunPromptService
             sb.AppendLine();
         }
 
-        sb.AppendLine("## Phase 0 — Mandatory Toolkit & Feasibility Appraisal (The ONLY Pause Gate)");
-        sb.AppendLine("Before writing decompilation or port code:");
-        sb.AppendLine("1. Read `FOR_AGENTS.md`, `golem_context.json`, and `agent_docs/TOOLCHAIN_REFERENCE.md`.");
-        sb.AppendLine("2. Inspect the retail media / executable (`intake` or read-only `roms/`), check the platform toolchain scope above, and confirm you actually have every compiler, static recompiler/lifter, extractor, renderer, audio library, and script needed to go from current state -> Stage 5 -> working Windows `.exe`.");
-        sb.AppendLine("3. **Decision Gate:**");
-        sb.AppendLine("   - **IF Golem's toolkit has everything needed** to finish autonomously (for example N64 or PS2 with their full recomp/runtime/renderer pipelines present):");
-        sb.AppendLine($"     - Immediately report to the user: **\"Safe to walk away — I've verified Golem's toolkit has everything needed for {title} ({platformLabel}). I will keep working autonomously until all 6 decomp stages (Stages 0–5: 100% Decomp Ready) and the native Windows PC port (100% PC Port Ready) are complete and verified.\"**");
-        sb.AppendLine("     - Then proceed immediately into Phase 1 and Phase 2 without waiting for confirmation.");
-        sb.AppendLine("   - **IF any critical tool is genuinely missing, broken, or unsupported** (for example PS1 lacking a required static recompiler unless one is linked, or a missing required toolchain dependency, or missing retail media):");
-        sb.AppendLine("     - **PAUSE immediately** (this is the ONLY time you should ever pause). Tell the user clearly which exact tool(s)/capability is missing, why unattended completion isn't possible without it, and what to download/link in Golem's **Toolchain** tab.");
-        sb.AppendLine();
+        AppendPhase0ToolkitBlock(
+            sb,
+            hubRoot,
+            platformId,
+            platformLabel,
+            title,
+            "Read `FOR_AGENTS.md`, `golem_context.json`, and `agent_docs/TOOLCHAIN_REFERENCE.md`.",
+            "Inspect the retail media / executable (`intake` or read-only `roms/`), check the platform toolchain scope above, and confirm you actually have every compiler, static recompiler/lifter, extractor, renderer, audio library, and script needed to go from current state -> Stage 5 -> working Windows `.exe`.",
+            $"\"Safe to walk away — I've verified Golem's toolkit has everything needed for {title} ({platformLabel}). I will keep working autonomously until all 6 decomp stages (Stages 0–5: 100% Decomp Ready) and the native Windows PC port (100% PC Port Ready) are complete and verified.\"",
+            downloadToolsAsNeeded);
 
         sb.AppendLine("## Phase 1 — Complete Clean-Room Decompilation (All 6 Stages: Stages 0–5)");
         sb.AppendLine("Read `agent_docs/SEMANTIC_WORKFLOW.md` first. Work strictly inside `semantic/<Game>/`. Complete every stage to 100%:");
@@ -287,15 +290,15 @@ public static class FullRunPromptService
         sb.AppendLine("3. **Stage 2 — Types, Structs & Globals (Phase 1 Skeleton):** Recover shared typed structs, enums, bitflags, and named globals in modular headers (`include/types/`) and `config/symbol_addrs.txt` *before* final C lifting. Keep zero duplicated ad-hoc structs, declare shared globals once at include-chain roots, and leave honest typed `TODO` slots (`Partial`) rather than hiding offsets in helper macros.");
         sb.AppendLine("4. **Stage 3 — Clean Studio C99 (Phase 2 Bottom-Up 5–10 Fn Batches):** Lift gameplay & engine code bottom-up (leaf functions first) into focused subsystem modules (`decomp/src/game/<subsystem>/`, plain-English 1–2 line header comments, no `*_band_XX_wY` or `*_w10_*` leaks, no foreign `kf4` templates). **Zero Cheating:** zero pointer-box wrappers (`*_Ref*()`, `(uintptr_t)ptr + off`), zero disguised register names (`p_arg_*`, `arg0`, `tmp_*`, `loc_*`, `stk_*`, `uVar*`), zero goto-emulation `flow_block` loops, zero raw memory/MMIO hex literals in `.c` (put hardware MMIO macros in headers), zero `D_`/`func_`/`jtbl_` hex names in comments, and **zero phantom local `extern` aliases** (trace every callee/global in `asm/` + `recomp/src/` + `config/symbol_addrs.txt`; unify cross-subsystem prototypes via `void *` instead of `.c` pointer casts). **Evidence-Backed Constant Naming:** trace callers/writers to name universal sentinels (`0xFFU`/`-1`) and proven constants in `#define`/`enum`, and never hallucinate unproven state names (leave honest neutral constants or factual inline comments instead). Verify every 5–10 file batch with `semantic_verify.py --strict`.");
         sb.AppendLine("5. **Stage 4 — Oracle Verify:** Keep `recomp/` strictly read-only, register overrides (`semantic_overrides.json` / pure overrides), wire the ABI semantic bridge, and pass differential/oracle verification (`0` errors).");
-        sb.AppendLine("6. **Stage 5 — Decomp Ready & Sanitized Export:** Pass `semantic_verify.py --strict --require-polish` at **100% (`5/5` gates, `0` lint, `0` unresolved externs, `100%` Clang)**: zero hex globals (`D_XXXXXXXX`), zero `func_XXXXXXXX` references/comments, zero raw pointer-cast helpers, modular file sizes; then generate the ROM-free export via `\"" + Path.Combine(hubRoot, "Golem.exe") + $"\" --export-decomp \"{title}\"` and re-run `semantic_verify.py --strict --require-polish` post-export.");
+        sb.AppendLine("6. **Stage 5 — Decomp Ready & Sanitized Export:** Pass `semantic_verify.py --strict --require-polish` at **100% (`5/5` gates, `0` lint, `0` unresolved externs, `100%` Clang)**: zero hex globals (`D_XXXXXXXX`), zero `func_XXXXXXXX` references/comments, zero raw pointer-cast helpers, modular file sizes; then generate the ROM-free export via `\"" + Path.Combine(hubRoot, "Golem.exe") + $"\" --export-decomp \"{title}\"` and re-run `semantic_verify.py --strict --require-polish` post-export. Also run a **GDDS Knowledge Harvest** (`agent_docs/GDDS.md` + `agent_docs/extras/codex/<platform>/`) for any newly proven, reusable compiler/SDK/overlay/engine findings.");
         sb.AppendLine();
 
         sb.AppendLine("## Phase 2 — Standalone Native Windows PC Port");
         sb.AppendLine("Read `agent_docs/PC_PORT_WORKFLOW.md` first. Build the complete port inside `pc port/<Game>/`:");
         sb.AppendLine("1. Reuse proven Golem port patterns (for example existing PS2 `pc port/` ports with paraLLEl-GS Vulkan + ico-audio, or N64 RT64 + N64ModernRuntime, or PC MinHook/SDL2/DXVK) without breaking clean-room staging.");
-        sb.AppendLine("2. Implement all 11 standard Golem PC Port capabilities across Display (windowed/borderless/fullscreen, native resolution default until raised by user, frame rate, VSync), Graphics (hardware PC renderer, MSAA, widescreen fix where applicable), Controls (XInput/DirectInput + keyboard, F1 overlay with proper windowed menu behavior), Saves (folder memory card + F5/F9 quick save), and System (audio volume/mute, portable `userdata/settings.json`, F12 bug-report packager to `userdata/reports/`, standalone `.exe`).");
-        sb.AppendLine("3. Compile cleanly with zero errors, verify semantic C99 bridge linkage, and run real startup/smoke tests against the built executable.");
-        sb.AppendLine("4. **Living Decomp Backport:** Cross-check any modified/overridden semantic function against read-only `recomp/` before editing, and whenever porting or debugging proves what an unknown constant (`0xDU`), struct field (`flags_150`), or unnamed global actually controls in-game, backport the confirmed name into `semantic/<Game>/decomp/` (`include/`, `src/game/`, and `config/symbol_addrs.txt`).");
+        sb.AppendLine("2. Implement all standard Golem PC Port capabilities across Display (windowed/borderless/fullscreen, native resolution default until raised by user, frame rate, VSync), Graphics (hardware PC renderer, MSAA, widescreen fix where applicable), Controls (XInput/DirectInput + keyboard, F1 overlay with proper windowed menu behavior), Saves (folder memory card + F5/F9 quick save), and System (audio volume/mute, portable `userdata/settings.json`, F12 bug-report packager to `userdata/reports/`, standalone `.exe`), **plus tracked Siloed `mods/` (`A -> Z`) in a single unified `<Game>Port.exe`** (no separate `_Vanilla.exe` or `--vanilla` flag; track all mods done to the port under `mods/<folder>/mod.json` loaded A -> Z with `Z_` override naming, register them in Golem's **Mods** workspace, and expose `F1 -> Mods` with **Blueprints** on top, **Custom Mods** underneath, checkboxes + `Save & Reload Port` with the F5/F9 save-state warning).");
+        sb.AppendLine("3. Compile cleanly with zero errors, verify semantic C99 bridge linkage, and run real 30-second startup/smoke tests against the built executable.");
+        sb.AppendLine("4. **Living Decomp Backport & GDDS Knowledge Harvest:** Cross-check any modified/overridden semantic function against read-only `recomp/` before editing, and whenever porting or debugging proves what an unknown constant (`0xDU`), struct field (`flags_150`), or unnamed global actually controls in-game, backport the confirmed name into `semantic/<Game>/decomp/` (`include/`, `src/game/`, and `config/symbol_addrs.txt`). Harvest any newly solved cross-game runtime, renderer, microcode, audio, input, or crash fixes (`symptom -> root cause -> exact fix`) into `agent_docs/GDDS.md` and the matching GDDS shelf.");
         sb.AppendLine();
 
         sb.AppendLine("## Overnight Autonomy Rules");
@@ -303,9 +306,265 @@ public static class FullRunPromptService
         sb.AppendLine("- **Retail media is strictly read-only** (`roms/` and external source folders). Never ship `.iso`, `.chd`, `.bin`, `.cue`, `.z64`, `.v64`, `.n64`, or `.img` in `exports/` or `releases/`.");
         sb.AppendLine("- **Keep Golem Observer live:** Refresh `docs/progress/summary.json` and run `\"" + Path.Combine(hubRoot, "Golem.exe") + "\" --status-json` after major milestones.");
         sb.AppendLine("- **Debug iteratively:** When a compiler, linker, oracle, or runtime issue hits, inspect logs/assemblies/traces and fix the root cause instead of stopping.");
-        sb.AppendLine("- **Final Report:** Only conclude once Stage 5 is `100% (5/5)` AND the PC port `.exe` builds and passes smoke testing. Summarize final Stage 0–5 percentages, PC Port capability score, verification commands run, and the final `.exe` path.");
+        sb.AppendLine("- **Final Report:** Only conclude once Stage 5 is `100% (5/5)` AND the PC port `.exe` builds and passes smoke testing. Summarize final Stage 0–5 percentages, PC Port capability score, verification commands run, harvested GDDS entries, and the final `.exe` path.");
 
         return sb.ToString();
+    }
+
+    public static string BuildModPrompt(
+        ModProjectEntry project,
+        ModDiffSummary? diff,
+        string hubRoot,
+        ToolchainManagerService toolchain,
+        string? userLlmNotes = null)
+    {
+        string title = string.IsNullOrWhiteSpace(project.Title) ? "Selected Mod" : project.Title.Trim();
+        string golemExe = Path.Combine(hubRoot, "Golem.exe");
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"# Golem Modding Mission — {title}");
+        sb.AppendLine();
+        sb.AppendLine("Work inside this project's canonical Golem mod workspace while keeping the Vanilla baseline untouched and personal saves isolated inside `User Data/`.");
+        sb.AppendLine();
+
+        sb.AppendLine("## Mod Workspace & Folder Contract");
+        sb.AppendLine($"- **Project:** `{title}` (`{project.Origin}` · `{project.Status}`)");
+        sb.AppendLine($"- **Workspace Root:** `{project.WorkspaceRoot}`");
+        sb.AppendLine($"- **Manifest:** `{Path.Combine(project.WorkspaceRoot, ModWorkspaceService.ManifestFileName)}`");
+        sb.AppendLine($"- **Vanilla Baseline (`READ-ONLY`):** `{project.VanillaPath}`");
+        sb.AppendLine($"- **Modded Playable Build (`LIVE WORKING COPY`):** `{project.ModdedPath}`");
+        sb.AppendLine($"- **Workshop (`SOURCE / TOOLS / DOCS / SNAPSHOTS`):** `{project.WorkshopPath}`");
+        if (!string.IsNullOrWhiteSpace(project.DecompPath))
+        {
+            sb.AppendLine($"- **Decomp Intelligence (`READ-ONLY`):** `{project.DecompPath}`");
+        }
+        if (!string.IsNullOrWhiteSpace(project.ExeRelativePath))
+        {
+            sb.AppendLine($"- **Target Executable:** `{project.ExeRelativePath}`");
+        }
+        if (project.UseHardlinks)
+        {
+            sb.AppendLine("- **Hardlink Mode Enabled:** NEVER edit existing files in `Modded/` in place if they might still be hardlinked to `Vanilla/` — always unlink/delete or write to a temp file and `Move` over the destination.");
+        }
+        if (diff is not null)
+        {
+            sb.AppendLine($"- **Current Live Delta:** {diff.TotalChangedCount} file(s) changed ({diff.AddedCount} added, {diff.ModifiedCount} modified, {diff.DeletedCount} deleted)");
+        }
+        sb.AppendLine();
+
+        string blueprintsDir = BlueprintService.ResolveBlueprintsRoot(hubRoot);
+        if (!Directory.Exists(blueprintsDir))
+        {
+            string fallbackDir = new WorkspaceRegistryService().BlueprintsRoot;
+            if (Directory.Exists(fallbackDir))
+            {
+                blueprintsDir = fallbackDir;
+            }
+        }
+        List<BlueprintItem> allBlueprints = BlueprintService.ScanBlueprints(blueprintsDir);
+        var bpById = allBlueprints.ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase);
+
+        sb.AppendLine("## Mod Scope — Blueprints vs Custom");
+        if (!string.IsNullOrWhiteSpace(project.ModOverview))
+        {
+            sb.AppendLine($"- **What This Mod Does:** {project.ModOverview.Trim()}");
+        }
+        sb.AppendLine("### Associated Blueprints");
+        if (project.BlueprintIds.Count == 0)
+        {
+            sb.AppendLine("- (None associated yet — custom-only mod)");
+        }
+        else
+        {
+            foreach (string bpId in project.BlueprintIds)
+            {
+                if (bpById.TryGetValue(bpId, out BlueprintItem? bp))
+                {
+                    sb.AppendLine($"- **{bp.Title}** (`{bp.Id}` · {bp.PlatformsLabel})");
+                    foreach (string item in bp.Checklist)
+                    {
+                        sb.AppendLine($"  - {item}");
+                    }
+                }
+                else
+                {
+                    sb.AppendLine($"- `{bpId}`");
+                }
+            }
+        }
+        sb.AppendLine("### Custom Changes");
+        if (project.CustomScopeNotes.Count == 0)
+        {
+            sb.AppendLine("- (None recorded yet — document bespoke changes here and in golem_mod.json)");
+        }
+        else
+        {
+            foreach (string note in project.CustomScopeNotes)
+            {
+                sb.AppendLine($"- {note}");
+            }
+        }
+        sb.AppendLine();
+
+        sb.AppendLine("## Rules");
+        sb.AppendLine("1. **Never modify `Vanilla/`** or files outside this project's `Modded/` & `workshop/` folders.");
+        sb.AppendLine("2. **Keep `Modded/` clean:** Place C++/port source code, build scripts, `.blend`/`.psd` sources, and `MOD_NOTES.md` inside `workshop/src/`, `workshop/tools/`, and `workshop/docs/`. Only compiled runtime binaries, configs, and modified game assets go in `Modded/`.");
+        sb.AppendLine("3. **Personal Files:** Store saves, keybinds, and runtime logs inside `Modded/User Data/` (or configured `preserve_paths`) so Golem never leaks them into mod exports.");
+        sb.AppendLine("4. **Expose Tunables:** When creating configurable parameters, register them in `workshop/tunables.json` so the user can tweak sliders/toggles directly in Golem's **Tunables** inspector.");
+        sb.AppendLine();
+
+        bool isSdkMod = string.Equals(project.Origin, ModOriginIds.CommunitySdkMod, StringComparison.OrdinalIgnoreCase);
+        bool isRecompMod = string.Equals(project.Origin, ModOriginIds.CommunityRecompMod, StringComparison.OrdinalIgnoreCase);
+        if (isSdkMod)
+        {
+            ModSdkContract? contract = CommunityPortService.LoadModContract(project);
+            sb.AppendLine("## Official Port Mod SDK Contract (`workshop/mod_contract.json`)");
+            if (!string.IsNullOrWhiteSpace(project.UpstreamPortUrl))
+            {
+                sb.AppendLine($"- **Upstream Port:** `{project.UpstreamPortUrl}`");
+            }
+            if (!string.IsNullOrWhiteSpace(project.ReferenceSdkPath ?? project.DecompPath))
+            {
+                sb.AppendLine($"- **Attached Decomp / Reference SDK (`READ-ONLY`):** `{project.ReferenceSdkPath ?? project.DecompPath}` (use symbol names, structs, and constants from this decomp as your SDK!)");
+            }
+            if (contract is not null)
+            {
+                string modRoot = CommunityPortService.ResolveEffectiveModRoot(project, contract);
+                sb.AppendLine($"- **Target Mod Folder in `Modded/`:** `{modRoot}/`");
+                sb.AppendLine($"- **Package Format:** `{contract.PackageFormat}` (`{contract.PackageExtension}`)");
+                if (contract.RequiredFiles.Count > 0)
+                {
+                    sb.AppendLine($"- **Required SDK Files inside `{modRoot}/`:** `{string.Join("`, `", contract.RequiredFiles)}`");
+                }
+            }
+            sb.AppendLine("- **Strict SDK Isolation Rule:** Stage ALL mod deliverables strictly inside the contracted folder under `Modded/` — do **not** modify the base port `.exe`/DLLs or core game assets outside it so the mod installs/validates/exports cleanly in the port's native format.");
+            sb.AppendLine();
+        }
+        else if (isRecompMod)
+        {
+            sb.AppendLine("## Community Recomp Workflow (Targeted RE + Mod)");
+            sb.AppendLine($"- **Approach:** `{project.ModApproach ?? ModApproachIds.SourceFork}`");
+            if (!string.IsNullOrWhiteSpace(project.UpstreamPortUrl))
+            {
+                sb.AppendLine($"- **Upstream Port / Recomp:** `{project.UpstreamPortUrl}`");
+            }
+            if (!string.IsNullOrWhiteSpace(project.PortSourcePath))
+            {
+                sb.AppendLine($"- **Local Port Source Repo:** `{project.PortSourcePath}`");
+            }
+            if (!string.IsNullOrWhiteSpace(project.ReferenceSdkPath ?? project.DecompPath))
+            {
+                sb.AppendLine($"- **Attached Decomp / Reference SDK (`READ-ONLY`):** `{project.ReferenceSdkPath ?? project.DecompPath}`");
+            }
+            sb.AppendLine("- **Targeted RE Rule:** Do NOT waste time decompiling the entire game. Locate and lift/understand ONLY the specific functions, structs, globals, or hook sites needed by this mod, build/stage source patches cleanly, and copy only final runtime outputs into `Modded/`.");
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("## Linked Misc / Modding Tools");
+        foreach (ToolchainToolDef tool in toolchain.GetToolsForScope("misc"))
+        {
+            ToolchainScanResult scan = toolchain.InspectTool(tool, hubRoot);
+            if (scan.Status != ToolchainStatus.NotInstalled && !string.IsNullOrWhiteSpace(scan.ResolvedPath))
+            {
+                sb.AppendLine($"- `{tool.Id}` ({tool.Name}): `{scan.ResolvedPath}`");
+            }
+        }
+        sb.AppendLine();
+
+        if (!string.IsNullOrWhiteSpace(userLlmNotes))
+        {
+            sb.AppendLine("## User Notes & Preferences");
+            sb.AppendLine(userLlmNotes.Trim());
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("## Golem CLI Hooks");
+        sb.AppendLine($"- Check live delta: `\"{golemExe}\" --mod-status \"{title}\"`");
+        sb.AppendLine($"- Save snapshot: `\"{golemExe}\" --mod-snapshot \"{title}\" --name \"Before next feature\"`");
+        sb.AppendLine($"- Export clean release zip: `\"{golemExe}\" --mod-export \"{title}\"`");
+
+        return sb.ToString();
+    }
+
+    public static string BuildAppraisePortSdkPrompt(
+        ModProjectEntry project,
+        string hubRoot,
+        string? userLlmNotes = null)
+    {
+        string contractPath = CommunityPortService.GetContractPath(project);
+        var sb = new StringBuilder();
+        sb.AppendLine($"# Appraise Community Port Mod SDK — {project.Title}");
+        sb.AppendLine();
+        sb.AppendLine("Inspect the community port's official mod loader, documentation, and example mods so Golem enforces the exact official mod format from day one.");
+        sb.AppendLine();
+        sb.AppendLine("## Inputs");
+        sb.AppendLine($"- **Port Release (`Vanilla/` — `READ-ONLY`):** `{project.VanillaPath}`");
+        if (!string.IsNullOrWhiteSpace(project.PortSourcePath))
+        {
+            sb.AppendLine($"- **Local Port Source Repo (`READ-ONLY`):** `{project.PortSourcePath}`");
+        }
+        if (!string.IsNullOrWhiteSpace(project.UpstreamPortUrl))
+        {
+            sb.AppendLine($"- **Upstream Port URL:** `{project.UpstreamPortUrl}`");
+        }
+        if (!string.IsNullOrWhiteSpace(project.ReferenceSdkPath ?? project.DecompPath))
+        {
+            sb.AppendLine($"- **Attached Decomp / Reference SDK (`READ-ONLY`):** `{project.ReferenceSdkPath ?? project.DecompPath}`");
+        }
+        sb.AppendLine($"- **Target Contract File to Update:** `{contractPath}`");
+        sb.AppendLine($"- **Playable Mod Workspace:** `{project.ModdedPath}`");
+        sb.AppendLine();
+        sb.AppendLine("## What to Capture into `workshop/mod_contract.json`");
+        sb.AppendLine("1. Inspect READMEs, `modding/`, `mods/`, CMake/C++ mod-loader source, and sample mod manifests (checking both `Vanilla/` and `UpstreamPortUrl` if accessible).");
+        sb.AppendLine("2. Update `workshop/mod_contract.json` with exact verified values:");
+        sb.AppendLine("   - `mod_root_in_game`: exact relative folder under `Modded/` where mods are discovered (e.g. `mods/<mod_id>`).");
+        sb.AppendLine("   - `package_format` (`\"zip\"`, `\"custom_ext\"`, `\"folder_only\"`) & `package_extension` (e.g. `\".hlmod\"`, `\".nrm\"`, `\".zip\"`).");
+        sb.AppendLine("   - `include_mod_root_folder`: whether the root folder inside `Modded/` is preserved inside the distributed archive.");
+        sb.AppendLine("   - `required_files`: exact manifest/entry files required by the port (e.g. `[\"manifest.json\"]` or `[\"mod.toml\"]`).");
+        sb.AppendLine("   - `allowed_extensions` & `sdk_docs_paths`: valid asset/script extensions and docs paths.");
+        sb.AppendLine("3. Scaffold a minimal valid starter manifest inside `Modded/<mod_root_in_game>/` if missing, and verify **Validate Contract** in Golem passes cleanly.");
+        sb.AppendLine("4. Read `agent_docs/MODDING_WORKFLOW.md` inside `r:\\Golem` (or Hub root `" + hubRoot + "`) for the full contract schema.");
+        if (!string.IsNullOrWhiteSpace(userLlmNotes))
+        {
+            sb.AppendLine();
+            sb.AppendLine("## User Notes");
+            sb.AppendLine(userLlmNotes.Trim());
+        }
+        return sb.ToString();
+    }
+
+    public static string BuildExposeTunablesPrompt(ModProjectEntry project)
+    {
+        string tunablesPath = ModWorkspaceService.GetTunablesFilePath(project);
+        return $$"""
+            Expose configurable mod parameters for **{{project.Title}}** into `{{tunablesPath}}` so Golem renders them as Godot-style sliders, numbers, and toggles in the **Tunables** tab.
+
+            ## Target Schema (`{{tunablesPath}}`)
+            ```json
+            {
+              "schema_version": 1,
+              "tunables": [
+                {
+                  "id": "player_jump_height",
+                  "group": "Player",
+                  "label": "Jump Height",
+                  "description": "Vertical jump velocity",
+                  "type": "number",
+                  "file": "relative/path/in/Modded.cfg",
+                  "binding": "key_value",
+                  "key": "jump_height",
+                  "min": 1.0,
+                  "max": 12.0,
+                  "step": 0.5,
+                  "default_value": "3.0"
+                }
+              ]
+            }
+            ```
+            - `type`: `"number"` | `"int"` | `"bool"` | `"string"`
+            - `binding`: `"key_value"` (`key = value`), `"json_path"` (`a.b.c`), or `"regex"` (`pattern` with capture group 1)
+            - `file`: relative to `{{project.ModdedPath}}` (or prefixed with `workshop/` for `{{project.WorkshopPath}}`).
+            """;
     }
 
     public static void RunSelfTest(string hubRoot, ToolchainManagerService toolchain)
@@ -330,6 +589,8 @@ public static class FullRunPromptService
             || !n64Prompt.Contains("unresolved", StringComparison.OrdinalIgnoreCase)
             || !n64Prompt.Contains("Evidence-Backed", StringComparison.Ordinal)
             || !n64Prompt.Contains("Living Decomp Backport", StringComparison.Ordinal)
+            || !n64Prompt.Contains("GDDS Knowledge Harvest", StringComparison.Ordinal)
+            || !n64Prompt.Contains("agent_docs/GDDS.md", StringComparison.Ordinal)
             || !n64Prompt.Contains("Prefer native resolution default.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("FullRunPromptService N64 prompt generation check failed.");
@@ -355,9 +616,19 @@ public static class FullRunPromptService
             || !decompPrompt.Contains("SelfTest N64 Game", StringComparison.Ordinal)
             || !decompPrompt.Contains("--strict --require-polish", StringComparison.Ordinal)
             || !decompPrompt.Contains("Zero pointer-offset box wrappers", StringComparison.Ordinal)
+            || !decompPrompt.Contains("GDDS Knowledge Harvest", StringComparison.Ordinal)
+            || !decompPrompt.Contains("agent_docs/GDDS.md", StringComparison.Ordinal)
+            || !decompPrompt.Contains("--ensure-toolchain n64", StringComparison.Ordinal)
             || !decompPrompt.Contains("Focus on camera module first.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("FullRunPromptService Decomp prompt generation check failed.");
+        }
+
+        string disabledDecompPrompt = BuildDecompPrompt(n64Mock, hubRoot, toolchain, null, downloadToolsAsNeeded: false);
+        if (!disabledDecompPrompt.Contains("Disabled in Settings", StringComparison.Ordinal)
+            || disabledDecompPrompt.Contains("--ensure-toolchain", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("FullRunPromptService disabled auto-download prompt check failed.");
         }
 
         var ps2Mock = new GameCanvasSnapshot
@@ -374,10 +645,154 @@ public static class FullRunPromptService
         if (!portPrompt.Contains("First 30 Seconds", StringComparison.Ordinal)
             || !portPrompt.Contains("SelfTest PS2 Game", StringComparison.Ordinal)
             || !portPrompt.Contains("Living Decomp Backport", StringComparison.Ordinal)
+            || !portPrompt.Contains("GDDS Knowledge Harvest", StringComparison.Ordinal)
+            || !portPrompt.Contains("agent_docs/GDDS.md", StringComparison.Ordinal)
             || !portPrompt.Contains("Test 16:9 widescreen.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("FullRunPromptService PC Port prompt generation check failed.");
         }
+
+        var bpMock = new BlueprintItem
+        {
+            Id = "n64-fps-template",
+            Title = "N64 FPS Template (007 TWINE Baseline)",
+            Category = "Recomp Boilerplate",
+            Platforms = ["n64"],
+            Genre = "FPS",
+            DonorGame = "007 The World Is Not Enough",
+            DonorPortRel = Path.Combine("pc port", "007 The World Is Not Enough"),
+            Summary = "Modern N64 FPS boilerplate.",
+            FilePath = Path.Combine(hubRoot, "blueprints", "n64-fps-template.md"),
+            Checklist = ["4-profile input layer", "Decoupled WASD strafe + mouse look"],
+            BodyMarkdown = "# Template Body\nApply controls and hooks cleanly."
+        };
+        string bpPrompt = BuildBlueprintApplyPrompt(bpMock, n64Mock, hubRoot, toolchain, "Use 80% ADS scale.");
+        if (!bpPrompt.Contains("n64-fps-template", StringComparison.Ordinal)
+            || !bpPrompt.Contains("SelfTest N64 Game", StringComparison.Ordinal)
+            || !bpPrompt.Contains("4-profile input layer", StringComparison.Ordinal)
+            || !bpPrompt.Contains("Use 80% ADS scale.", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("FullRunPromptService Blueprint Apply prompt check failed.");
+        }
+    }
+
+    public static string BuildBlueprintApplyPrompt(
+        BlueprintItem blueprint,
+        GameCanvasSnapshot? targetGame,
+        string hubRoot,
+        ToolchainManagerService toolchain,
+        string? userLlmNotes = null,
+        bool downloadToolsAsNeeded = true)
+    {
+        string targetTitle = targetGame is not null && !string.IsNullOrWhiteSpace(targetGame.Title)
+            ? targetGame.Title.Trim()
+            : "Selected Target Game";
+        string platformId = targetGame is not null && !string.IsNullOrWhiteSpace(targetGame.PlatformId)
+            ? targetGame.PlatformId.Trim().ToLowerInvariant()
+            : (blueprint.Platforms.Count == 1 ? blueprint.Platforms[0].Trim().ToLowerInvariant() : "");
+        string platformLabel = string.IsNullOrWhiteSpace(platformId) ? "MULTI / TARGET" : FormatPlatformLabel(platformId);
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"# Apply Golem Blueprint — {blueprint.Title} -> {targetTitle} ({platformLabel})");
+        sb.AppendLine();
+        sb.AppendLine($"Apply the reusable **{blueprint.Title}** (`{blueprint.Id}`) blueprint cleanly to `{targetTitle}`, adapting every symbol, struct, and hook to the target binary rather than copying foreign game addresses verbatim.");
+        sb.AppendLine();
+
+        sb.AppendLine("## Workspace & Blueprint Snapshot");
+        string metaLine = $"- **Blueprint:** `{blueprint.Title}` (`{blueprint.Id}` | Console: {blueprint.PlatformsLabel}";
+        if (!string.IsNullOrWhiteSpace(blueprint.Genre))
+        {
+            metaLine += $" | Type: {blueprint.Genre}";
+        }
+        if (!string.IsNullOrWhiteSpace(blueprint.Category))
+        {
+            metaLine += $" | {blueprint.Category}";
+        }
+        sb.AppendLine(metaLine + ")");
+        sb.AppendLine($"- **Blueprint File:** `{blueprint.FilePath}`");
+        if (!string.IsNullOrWhiteSpace(blueprint.DonorGame))
+        {
+            string donorPortPath = !string.IsNullOrWhiteSpace(blueprint.DonorPortRel)
+                ? Path.GetFullPath(Path.Combine(hubRoot, blueprint.DonorPortRel))
+                : Path.Combine(hubRoot, "pc port", blueprint.DonorGame);
+            sb.AppendLine($"- **Donor Reference Port (READ-ONLY Pattern Reference — DO NOT MUTATE):** `{donorPortPath}`");
+        }
+        sb.AppendLine($"- **Golem Root:** `{hubRoot}`");
+        sb.AppendLine($"- **Agent Entrypoint:** `{Path.Combine(hubRoot, "FOR_AGENTS.md")}`");
+        sb.AppendLine($"- **Workflow Guide:** `{Path.Combine(hubRoot, "agent_docs", "PC_PORT_WORKFLOW.md")}`");
+        sb.AppendLine($"- **Live State JSON:** `{Path.Combine(hubRoot, "golem_context.json")}`");
+
+        if (targetGame is not null)
+        {
+            string semanticDir = !string.IsNullOrWhiteSpace(targetGame.SemanticDir)
+                ? targetGame.SemanticDir
+                : Path.Combine(hubRoot, "semantic", targetTitle);
+            string pcPortDir = !string.IsNullOrWhiteSpace(targetGame.PcPortDir)
+                ? targetGame.PcPortDir
+                : Path.Combine(hubRoot, "pc port", targetTitle);
+            string mediaPath = !string.IsNullOrWhiteSpace(targetGame.RomFilePath)
+                ? targetGame.RomFilePath
+                : (!string.IsNullOrWhiteSpace(targetGame.PcInstallDir)
+                    ? targetGame.PcInstallDir
+                    : "(not linked yet — check golem_context.json)");
+
+            sb.AppendLine($"- **Target Game:** `{targetTitle}` ({platformLabel})");
+            sb.AppendLine($"- **Target Retail Media (READ-ONLY):** `{mediaPath}`");
+            sb.AppendLine($"- **Target Semantic Decomp Dir:** `{semanticDir}` (Truth Oracle `{Path.Combine(semanticDir, "recomp")}` is strictly read-only)");
+            sb.AppendLine($"- **Target PC Port Dir:** `{pcPortDir}`");
+            sb.AppendLine($"- **Target Progress:** Decomp {DescribeCurrentDecompState(targetGame)} | PC Port {DescribeCurrentPortState(targetGame)}");
+        }
+        else
+        {
+            sb.AppendLine("- **Target Game:** *(No specific game pre-selected — inspect `projects[]` in `golem_context.json` or ask which target game under `semantic/` / `pc port/` to apply this blueprint to.)*");
+        }
+        sb.AppendLine();
+
+        if (!string.IsNullOrWhiteSpace(platformId))
+        {
+            sb.AppendLine("## Live Golem Toolkit Snapshot");
+            AppendToolkitTable(sb, toolchain, hubRoot, platformId, downloadToolsAsNeeded);
+            sb.AppendLine();
+            sb.AppendLine($"- **Platform Pipeline Note ({platformLabel}):** {GetPlatformPipelineHint(platformId)}");
+            sb.AppendLine();
+        }
+
+        if (!string.IsNullOrWhiteSpace(userLlmNotes))
+        {
+            sb.AppendLine("## User Notes & Preferences");
+            sb.AppendLine(userLlmNotes.Trim());
+            sb.AppendLine();
+        }
+
+        if (blueprint.Checklist.Count > 0)
+        {
+            sb.AppendLine("## Blueprint Implementation Checklist");
+            foreach (string item in blueprint.Checklist)
+            {
+                sb.AppendLine($"- [ ] {item}");
+            }
+            sb.AppendLine();
+        }
+
+        sb.AppendLine("## Blueprint Specification");
+        if (!string.IsNullOrWhiteSpace(blueprint.BodyMarkdown))
+        {
+            sb.AppendLine(blueprint.BodyMarkdown.Trim());
+        }
+        else if (!string.IsNullOrWhiteSpace(blueprint.Summary))
+        {
+            sb.AppendLine(blueprint.Summary.Trim());
+        }
+        sb.AppendLine();
+
+        sb.AppendLine("## Execution, Verification & Backport Rules");
+        sb.AppendLine("1. **Trace Target Symbols First:** Inspect the target game's `semantic/<Game>/decomp/` (`include/`, `src/game/`, `config/symbol_addrs.txt`) and read-only `recomp/` to map every required symbol/offset cleanly before writing hooks.");
+        sb.AppendLine("2. **Zero Donor Contamination:** Study donor files as architectural templates only; never modify files in the donor game folder or leave foreign game names/addresses in the target game.");
+        sb.AppendLine("3. **Read-Only Media & Clean Staging:** Keep retail ROMs/ISOs (`roms/`), `reference_library/`, and Truth Oracles (`recomp/`) strictly read-only. Never ship retail media inside `releases/`.");
+        sb.AppendLine("4. **Verify Live & Deterministically:** Build cleanly, add or update unit tests (such as `tests/test_controls.c`), run a live runtime verification / `--smoke-seconds` check inspecting logs/rendering/audio/input, and fix every defect before reporting done.");
+        sb.AppendLine("5. **Living Decomp Backport:** Write newly confirmed globals, struct fields, and constants back into `semantic/<Game>/decomp/` and refresh `golem_context.json` (`Golem.exe --status-json`).");
+
+        return sb.ToString();
     }
 
     private static string DescribeCurrentDecompState(GameCanvasSnapshot snapshot)
@@ -399,11 +814,59 @@ public static class FullRunPromptService
         return $"{snapshot.PortReport.PortPercent:0.0}% ({snapshot.PortReport.WiredCount}/{snapshot.PortReport.TotalCount} capabilities)";
     }
 
+    private static void AppendPhase0ToolkitBlock(
+        StringBuilder sb,
+        string hubRoot,
+        string platformId,
+        string platformLabel,
+        string title,
+        string step1ReadLine,
+        string step2InspectLine,
+        string safeToWalkAwayQuote,
+        bool downloadToolsAsNeeded)
+    {
+        string golemExe = Path.Combine(hubRoot, "Golem.exe");
+        string scopeArg = string.IsNullOrWhiteSpace(platformId) ? "shared" : platformId;
+
+        sb.AppendLine("## Phase 0 — Mandatory Toolkit & Feasibility Appraisal (The ONLY Pause Gate)");
+        sb.AppendLine("Before writing decompilation or port code:");
+        sb.AppendLine($"1. {step1ReadLine}");
+        sb.AppendLine($"2. {step2InspectLine}");
+        if (downloadToolsAsNeeded)
+        {
+            sb.AppendLine("3. **On-Demand Toolchain Download (`Download tools as needed: Enabled`):**");
+            sb.AppendLine("   - **Do NOT pause just because a Golem-managed toolchain utility is `MISSING`.**");
+            sb.AppendLine("   - Whenever any required tool for this platform is missing, run Golem itself so Golem downloads (via its multi-stream/mirror downloader), installs, and dependency-sorts the utilities into `toolchain/<scope>/<id>/` before starting:");
+            sb.AppendLine("     ```powershell");
+            sb.AppendLine($"     \"{golemExe}\" --ensure-toolchain {scopeArg}");
+            sb.AppendLine("     ```");
+            sb.AppendLine($"     (Or `\"{golemExe}\" --install-tool <toolId>` for a specific catalog entry.) Confirm `all_required_ready: true` (or that only expected manual/unsupported items remain) and **then** immediately proceed into Phase 1.");
+            sb.AppendLine("4. **Decision Gate:**");
+            sb.AppendLine("   - **IF Golem's toolkit has everything needed** (already installed or installed via `--ensure-toolchain`):");
+            sb.AppendLine($"     - Immediately report to the user: **{safeToWalkAwayQuote}**");
+            sb.AppendLine("     - Proceed immediately into Phase 1 and Phase 2 without waiting for confirmation.");
+            sb.AppendLine("   - **IF any non-auto-downloadable capability or retail media is genuinely missing, broken, or unsupported** (for example missing retail media, a failed download after retry, a manual `VisitAndImport` tool, or PS1 lacking an automated static recompiler):");
+            sb.AppendLine("     - **PAUSE immediately** (the ONLY pause gate). State clearly which exact tool/file is missing and what to install/link in Golem's **Toolchain** or **Workspace** tab.");
+        }
+        else
+        {
+            sb.AppendLine("3. **Decision Gate (`Download tools as needed: Disabled in Settings`):**");
+            sb.AppendLine("   - Do **not** auto-download missing toolchain utilities.");
+            sb.AppendLine("   - **IF Golem's toolkit has everything needed** to finish autonomously:");
+            sb.AppendLine($"     - Immediately report to the user: **{safeToWalkAwayQuote}**");
+            sb.AppendLine("     - Proceed immediately into Phase 1 and Phase 2 without waiting for confirmation.");
+            sb.AppendLine("   - **IF any critical tool or retail media is genuinely missing, broken, or unsupported**:");
+            sb.AppendLine("     - **PAUSE immediately** (the ONLY pause gate). State clearly which exact tool/file is missing and ask the user to install/link it in Golem's **Toolchain** or **Workspace** tab (or enable **Download tools as needed** in **Settings**).");
+        }
+        sb.AppendLine();
+    }
+
     private static void AppendToolkitTable(
         StringBuilder sb,
         ToolchainManagerService toolchain,
         string hubRoot,
-        string platformId)
+        string platformId,
+        bool downloadToolsAsNeeded)
     {
         var scopes = new List<string> { "shared" };
         if (!string.IsNullOrWhiteSpace(platformId) && !string.Equals(platformId, "shared", StringComparison.OrdinalIgnoreCase))
@@ -411,7 +874,8 @@ public static class FullRunPromptService
             scopes.Add(platformId);
         }
 
-        var missingRequired = new List<string>();
+        var missingAuto = new List<string>();
+        var missingManual = new List<string>();
         foreach (string scope in scopes)
         {
             foreach (ToolchainToolDef tool in toolchain.GetToolsForScope(scope))
@@ -427,7 +891,14 @@ public static class FullRunPromptService
                 };
                 if (scan.Status == ToolchainStatus.NotInstalled && !tool.IsOptional)
                 {
-                    missingRequired.Add($"{tool.Id} ({scope})");
+                    if (ToolchainManagerService.IsAutoDownloadable(tool))
+                    {
+                        missingAuto.Add($"{tool.Id} ({scope})");
+                    }
+                    else
+                    {
+                        missingManual.Add($"{tool.Id} ({scope})");
+                    }
                 }
                 string detail = !string.IsNullOrWhiteSpace(scan.ResolvedPath)
                     ? scan.ResolvedPath
@@ -436,9 +907,14 @@ public static class FullRunPromptService
             }
         }
 
-        if (missingRequired.Count > 0)
+        sb.AppendLine(downloadToolsAsNeeded
+            ? "- **Download Tools as Needed:** Enabled (default — use `Golem.exe --ensure-toolchain` for missing Golem-managed tools)."
+            : "- **Download Tools as Needed:** Disabled in Settings (do not auto-download missing tools).");
+
+        if (missingAuto.Count > 0 || missingManual.Count > 0)
         {
-            sb.AppendLine($"- **Detected Missing Required Tools:** {string.Join(", ", missingRequired)}");
+            var allMissing = missingAuto.Concat(missingManual).ToList();
+            sb.AppendLine($"- **Detected Missing Required Tools:** {string.Join(", ", allMissing)}");
         }
         else
         {
@@ -457,10 +933,10 @@ public static class FullRunPromptService
 
     private static string GetPlatformPipelineHint(string platformId) => platformId switch
     {
-        PlatformIds.N64 => "N64 pipeline typically uses n64recomp + n64modernruntime + RT64 + n64-intake + shared LLVM-MinGW/CMake/Ninja/Ghidra/Python.",
-        PlatformIds.Ps2 => "PS2 pipeline typically uses ps2recomp + ps2-chd + ps2-intake-macro + shared LLVM-MinGW/CMake/Ninja/Ghidra + paraLLEl-GS/ico-audio port templates under pc port/.",
-        PlatformIds.Ps1 => "PS1 currently has extraction/PsyCross/codex helpers (psxiso, psycross, ps1-intake-codex) but may lack an automated static recompiler unless one is linked externally — appraise carefully in Phase 0 and pause if blocked.",
-        PlatformIds.Pc => "PC pipeline typically uses Ghidra headless lift + MinHook/DXVK/SDL2/QuickBMS/pc-pipeline-scripts + shared LLVM-MinGW/CMake/Ninja.",
+        PlatformIds.N64 => "N64 pipeline typically uses n64recomp + n64-intake (+ optional n64modernruntime/RT64 for ports) + shared LLVM-MinGW/CMake/Ninja/Python/m2c.",
+        PlatformIds.Ps2 => "PS2 pipeline typically uses ps2recomp + ps2-chd + ps2-intake-macro + shared LLVM-MinGW/CMake/Ninja/Python/m2c + paraLLEl-GS/ico-audio port templates under pc port/.",
+        PlatformIds.Ps1 => "PS1 currently has extraction/codex helpers (psxiso, ps1-intake-codex) + optional PsyCross for native PC ports, and may lack an automated static recompiler unless linked externally — appraise carefully in Phase 0 and pause if blocked.",
+        PlatformIds.Pc => "PC pipeline uses Ghidra + OpenJDK headless lifting + pc-pipeline-scripts + shared LLVM-MinGW/CMake/Ninja (plus optional MinHook/DXVK/SDL2/QuickBMS as needed).",
         _ => "Inspect agent_docs/TOOLCHAIN_REFERENCE.md and confirm whether all required platform lifters and runtime backends are available."
     };
 }

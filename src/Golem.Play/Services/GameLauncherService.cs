@@ -1,0 +1,463 @@
+using System.Diagnostics;
+using System.Text;
+using Golem.Sync;
+
+namespace Golem.Play.Services;
+
+public sealed class LaunchResult
+{
+    public bool Success { get; set; }
+    public string LaunchMode { get; set; } = "";
+    public int ExitCode { get; set; }
+    public string Message { get; set; } = "";
+    public List<string> NewInGameReports { get; set; } = [];
+}
+
+public sealed class GameLauncherService
+{
+    private readonly HandheldStorageManager _storage;
+    private readonly GamepadInputService _gamepad;
+
+    public GameLauncherService(HandheldStorageManager storage, GamepadInputService gamepad)
+    {
+        _storage = storage;
+        _gamepad = gamepad;
+    }
+
+    public static string? DiscoverProtonScript(string? customProtonPath)
+    {
+        if (!string.IsNullOrWhiteSpace(customProtonPath) && File.Exists(customProtonPath.Trim()))
+        {
+            return customProtonPath.Trim();
+        }
+
+        if (!OperatingSystem.IsLinux()) return null;
+
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string[] steamRoots =
+        [
+            Path.Combine(home, ".steam", "steam"),
+            Path.Combine(home, ".local", "share", "Steam"),
+            Path.Combine(home, ".steam", "root")
+        ];
+
+        var candidates = new List<(int Priority, string VersionName, string ProtonPath)>();
+
+        foreach (string root in steamRoots.Distinct(StringComparer.Ordinal))
+        {
+            string commonDir = Path.Combine(root, "steamapps", "common");
+            if (Directory.Exists(commonDir))
+            {
+                foreach (string dir in Directory.EnumerateDirectories(commonDir, "Proton*"))
+                {
+                    string script = Path.Combine(dir, "proton");
+                    if (!File.Exists(script)) continue;
+                    string name = Path.GetFileName(dir);
+                    int prio = name.Contains("Experimental", StringComparison.OrdinalIgnoreCase) ? 2 : 1;
+                    candidates.Add((prio, name, script));
+                }
+            }
+
+            string compatDir = Path.Combine(root, "compatibilitytools.d");
+            if (Directory.Exists(compatDir))
+            {
+                foreach (string dir in Directory.EnumerateDirectories(compatDir))
+                {
+                    string script = Path.Combine(dir, "proton");
+                    if (!File.Exists(script)) continue;
+                    candidates.Add((0, Path.GetFileName(dir), script));
+                }
+            }
+        }
+
+        return candidates
+            .OrderByDescending(c => c.Priority)
+            .ThenByDescending(c => c.VersionName, StringComparer.OrdinalIgnoreCase)
+            .Select(c => c.ProtonPath)
+            .FirstOrDefault();
+    }
+
+    public async Task<LaunchResult> LaunchGameAsync(
+        InstalledGameState game,
+        bool forceProton,
+        bool developerMode,
+        Action<string>? onStatus,
+        CancellationToken ct = default)
+    {
+        ReleaseManifest? manifest = game.Manifest;
+        if (manifest is null)
+        {
+            return new LaunchResult { Success = false, Message = "Missing release manifest.json." };
+        }
+
+        string? romPath = _storage.ResolveRomPath(manifest);
+        if (!string.IsNullOrWhiteSpace(manifest.RomFileName) && string.IsNullOrWhiteSpace(romPath))
+        {
+            return new LaunchResult
+            {
+                Success = false,
+                Message = $"ROM '{manifest.RomFileName}' is not in ~/GolemPlay/roms/ yet. Push the ROM from Golem Build on your PC."
+            };
+        }
+
+        string? linuxExe = !string.IsNullOrWhiteSpace(manifest.LinuxRelativeExe)
+            ? SyncPathHelper.GetSafeSubPath(game.ActiveReleaseDir, manifest.LinuxRelativeExe)
+            : null;
+        string? winExe = !string.IsNullOrWhiteSpace(manifest.WindowsRelativeExe)
+            ? SyncPathHelper.GetSafeSubPath(game.ActiveReleaseDir, manifest.WindowsRelativeExe)
+            : null;
+
+        bool useLinuxNative = OperatingSystem.IsLinux() && !forceProton && linuxExe is not null && File.Exists(linuxExe);
+        bool useProton = OperatingSystem.IsLinux() && !useLinuxNative && winExe is not null && File.Exists(winExe);
+        bool useWindowsDirect = OperatingSystem.IsWindows() && winExe is not null && File.Exists(winExe);
+
+        if (!useLinuxNative && !useProton && !useWindowsDirect)
+        {
+            return new LaunchResult
+            {
+                Success = false,
+                Message = "No runnable binary found in this RC release for the current OS."
+            };
+        }
+
+        string? protonScript = null;
+        if (useProton)
+        {
+            protonScript = DiscoverProtonScript(_storage.Settings.CustomProtonPath);
+            if (string.IsNullOrWhiteSpace(protonScript))
+            {
+                return new LaunchResult
+                {
+                    Success = false,
+                    Message = "Could not locate Steam Proton. Set a custom Proton script path in Settings or push a linux-x64 build."
+                };
+            }
+        }
+
+        string memcardDir = _storage.GetGameMemcardDir(game.GameId);
+        string inGameReportsDir = _storage.GetGameInGameReportsDir(game.GameId);
+        string settingsFile = _storage.GetGameSettingsFile(game.GameId);
+
+        // Ports resolve userdata/ relative to the directory containing the executable (or its parent).
+        string targetExe = useLinuxNative ? linuxExe! : winExe!;
+        string exeDir = Path.GetDirectoryName(targetExe) ?? game.ActiveReleaseDir;
+
+        HashSet<string> beforeReports = Directory.Exists(inGameReportsDir)
+            ? Directory.EnumerateFiles(inGameReportsDir, "*.zip").Select(Path.GetFileName).Where(n => n != null).Cast<string>().ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        bool copiedSaves = BindSacredUserdataFolders(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile, developerMode);
+
+        string launchMode = useLinuxNative ? "linux-x64" : useProton ? "win-x64 (Proton)" : "win-x64";
+        onStatus?.Invoke($"Launching {game.GameTitle} ({game.ActiveVersion}) via {launchMode}...");
+
+        var args = new List<string>();
+        if (!string.IsNullOrWhiteSpace(romPath))
+        {
+            args.Add(string.IsNullOrWhiteSpace(manifest.RomArgFlag) ? "--rom" : manifest.RomArgFlag);
+            args.Add(romPath);
+        }
+        if (!string.IsNullOrWhiteSpace(manifest.MemcardArgFlag))
+        {
+            args.Add(manifest.MemcardArgFlag);
+            args.Add(memcardDir);
+        }
+        foreach (string extra in manifest.ExtraArgs)
+        {
+            if (!string.IsNullOrWhiteSpace(extra)) args.Add(extra);
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            WorkingDirectory = exeDir,
+            UseShellExecute = false,
+            RedirectStandardOutput = developerMode,
+            RedirectStandardError = developerMode,
+            CreateNoWindow = false
+        };
+
+        if (useProton)
+        {
+            psi.FileName = protonScript!;
+            psi.ArgumentList.Add("run");
+            psi.ArgumentList.Add(winExe!);
+            foreach (string a in args) psi.ArgumentList.Add(a);
+
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string steamClient = Directory.Exists(Path.Combine(home, ".steam", "steam"))
+                ? Path.Combine(home, ".steam", "steam")
+                : Path.Combine(home, ".local", "share", "Steam");
+            psi.Environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = steamClient;
+            psi.Environment["STEAM_COMPAT_DATA_PATH"] = _storage.GetProtonPrefixDir(game.GameId);
+        }
+        else
+        {
+            psi.FileName = targetExe;
+            foreach (string a in args) psi.ArgumentList.Add(a);
+        }
+
+        string logPath = _storage.GetGameLogPath(game.GameId);
+        if (developerMode)
+        {
+            AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} ===");
+        }
+
+        _gamepad.Pause();
+        int exitCode = -1;
+        try
+        {
+            using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
+            var logGate = new object();
+            if (developerMode)
+            {
+                proc.OutputDataReceived += (_, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.Data))
+                    {
+                        lock (logGate) AppendLogLine(logPath, e.Data);
+                    }
+                };
+                proc.ErrorDataReceived += (_, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.Data))
+                    {
+                        lock (logGate) AppendLogLine(logPath, $"[stderr] {e.Data}");
+                    }
+                };
+            }
+
+            if (!proc.Start())
+            {
+                return new LaunchResult { Success = false, LaunchMode = launchMode, Message = "Process failed to start." };
+            }
+
+            if (developerMode)
+            {
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+            }
+
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            exitCode = proc.ExitCode;
+
+            if (developerMode)
+            {
+                AppendLogLine(logPath, $"=== Session End {DateTime.UtcNow:O} | ExitCode={exitCode} ===");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (developerMode)
+            {
+                AppendLogLine(logPath, $"[FATAL] Launch exception: {ex.Message}");
+            }
+            return new LaunchResult
+            {
+                Success = false,
+                LaunchMode = launchMode,
+                ExitCode = exitCode,
+                Message = $"Launch failed: {ex.Message}"
+            };
+        }
+        finally
+        {
+            await Task.Delay(400, CancellationToken.None).ConfigureAwait(false);
+            _gamepad.Resume();
+
+            // Sync back if Windows copied instead of symlinked
+            if (copiedSaves)
+            {
+                SyncUserdataBack(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile);
+            }
+        }
+
+        _storage.RecordLaunchOutcome(game.GameId, launchMode, exitCode);
+
+        var newReports = new List<string>();
+        if (Directory.Exists(inGameReportsDir))
+        {
+            foreach (string file in Directory.EnumerateFiles(inGameReportsDir, "*.zip"))
+            {
+                string name = Path.GetFileName(file);
+                if (!beforeReports.Contains(name))
+                {
+                    newReports.Add(file);
+                }
+            }
+        }
+
+        return new LaunchResult
+        {
+            Success = exitCode == 0,
+            LaunchMode = launchMode,
+            ExitCode = exitCode,
+            NewInGameReports = newReports,
+            Message = exitCode == 0
+                ? $"Exited cleanly ({launchMode})."
+                : $"Exited with code {exitCode} ({launchMode})."
+        };
+    }
+
+    private static bool BindSacredUserdataFolders(
+        string releaseDir,
+        string exeDir,
+        string sacredMemcardDir,
+        string sacredReportsDir,
+        string sacredSettingsFile,
+        bool developerMode)
+    {
+        bool usedCopyFallback = false;
+        // Bind in both release root and exeDir/userdata so ports resolving either ../userdata or ./userdata share the sacred folders
+        var userdataDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(releaseDir, "userdata"),
+            Path.Combine(exeDir, "userdata")
+        };
+
+        foreach (string ud in userdataDirs)
+        {
+            Directory.CreateDirectory(ud);
+            if (!TryCreateDirSymlink(Path.Combine(ud, "memcard"), sacredMemcardDir))
+            {
+                CopyDirectoryContents(sacredMemcardDir, Path.Combine(ud, "memcard"));
+                usedCopyFallback = true;
+            }
+
+            if (developerMode)
+            {
+                if (!TryCreateDirSymlink(Path.Combine(ud, "reports"), sacredReportsDir))
+                {
+                    Directory.CreateDirectory(Path.Combine(ud, "reports"));
+                    usedCopyFallback = true;
+                }
+            }
+
+            if (File.Exists(sacredSettingsFile))
+            {
+                string localSettings = Path.Combine(ud, "settings.json");
+                if (!File.Exists(localSettings))
+                {
+                    File.Copy(sacredSettingsFile, localSettings, overwrite: true);
+                }
+            }
+        }
+
+        return usedCopyFallback;
+    }
+
+    private static void SyncUserdataBack(
+        string releaseDir,
+        string exeDir,
+        string sacredMemcardDir,
+        string sacredReportsDir,
+        string sacredSettingsFile)
+    {
+        string[] userdataDirs = [Path.Combine(exeDir, "userdata"), Path.Combine(releaseDir, "userdata")];
+        foreach (string ud in userdataDirs.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            string localMem = Path.Combine(ud, "memcard");
+            if (Directory.Exists(localMem) && !IsSymlink(localMem))
+            {
+                CopyDirectoryIfNewer(localMem, sacredMemcardDir);
+            }
+
+            string localRep = Path.Combine(ud, "reports");
+            if (Directory.Exists(localRep) && !IsSymlink(localRep))
+            {
+                CopyDirectoryIfNewer(localRep, sacredReportsDir);
+            }
+
+            string localSettings = Path.Combine(ud, "settings.json");
+            if (File.Exists(localSettings))
+            {
+                File.Copy(localSettings, sacredSettingsFile, overwrite: true);
+            }
+        }
+    }
+
+    private static bool TryCreateDirSymlink(string linkPath, string targetPath)
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        try
+        {
+            if (Directory.Exists(linkPath))
+            {
+                var info = new DirectoryInfo(linkPath);
+                if (info.LinkTarget is not null)
+                {
+                    if (string.Equals(info.LinkTarget, targetPath, StringComparison.Ordinal)) return true;
+                    Directory.Delete(linkPath);
+                }
+                else
+                {
+                    CopyDirectoryIfNewer(linkPath, targetPath);
+                    Directory.Delete(linkPath, recursive: true);
+                }
+            }
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsSymlink(string path)
+    {
+        try
+        {
+            return new DirectoryInfo(path).LinkTarget is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CopyDirectoryContents(string srcDir, string dstDir)
+    {
+        Directory.CreateDirectory(dstDir);
+        if (!Directory.Exists(srcDir)) return;
+        foreach (string file in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(srcDir, file);
+            string dest = Path.Combine(dstDir, rel);
+            string? parent = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            File.Copy(file, dest, overwrite: true);
+            File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(file));
+        }
+    }
+
+    private static void CopyDirectoryIfNewer(string srcDir, string dstDir)
+    {
+        Directory.CreateDirectory(dstDir);
+        if (!Directory.Exists(srcDir)) return;
+        foreach (string file in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(srcDir, file);
+            string dest = Path.Combine(dstDir, rel);
+            string? parent = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            if (!File.Exists(dest) || File.GetLastWriteTimeUtc(file) > File.GetLastWriteTimeUtc(dest))
+            {
+                File.Copy(file, dest, overwrite: true);
+                File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(file));
+            }
+        }
+    }
+
+    private static void AppendLogLine(string logPath, string line)
+    {
+        try
+        {
+            string? parent = Path.GetDirectoryName(logPath);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            File.AppendAllText(logPath, line + Environment.NewLine, Encoding.UTF8);
+        }
+        catch
+        {
+        }
+    }
+}

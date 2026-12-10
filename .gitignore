@@ -14,10 +14,17 @@ golem_workspace.json
 golem_ui_state.json
 golem_toolchain_links.json
 golem_context.json
+userdata/
 
 # Build outputs (root compiled drop + .NET bin/obj)
 src/bin/
 src/obj/
+src/Golem.Sync/bin/
+src/Golem.Sync/obj/
+src/Golem.Play/bin/
+src/Golem.Play/obj/
+/runtimes/
+/win-x64/
 /*.exe
 /*.dll
 /*.pdb

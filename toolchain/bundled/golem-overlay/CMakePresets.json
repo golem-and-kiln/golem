@@ -1,0 +1,23 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "windows-clang-release",
+      "displayName": "Windows LLVM-MinGW Clang (Release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "R:/Golem/toolchain/shared/llvm-mingw/bin/clang.exe",
+        "CMAKE_CXX_COMPILER": "R:/Golem/toolchain/shared/llvm-mingw/bin/clang++.exe",
+        "CMAKE_MAKE_PROGRAM": "R:/Golem/toolchain/shared/ninja/ninja.exe"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-clang-release",
+      "configurePreset": "windows-clang-release"
+    }
+  ]
+}
