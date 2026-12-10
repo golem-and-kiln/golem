@@ -528,7 +528,8 @@ public partial class HandheldWorkspaceView : UserControl
                 StatusText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
             });
 
-            var (skipped, _) = await _syncService.Client.PushRomAsync(target.Value.Host, target.Value.Port, proj.RomFilePath, proj.Snapshot.PlatformId, progress);
+            string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
+            var (skipped, _) = await _syncService.Client.PushRomAsync(target.Value.Host, target.Value.Port, proj.RomFilePath, proj.Snapshot.PlatformId, progress, gameId);
             string msg = skipped
                 ? $"ROM '{Path.GetFileName(proj.RomFilePath)}' already exists on handheld (SHA-256 verified, skipped upload)."
                 : $"Transferred ROM '{Path.GetFileName(proj.RomFilePath)}' to {target.Value.Host}:{target.Value.Port}.";

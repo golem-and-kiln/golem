@@ -96,7 +96,7 @@ public sealed class GameLauncherService
             return new LaunchResult
             {
                 Success = false,
-                Message = $"ROM '{manifest.RomFileName}' is not in ~/GolemPlay/roms/ yet. Push the ROM from Golem Build on your PC."
+                Message = $"ROM '{manifest.RomFileName}' is not in ROMs/{game.GameId}/ yet. Push the ROM from Golem Build or drop it into ROMs/{game.GameId}/."
             };
         }
 

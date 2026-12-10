@@ -10,6 +10,8 @@ public static class Program
     public static string? InitialGameIdArg { get; private set; }
     public static string? InitialDetailTabArg { get; private set; }
     public static string? RenderPngPathArg { get; private set; }
+    public static bool SkipAutoUpdateArg { get; private set; }
+    public static bool PostUpdateArg { get; private set; }
 
     [STAThread]
     public static int Main(string[] args)
@@ -40,6 +42,14 @@ public static class Program
             else if (args[i] == "--render-png" && i + 1 < args.Length)
             {
                 RenderPngPathArg = args[++i];
+            }
+            else if (args[i] == "--skip-auto-update")
+            {
+                SkipAutoUpdateArg = true;
+            }
+            else if (args[i] == "--post-update")
+            {
+                PostUpdateArg = true;
             }
         }
 

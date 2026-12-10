@@ -26,6 +26,8 @@ public partial class MainWindow : Window
 
     private readonly HandheldStorageManager _storage;
     private readonly GolemSyncClient _client;
+    private readonly GolemPlayUpdaterService _updater;
+    private readonly LocalBuildInfo _currentBuild;
     private readonly GamepadInputService? _gamepad;
     private readonly GameLauncherService? _launcher;
     private readonly GolemSyncServer? _server;
@@ -35,12 +37,16 @@ public partial class MainWindow : Window
     private List<InstalledGameState> _games = [];
     private List<CatalogGameItem> _catalog = [];
     private InstalledGameState? _selectedGame;
+    private UpdateCheckResult? _pendingUpdate;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private int _activeDetailTab = DetailTabInfo;
     private bool _loadingUi;
     private bool _launching;
     private bool _downloading;
     private bool _syncingCatalog;
+    private bool _checkingUpdates;
+    private bool _installingUpdate;
+    private bool _retriedUpdateOnLanPeer;
     private bool _shuttingDown;
 
     public MainWindow() : this(null, null, false) { }
@@ -57,6 +63,8 @@ public partial class MainWindow : Window
         }
 
         _client = new GolemSyncClient();
+        _updater = new GolemPlayUpdaterService();
+        _currentBuild = AppVersionInfo.LoadCurrent();
         if (!headlessRender)
         {
             _gamepad = new GamepadInputService();
@@ -92,6 +100,11 @@ public partial class MainWindow : Window
                 if (_activePage == PageDownloads)
                 {
                     _ = LoadCatalogAsync();
+                }
+                if (!_retriedUpdateOnLanPeer && _pendingUpdate is null && !Program.SkipAutoUpdateArg && !Program.PostUpdateArg)
+                {
+                    _retriedUpdateOnLanPeer = true;
+                    _ = RunUpdateCheckAsync(isStartupAuto: _storage.Settings.AutoUpdateOnLaunch);
                 }
             });
             _gamepad.ActionTriggered += action => Dispatcher.UIThread.Post(() => HandleGamepadAction(action));
@@ -135,6 +148,15 @@ public partial class MainWindow : Window
 
         UpdatePeersUi();
         _ = SyncMissingArtAndMetaFromBuildAsync();
+
+        if (Program.PostUpdateArg)
+        {
+            ShowPostUpdateBanner();
+        }
+        else if (!Program.SkipAutoUpdateArg)
+        {
+            _ = RunStartupAutoUpdateAsync();
+        }
     }
 
     public void ApplyCliViewArgs(string? viewArg, string? gameIdArg, string? detailTabArg)
@@ -178,6 +200,7 @@ public partial class MainWindow : Window
         _discovery?.Dispose();
         _server?.Dispose();
         _client.Dispose();
+        _updater.Dispose();
     }
 
     private void RefreshLibrary()
@@ -944,6 +967,7 @@ public partial class MainWindow : Window
             {
                 RomCheckResponse chk = _storage.CheckRom(new RomCheckRequest
                 {
+                    GameId = item.GameId,
                     Platform = item.Platform,
                     FileName = item.RomFileName
                 });
@@ -953,7 +977,7 @@ public partial class MainWindow : Window
                     var (dlPath, fileName, plat, sha) = await _client.DownloadRomAsync(
                         target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, progress);
                     await using var romStream = File.OpenRead(dlPath);
-                    await _storage.ReceiveRomStreamAsync(romStream, plat, fileName, sha);
+                    await _storage.ReceiveRomStreamAsync(romStream, plat, fileName, sha, item.GameId);
                     try { File.Delete(dlPath); } catch { }
                 }
             }
@@ -1284,6 +1308,7 @@ public partial class MainWindow : Window
         ManualBuildHostBox.Text = _storage.Settings.ManualBuildHost;
         ManualBuildPortBox.Text = _storage.Settings.ManualBuildPort.ToString();
         CustomProtonBox.Text = _storage.Settings.CustomProtonPath;
+        AutoUpdateToggle.IsChecked = _storage.Settings.AutoUpdateOnLaunch;
         _loadingUi = false;
 
         string? detectedProton = GameLauncherService.DiscoverProtonScript(_storage.Settings.CustomProtonPath);
@@ -1292,7 +1317,11 @@ public partial class MainWindow : Window
             : OperatingSystem.IsLinux()
                 ? "Proton not found automatically (add Custom Proton path if needed)."
                 : "Running on Windows (native win-x64 mode).";
-        StoragePathsText.Text = $"Sacred Storage Root: {_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free)";
+        StoragePathsText.Text = $"Sacred Storage Root: {_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free) · ROMs/<game>/ · Saves/<game>/";
+
+        var (_, tokenLabel) = GolemPlayUpdaterService.GetGitHubTokenInfo();
+        UpdateVersionText.Text = $"Installed Version: v{_currentBuild.Version} · build {_currentBuild.BuildId}";
+        UpdateTokenStatusText.Text = $"GitHub Token: {tokenLabel} · Source: {_storage.Settings.UpdateGitHubRepo} ({_storage.Settings.UpdateReleaseTag})";
     }
 
     private void UpdateDevModeUi()
@@ -1379,12 +1408,193 @@ public partial class MainWindow : Window
         if (int.TryParse(ManualBuildPortBox.Text, out int bp) && bp > 0 && bp <= 65535)
             _storage.Settings.ManualBuildPort = bp;
         _storage.Settings.CustomProtonPath = (CustomProtonBox.Text ?? "").Trim();
+        _storage.Settings.AutoUpdateOnLaunch = AutoUpdateToggle.IsChecked == true;
 
         _storage.SaveSettings(_storage.Settings);
         UpdateDevModeUi();
         UpdatePeersUi();
         LoadSettingsUi();
         StatusFooterText.Text = "Settings saved.";
+    }
+
+    private void OnAutoUpdateToggled(object? sender, RoutedEventArgs e)
+    {
+        if (_loadingUi) return;
+        _storage.Settings.AutoUpdateOnLaunch = AutoUpdateToggle.IsChecked == true;
+        _storage.SaveSettings(_storage.Settings);
+        StatusFooterText.Text = _storage.Settings.AutoUpdateOnLaunch
+            ? "Auto-update on launch enabled."
+            : "Auto-update on launch disabled.";
+    }
+
+    private async void OnCheckUpdatesClicked(object? sender, RoutedEventArgs e)
+        => await RunUpdateCheckAsync(isStartupAuto: false);
+
+    private async void OnInstallUpdateClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate is null)
+        {
+            await RunUpdateCheckAsync(isStartupAuto: false);
+            if (_pendingUpdate is null) return;
+        }
+        await InstallPendingUpdateAsync();
+    }
+
+    private void OnDismissUpdateBannerClicked(object? sender, RoutedEventArgs e)
+        => UpdateBanner.IsVisible = false;
+
+    private void ShowPostUpdateBanner()
+    {
+        UpdateBanner.Background = Brush.Parse("#064E3B");
+        UpdateBanner.BorderBrush = Brush.Parse("#10B981");
+        UpdateBannerPill.Background = Brush.Parse("#059669");
+        UpdateBannerBadgeText.Text = "UPDATED";
+        UpdateBannerText.Text = $"Golem Play updated to v{_currentBuild.Version} (build {_currentBuild.BuildId}). ROMs, Saves & Controls preserved.";
+        UpdateBannerProgress.IsVisible = false;
+        BannerInstallUpdateBtn.IsVisible = false;
+        UpdateBanner.IsVisible = true;
+        UpdateStatusText.Text = $"Updated to v{_currentBuild.Version} (build {_currentBuild.BuildId}).";
+    }
+
+    private async Task RunStartupAutoUpdateAsync()
+    {
+        await Task.Delay(800).ConfigureAwait(false);
+        if (_shuttingDown || _headlessRender) return;
+        await Dispatcher.UIThread.InvokeAsync(() => RunUpdateCheckAsync(isStartupAuto: _storage.Settings.AutoUpdateOnLaunch));
+    }
+
+    private async Task RunUpdateCheckAsync(bool isStartupAuto)
+    {
+        if (_checkingUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
+        _checkingUpdates = true;
+        CheckUpdatesBtn.IsEnabled = false;
+        UpdateStatusText.Text = "Checking LAN Golem Build and GitHub Releases for updates...";
+
+        try
+        {
+            (string Host, int Port)? buildTarget = ResolveBuildTarget();
+            UpdateCheckResult res = await _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
+
+            if (_shuttingDown) return;
+
+            UpdateStateRecord state = _storage.LoadUpdateState();
+            state.LastCheckUtc = DateTime.UtcNow.ToString("O");
+            _storage.SaveUpdateState(state);
+
+            UpdateStatusText.Text = res.Message;
+
+            if (!res.UpdateAvailable || res.Manifest is null)
+            {
+                _pendingUpdate = null;
+                InstallUpdateBtn.IsVisible = false;
+                if (!isStartupAuto)
+                {
+                    StatusFooterText.Text = res.Message;
+                }
+                return;
+            }
+
+            _pendingUpdate = res;
+            InstallUpdateBtn.IsVisible = true;
+
+            bool recentSameAttempt = string.Equals(state.LastAttemptedBuildId, res.Manifest.BuildId, StringComparison.OrdinalIgnoreCase)
+                && DateTimeOffset.TryParse(state.LastAttemptUtc, out DateTimeOffset lastAttempt)
+                && (DateTimeOffset.UtcNow - lastAttempt) < TimeSpan.FromMinutes(5);
+
+            bool canAutoInstall = isStartupAuto
+                && _storage.Settings.AutoUpdateOnLaunch
+                && !AppVersionInfo.IsDevBinDirectory()
+                && !recentSameAttempt;
+
+            if (canAutoInstall)
+            {
+                await InstallPendingUpdateAsync();
+            }
+            else
+            {
+                UpdateBanner.Background = Brush.Parse("#172554");
+                UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
+                UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
+                UpdateBannerBadgeText.Text = "UPDATE READY";
+                UpdateBannerText.Text = $"Golem Play v{res.Manifest.Version} ({res.Manifest.BuildId}) available from {res.Source}.";
+                UpdateBannerProgress.IsVisible = false;
+                BannerInstallUpdateBtn.IsVisible = true;
+                UpdateBanner.IsVisible = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Text = $"Update check error: {ex.Message}";
+        }
+        finally
+        {
+            _checkingUpdates = false;
+            CheckUpdatesBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task InstallPendingUpdateAsync()
+    {
+        if (_installingUpdate || _pendingUpdate is null || _shuttingDown) return;
+        _installingUpdate = true;
+        CheckUpdatesBtn.IsEnabled = false;
+        InstallUpdateBtn.IsEnabled = false;
+        BannerInstallUpdateBtn.IsVisible = false;
+        UpdateBanner.Background = Brush.Parse("#172554");
+        UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
+        UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
+        UpdateBannerBadgeText.Text = "UPDATING";
+        UpdateBannerText.Text = $"Downloading Golem Play v{_pendingUpdate.Manifest?.Version}...";
+        UpdateBannerProgress.Value = 0;
+        UpdateBannerProgress.IsVisible = true;
+        UpdateBanner.IsVisible = true;
+
+        try
+        {
+            var progress = new Progress<TransferProgress>(p =>
+            {
+                UpdateBannerProgress.Value = p.Percentage;
+                TransferProgressBar.IsVisible = true;
+                TransferProgressBar.Value = p.Percentage;
+                UpdateBannerText.Text = $"{p.Operation}: {p.Percentage:0.0}%";
+                StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
+            });
+
+            bool launchedSwapper = await _updater.DownloadAndInstallAsync(
+                _pendingUpdate,
+                _storage,
+                Program.ExplicitDataDir,
+                progress,
+                msg => Dispatcher.UIThread.Post(() =>
+                {
+                    UpdateBannerText.Text = msg;
+                    UpdateStatusText.Text = msg;
+                    StatusFooterText.Text = msg;
+                }));
+
+            if (launchedSwapper)
+            {
+                Close();
+            }
+        }
+        catch (Exception ex)
+        {
+            UpdateBannerProgress.IsVisible = false;
+            TransferProgressBar.IsVisible = false;
+            BannerInstallUpdateBtn.IsVisible = true;
+            UpdateBannerBadgeText.Text = "UPDATE FAILED";
+            UpdateBanner.Background = Brush.Parse("#3B1219");
+            UpdateBanner.BorderBrush = Brush.Parse("#EF4444");
+            UpdateBannerText.Text = $"Update failed: {ex.Message}";
+            UpdateStatusText.Text = $"Update failed: {ex.Message}";
+            StatusFooterText.Text = $"Update failed: {ex.Message}";
+        }
+        finally
+        {
+            _installingUpdate = false;
+            CheckUpdatesBtn.IsEnabled = true;
+            InstallUpdateBtn.IsEnabled = true;
+        }
     }
 
     private async void OnTestPcLinkClicked(object? sender, RoutedEventArgs e)

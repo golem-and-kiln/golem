@@ -1,0 +1,708 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Golem.Sync;
+
+namespace Golem.Play.Services;
+
+public sealed class UpdateCheckResult
+{
+    public bool UpdateAvailable { get; set; }
+    public PlayUpdateManifest? Manifest { get; set; }
+    public string Source { get; set; } = ""; // "GitHub" or "LAN"
+    public string DownloadUrl { get; set; } = "";
+    public string AssetName { get; set; } = "";
+    public bool RequiresGitHubAuth { get; set; }
+    public string ExpectedSha256 { get; set; } = "";
+    public long ExpectedSizeBytes { get; set; }
+    public string Message { get; set; } = "";
+}
+
+public sealed class GolemPlayUpdaterService : IDisposable
+{
+    private readonly HttpClient _apiHttp;
+    private readonly HttpClient _plainHttp;
+    private readonly HttpClient _noRedirectAuthHttp;
+
+    public GolemPlayUpdaterService()
+    {
+        _apiHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        _apiHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
+        _apiHttp.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+
+        _plainHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
+        _plainHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
+
+        var noRedirectHandler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All
+        };
+        _noRedirectAuthHttp = new HttpClient(noRedirectHandler) { Timeout = TimeSpan.FromMinutes(5) };
+        _noRedirectAuthHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
+    }
+
+    public static (string? Token, string SourceLabel) GetGitHubTokenInfo()
+    {
+        string? gh = Environment.GetEnvironmentVariable("GH_TOKEN");
+        if (!string.IsNullOrWhiteSpace(gh))
+        {
+            return (gh.Trim(), "Detected (GH_TOKEN)");
+        }
+        string? github = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
+        if (!string.IsNullOrWhiteSpace(github))
+        {
+            return (github.Trim(), "Detected (GITHUB_TOKEN)");
+        }
+        return (null, "Not set");
+    }
+
+    public async Task<UpdateCheckResult> CheckForUpdateAsync(
+        PlaySettings settings,
+        (string Host, int Port)? lanBuildTarget,
+        LocalBuildInfo current,
+        CancellationToken ct = default)
+    {
+        var candidates = new List<UpdateCheckResult>();
+        string? gitHubNote = null;
+
+        if (lanBuildTarget is not null)
+        {
+            UpdateCheckResult? lan = await TryCheckLanBuildAsync(lanBuildTarget.Value.Host, lanBuildTarget.Value.Port, ct).ConfigureAwait(false);
+            if (lan is not null)
+            {
+                candidates.Add(lan);
+            }
+        }
+
+        var (ghCandidate, ghError) = await TryCheckGitHubAsync(settings, ct).ConfigureAwait(false);
+        if (ghCandidate is not null)
+        {
+            candidates.Add(ghCandidate);
+        }
+        else if (!string.IsNullOrWhiteSpace(ghError))
+        {
+            gitHubNote = ghError;
+        }
+
+        var newer = candidates
+            .Where(c => c.Manifest is not null && IsNewerBuild(c.Manifest, current))
+            .OrderByDescending(c => ParseUtcOrMin(c.Manifest!.BuildUtc))
+            .ThenBy(c => string.Equals(c.Source, "LAN", StringComparison.OrdinalIgnoreCase) ? 0 : 1) // prefer fast LAN if identical build
+            .FirstOrDefault();
+
+        if (newer is not null)
+        {
+            newer.UpdateAvailable = true;
+            newer.Message = $"Update available via {newer.Source}: v{newer.Manifest!.Version} (build {newer.Manifest.BuildId})";
+            return newer;
+        }
+
+        if (candidates.Count == 0 && !string.IsNullOrWhiteSpace(gitHubNote))
+        {
+            return new UpdateCheckResult
+            {
+                UpdateAvailable = false,
+                Message = gitHubNote
+            };
+        }
+
+        return new UpdateCheckResult
+        {
+            UpdateAvailable = false,
+            Message = $"Up to date (v{current.Version} · build {current.BuildId})."
+        };
+    }
+
+    private async Task<UpdateCheckResult?> TryCheckLanBuildAsync(string host, int port, CancellationToken ct)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+
+            string baseUrl = $"http://{host.Trim()}:{port}";
+            using HttpResponseMessage resp = await _plainHttp.GetAsync($"{baseUrl}/api/golem-play/manifest", timeoutCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            await using Stream s = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+            PlayUpdateManifest? manifest = await JsonSerializer.DeserializeAsync<PlayUpdateManifest>(s, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false);
+            if (manifest is null || string.IsNullOrWhiteSpace(manifest.BuildId)) return null;
+
+            bool isWin = OperatingSystem.IsWindows();
+            string rid = isWin ? "win-x64" : "linux-x64";
+            string assetName = isWin ? manifest.WindowsAssetName : manifest.LinuxAssetName;
+            string expectedSha = isWin ? manifest.WindowsSha256 : manifest.LinuxSha256;
+            long expectedSize = isWin ? manifest.WindowsSizeBytes : manifest.LinuxSizeBytes;
+            if (string.IsNullOrWhiteSpace(assetName))
+            {
+                assetName = isWin ? "GolemPlay-win-x64.zip" : "GolemPlay-linux-x64.tar.gz";
+            }
+
+            return new UpdateCheckResult
+            {
+                Manifest = manifest,
+                Source = "LAN",
+                DownloadUrl = $"{baseUrl}/api/golem-play/package/{rid}",
+                AssetName = assetName,
+                RequiresGitHubAuth = false,
+                ExpectedSha256 = expectedSha,
+                ExpectedSizeBytes = expectedSize
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<(UpdateCheckResult? Candidate, string? Error)> TryCheckGitHubAsync(PlaySettings settings, CancellationToken ct)
+    {
+        string repo = string.IsNullOrWhiteSpace(settings.UpdateGitHubRepo) ? "sheeshfr-mods/golem" : settings.UpdateGitHubRepo.Trim();
+        string tag = string.IsNullOrWhiteSpace(settings.UpdateReleaseTag) ? "golem-play-v0.1.0-beta" : settings.UpdateReleaseTag.Trim();
+        var (token, _) = GetGitHubTokenInfo();
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+
+            JsonDocument? releaseDoc = await FetchGitHubJsonAsync(
+                $"https://api.github.com/repos/{repo}/releases/tags/{Uri.EscapeDataString(tag)}",
+                token,
+                timeoutCts.Token).ConfigureAwait(false);
+
+            if (releaseDoc is null)
+            {
+                using JsonDocument? listDoc = await FetchGitHubJsonAsync(
+                    $"https://api.github.com/repos/{repo}/releases?per_page=10",
+                    token,
+                    timeoutCts.Token).ConfigureAwait(false);
+                if (listDoc is not null && listDoc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement rel in listDoc.RootElement.EnumerateArray())
+                    {
+                        string relTag = rel.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
+                        if (relTag.Contains("golem-play", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string raw = rel.GetRawText();
+                            releaseDoc = JsonDocument.Parse(raw);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (releaseDoc is null)
+            {
+                string hint = string.IsNullOrWhiteSpace(token)
+                    ? "GitHub release unreachable (repo is private and GH_TOKEN is not set)."
+                    : "GitHub release not found or token lacks repo read access.";
+                return (null, hint);
+            }
+
+            using (releaseDoc)
+            {
+                JsonElement root = releaseDoc.RootElement;
+                string relTagName = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString() ?? tag : tag;
+                if (!root.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array)
+                {
+                    return (null, "GitHub release has no attached assets.");
+                }
+
+                string? manifestApiUrl = null;
+                PlayUpdateManifest? manifest = null;
+
+                foreach (JsonElement asset in assetsEl.EnumerateArray())
+                {
+                    string name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                    if (string.Equals(name, "golem-play-manifest.json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        manifestApiUrl = asset.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
+                        break;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(manifestApiUrl))
+                {
+                    byte[]? manifestBytes = await DownloadGitHubAssetBytesAsync(manifestApiUrl, token, timeoutCts.Token).ConfigureAwait(false);
+                    if (manifestBytes is not null && manifestBytes.Length > 0)
+                    {
+                        manifest = JsonSerializer.Deserialize<PlayUpdateManifest>(manifestBytes, GolemSyncDefaults.JsonOptions);
+                    }
+                }
+
+                bool isWin = OperatingSystem.IsWindows();
+                string? targetNameHint = isWin ? manifest?.WindowsAssetName : manifest?.LinuxAssetName;
+                string suffix = isWin ? "-win-x64.zip" : "-linux-x64.tar.gz";
+
+                JsonElement? matchedAsset = null;
+                foreach (JsonElement asset in assetsEl.EnumerateArray())
+                {
+                    string name = asset.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                    if (!string.IsNullOrWhiteSpace(targetNameHint)
+                        && string.Equals(name, targetNameHint, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedAsset = asset;
+                        break;
+                    }
+                    if (matchedAsset is null && name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedAsset = asset;
+                    }
+                }
+
+                if (matchedAsset is null)
+                {
+                    return (null, $"GitHub release '{relTagName}' does not contain a {(isWin ? "win-x64" : "linux-x64")} package.");
+                }
+
+                JsonElement pkg = matchedAsset.Value;
+                string pkgName = pkg.TryGetProperty("name", out var pnEl) ? pnEl.GetString() ?? "" : "";
+                string pkgApiUrl = pkg.TryGetProperty("url", out var puEl) ? puEl.GetString() ?? "" : "";
+                long pkgSize = pkg.TryGetProperty("size", out var psEl) ? psEl.GetInt64() : 0;
+                string updatedAt = pkg.TryGetProperty("updated_at", out var puaEl) ? puaEl.GetString() ?? "" : "";
+                long assetId = pkg.TryGetProperty("id", out var pidEl) ? pidEl.GetInt64() : 0;
+
+                if (string.IsNullOrWhiteSpace(pkgApiUrl))
+                {
+                    return (null, "GitHub release asset is missing download URL.");
+                }
+
+                if (manifest is null || string.IsNullOrWhiteSpace(manifest.BuildId))
+                {
+                    manifest = new PlayUpdateManifest
+                    {
+                        Version = relTagName.Replace("golem-play-", "", StringComparison.OrdinalIgnoreCase).TrimStart('v'),
+                        BuildId = $"gh-{assetId}",
+                        BuildUtc = updatedAt,
+                        Tag = relTagName,
+                        LinuxAssetName = !isWin ? pkgName : "",
+                        WindowsAssetName = isWin ? pkgName : "",
+                        LinuxSizeBytes = !isWin ? pkgSize : 0,
+                        WindowsSizeBytes = isWin ? pkgSize : 0
+                    };
+                }
+
+                string expectedSha = isWin ? manifest.WindowsSha256 : manifest.LinuxSha256;
+                long expectedSize = (isWin ? manifest.WindowsSizeBytes : manifest.LinuxSizeBytes) > 0
+                    ? (isWin ? manifest.WindowsSizeBytes : manifest.LinuxSizeBytes)
+                    : pkgSize;
+
+                return (new UpdateCheckResult
+                {
+                    Manifest = manifest,
+                    Source = "GitHub",
+                    DownloadUrl = pkgApiUrl,
+                    AssetName = pkgName,
+                    RequiresGitHubAuth = true,
+                    ExpectedSha256 = expectedSha,
+                    ExpectedSizeBytes = expectedSize
+                }, null);
+            }
+        }
+        catch (Exception ex)
+        {
+            return (null, $"GitHub update check failed: {ex.Message}");
+        }
+    }
+
+    private async Task<JsonDocument?> FetchGitHubJsonAsync(string url, string? token, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+        using HttpResponseMessage resp = await _apiHttp.SendAsync(req, ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode) return null;
+        await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// GitHub private release assets respond to API asset URLs with 302 Location to a signed CDN/S3 URL.
+    /// The signed URL fails if the GitHub Authorization header is forwarded, so we follow redirect cleanly without auth.
+    /// </summary>
+    private async Task<byte[]?> DownloadGitHubAssetBytesAsync(string assetApiUrl, string? token, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, assetApiUrl);
+        req.Headers.Accept.ParseAdd("application/octet-stream");
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+        using HttpResponseMessage resp = await _noRedirectAuthHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+
+        if (IsRedirectStatus(resp.StatusCode) && resp.Headers.Location is Uri redirectUri)
+        {
+            string resolved = redirectUri.IsAbsoluteUri ? redirectUri.ToString() : new Uri(new Uri(assetApiUrl), redirectUri).ToString();
+            using HttpResponseMessage cdnResp = await _plainHttp.GetAsync(resolved, ct).ConfigureAwait(false);
+            if (!cdnResp.IsSuccessStatusCode) return null;
+            return await cdnResp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        }
+
+        if (!resp.IsSuccessStatusCode) return null;
+        return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task DownloadAssetToFileAsync(
+        string url,
+        bool requiresGitHubAuth,
+        string? token,
+        string destPath,
+        string displayName,
+        long expectedSize,
+        IProgress<TransferProgress>? progress,
+        CancellationToken ct)
+    {
+        HttpResponseMessage? initialResp = null;
+        HttpResponseMessage finalResp;
+
+        if (requiresGitHubAuth)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Accept.ParseAdd("application/octet-stream");
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+            initialResp = await _noRedirectAuthHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (IsRedirectStatus(initialResp.StatusCode) && initialResp.Headers.Location is Uri redirectUri)
+            {
+                string resolved = redirectUri.IsAbsoluteUri ? redirectUri.ToString() : new Uri(new Uri(url), redirectUri).ToString();
+                initialResp.Dispose();
+                initialResp = null;
+                finalResp = await _plainHttp.GetAsync(resolved, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                finalResp = initialResp;
+                initialResp = null;
+            }
+        }
+        else
+        {
+            finalResp = await _plainHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }
+
+        using (finalResp)
+        {
+            finalResp.EnsureSuccessStatusCode();
+            long total = finalResp.Content.Headers.ContentLength ?? expectedSize;
+            string? parent = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+
+            await using Stream src = await finalResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
+            byte[] buffer = new byte[128 * 1024];
+            long done = 0;
+            int read;
+            while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            {
+                await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                done += read;
+                progress?.Report(new TransferProgress
+                {
+                    Operation = "Downloading Update",
+                    FileName = displayName,
+                    BytesTransferred = done,
+                    TotalBytes = total
+                });
+            }
+            await fs.FlushAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    public async Task<bool> DownloadAndInstallAsync(
+        UpdateCheckResult candidate,
+        HandheldStorageManager storage,
+        string? explicitDataDir,
+        IProgress<TransferProgress>? progress = null,
+        Action<string>? onStatus = null,
+        CancellationToken ct = default)
+    {
+        if (candidate.Manifest is null || string.IsNullOrWhiteSpace(candidate.DownloadUrl))
+        {
+            throw new InvalidOperationException("No update package metadata available.");
+        }
+
+        string appDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string stageDir = Path.Combine(storage.UpdatesDir, $"stage_{Guid.NewGuid():N}");
+        string extractDir = Path.Combine(stageDir, "extracted");
+        Directory.CreateDirectory(extractDir);
+
+        string safeAsset = SyncPathHelper.SanitizeSegment(
+            string.IsNullOrWhiteSpace(candidate.AssetName)
+                ? (OperatingSystem.IsWindows() ? "GolemPlay-win-x64.zip" : "GolemPlay-linux-x64.tar.gz")
+                : candidate.AssetName);
+        string archivePath = Path.Combine(stageDir, safeAsset);
+
+        UpdateStateRecord state = storage.LoadUpdateState();
+        state.LastAttemptedBuildId = candidate.Manifest.BuildId;
+        state.LastAttemptUtc = DateTime.UtcNow.ToString("O");
+        state.LastSource = candidate.Source;
+        storage.SaveUpdateState(state);
+
+        try
+        {
+            var (token, _) = GetGitHubTokenInfo();
+            onStatus?.Invoke($"Downloading Golem Play v{candidate.Manifest.Version} ({candidate.Source})...");
+            await DownloadAssetToFileAsync(
+                candidate.DownloadUrl,
+                candidate.RequiresGitHubAuth,
+                token,
+                archivePath,
+                safeAsset,
+                candidate.ExpectedSizeBytes,
+                progress,
+                ct).ConfigureAwait(false);
+
+            if (!string.IsNullOrWhiteSpace(candidate.ExpectedSha256))
+            {
+                onStatus?.Invoke("Verifying SHA-256 checksum...");
+                string actualSha = await SyncPathHelper.ComputeSha256Async(archivePath, ct).ConfigureAwait(false);
+                if (!string.Equals(actualSha, candidate.ExpectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException($"Update SHA-256 mismatch: expected {candidate.ExpectedSha256}, got {actualSha}.");
+                }
+            }
+
+            onStatus?.Invoke("Extracting update package...");
+            string payloadDir = await ExtractAndLocatePayloadAsync(archivePath, extractDir, ct).ConfigureAwait(false);
+
+            // Ensure build_info.json exists in payload so the restarted process knows its exact BuildId
+            string payloadBuildInfo = Path.Combine(payloadDir, "build_info.json");
+            if (!File.Exists(payloadBuildInfo))
+            {
+                var info = new LocalBuildInfo
+                {
+                    Version = candidate.Manifest.Version,
+                    BuildId = candidate.Manifest.BuildId,
+                    BuildUtc = candidate.Manifest.BuildUtc,
+                    Tag = candidate.Manifest.Tag
+                };
+                await File.WriteAllTextAsync(payloadBuildInfo, JsonSerializer.Serialize(info, GolemSyncDefaults.JsonOptions), ct).ConfigureAwait(false);
+            }
+
+            state.LastInstalledBuildId = candidate.Manifest.BuildId;
+            storage.SaveUpdateState(state);
+
+            onStatus?.Invoke("Applying update and restarting Golem Play...");
+            SpawnDetachedSwapper(payloadDir, appDir, stageDir, explicitDataDir);
+            return true;
+        }
+        catch
+        {
+            try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true); } catch { }
+            throw;
+        }
+    }
+
+    private static async Task<string> ExtractAndLocatePayloadAsync(string archivePath, string extractDir, CancellationToken ct)
+    {
+        if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            ZipFile.ExtractToDirectory(archivePath, extractDir, overwriteFiles: true);
+        }
+        else if (archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || archivePath.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase))
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "tar",
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("-xzf");
+            psi.ArgumentList.Add(archivePath);
+            psi.ArgumentList.Add("-C");
+            psi.ArgumentList.Add(extractDir);
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch tar for update extraction.");
+            string err = await proc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            if (proc.ExitCode != 0)
+            {
+                throw new InvalidOperationException($"Failed to extract update archive (tar exit {proc.ExitCode}): {err}");
+            }
+        }
+        else
+        {
+            throw new InvalidDataException($"Unsupported update archive format: {Path.GetFileName(archivePath)}");
+        }
+
+        string exeName = OperatingSystem.IsWindows() ? "Golem.Play.exe" : "Golem.Play";
+        if (File.Exists(Path.Combine(extractDir, exeName)))
+        {
+            return extractDir;
+        }
+
+        foreach (string sub in Directory.EnumerateDirectories(extractDir))
+        {
+            if (File.Exists(Path.Combine(sub, exeName)))
+            {
+                return sub;
+            }
+        }
+
+        throw new InvalidDataException($"Update archive did not contain expected binary '{exeName}'.");
+    }
+
+    private static void SpawnDetachedSwapper(string payloadDir, string appDir, string stageDir, string? explicitDataDir)
+    {
+        int pid = Environment.ProcessId;
+        if (OperatingSystem.IsWindows())
+        {
+            string scriptPath = Path.Combine(stageDir, "apply_update.ps1");
+            string dataArgBlock = !string.IsNullOrWhiteSpace(explicitDataDir)
+                ? $"$argList += '--data-dir'; $argList += '{EscapePsSingleQuoted(explicitDataDir)}'"
+                : "";
+
+            string psContent = $@"param()
+$ErrorActionPreference = 'SilentlyContinue'
+$TargetPid = {pid}
+$SrcDir = '{EscapePsSingleQuoted(payloadDir)}'
+$AppDir = '{EscapePsSingleQuoted(appDir)}'
+$StageDir = '{EscapePsSingleQuoted(stageDir)}'
+
+for ($i = 0; $i -lt 60; $i++) {{
+    $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+    if (-not $p) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+Start-Sleep -Milliseconds 400
+
+for ($attempt = 0; $attempt -lt 6; $attempt++) {{
+    try {{
+        Get-ChildItem -Path $SrcDir -Force | ForEach-Object {{
+            Copy-Item -Path $_.FullName -Destination $AppDir -Recurse -Force -ErrorAction Stop
+        }}
+        break
+    }} catch {{
+        Start-Sleep -Milliseconds 500
+    }}
+}}
+
+$exe = Join-Path $AppDir 'Golem.Play.exe'
+$argList = @('--post-update')
+{dataArgBlock}
+if (Test-Path $exe) {{
+    Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $AppDir
+}}
+Start-Sleep -Milliseconds 300
+Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+";
+            File.WriteAllText(scriptPath, psContent, Encoding.UTF8);
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetTempPath()
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-WindowStyle");
+            psi.ArgumentList.Add("Hidden");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(scriptPath);
+            Process.Start(psi);
+            return;
+        }
+
+        // Linux / SteamOS self-swapper (LF-only)
+        string shPath = Path.Combine(stageDir, "apply_update.sh");
+        string escapedDataArg = !string.IsNullOrWhiteSpace(explicitDataDir)
+            ? $" --data-dir '{EscapeShSingleQuoted(explicitDataDir)}'"
+            : "";
+
+        string shContent = string.Join("\n", new[]
+        {
+            "#!/usr/bin/env bash",
+            "set +e",
+            $"TARGET_PID={pid}",
+            $"SRC_DIR='{EscapeShSingleQuoted(payloadDir)}'",
+            $"APP_DIR='{EscapeShSingleQuoted(appDir)}'",
+            $"STAGE_DIR='{EscapeShSingleQuoted(stageDir)}'",
+            "for i in $(seq 1 60); do",
+            "  if ! kill -0 \"$TARGET_PID\" 2>/dev/null; then break; fi",
+            "  sleep 0.25",
+            "done",
+            "sleep 0.4",
+            "cp -a \"$SRC_DIR/.\" \"$APP_DIR/\"",
+            "chmod +x \"$APP_DIR/Golem.Play\" 2>/dev/null || true",
+            "if [ -f \"$APP_DIR/launch_golem_play.sh\" ]; then",
+            "  chmod +x \"$APP_DIR/launch_golem_play.sh\" 2>/dev/null || true",
+            "  LAUNCH_CMD=\"$APP_DIR/launch_golem_play.sh\"",
+            "else",
+            "  LAUNCH_CMD=\"$APP_DIR/Golem.Play\"",
+            "fi",
+            "rm -rf \"$STAGE_DIR\" 2>/dev/null || true",
+            $"nohup \"$LAUNCH_CMD\" --post-update{escapedDataArg} >/dev/null 2>&1 &",
+            ""
+        });
+        File.WriteAllText(shPath, shContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        try
+        {
+            File.SetUnixFileMode(shPath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+        catch
+        {
+        }
+
+        var shPsi = new ProcessStartInfo
+        {
+            FileName = "/bin/bash",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetTempPath()
+        };
+        shPsi.ArgumentList.Add("-c");
+        shPsi.ArgumentList.Add($"nohup '{EscapeShSingleQuoted(shPath)}' >/dev/null 2>&1 &");
+        Process.Start(shPsi);
+    }
+
+    public static bool IsNewerBuild(PlayUpdateManifest candidate, LocalBuildInfo current)
+    {
+        if (string.IsNullOrWhiteSpace(candidate.BuildId)) return false;
+        if (string.Equals(candidate.BuildId, current.BuildId, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (DateTimeOffset.TryParse(candidate.BuildUtc, out DateTimeOffset candTime)
+            && DateTimeOffset.TryParse(current.BuildUtc, out DateTimeOffset curTime))
+        {
+            return candTime > curTime;
+        }
+
+        return true;
+    }
+
+    private static DateTimeOffset ParseUtcOrMin(string raw)
+        => DateTimeOffset.TryParse(raw, out var dto) ? dto : DateTimeOffset.MinValue;
+
+    private static bool IsRedirectStatus(HttpStatusCode code)
+        => code is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
+
+    private static string EscapePsSingleQuoted(string value) => value.Replace("'", "''");
+    private static string EscapeShSingleQuoted(string value) => value.Replace("'", "'\"'\"'");
+
+    public void Dispose()
+    {
+        _apiHttp.Dispose();
+        _plainHttp.Dispose();
+        _noRedirectAuthHttp.Dispose();
+    }
+}

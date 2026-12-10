@@ -12,6 +12,9 @@ public sealed class PlaySettings
     public int ManualBuildPort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
     public string CustomProtonPath { get; set; } = "";
     public Dictionary<string, bool> PreferProtonByGame { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool AutoUpdateOnLaunch { get; set; } = true;
+    public string UpdateGitHubRepo { get; set; } = "sheeshfr-mods/golem";
+    public string UpdateReleaseTag { get; set; } = "golem-play-v0.1.0-beta";
 }
 
 public sealed class ActiveReleasePointer
@@ -40,8 +43,10 @@ public sealed class HandheldStorageManager
     public string MetadataDir { get; }
     public string ArtworkDir { get; }
     public string ControlsDir { get; }
+    public string UpdatesDir { get; }
     public string PlaySettingsPath { get; }
     public string RomsIndexPath { get; }
+    public string UpdateStatePath { get; }
 
     public PlaySettings Settings { get; private set; }
 
@@ -53,9 +58,9 @@ public sealed class HandheldStorageManager
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "GolemPlay")
                 : Path.Combine(AppContext.BaseDirectory, "GolemPlayData");
 
-        RomsDir = Path.Combine(RootDir, "roms");
+        RomsDir = Path.Combine(RootDir, "ROMs");
         ReleasesDir = Path.Combine(RootDir, "releases");
-        SavesDir = Path.Combine(RootDir, "saves");
+        SavesDir = Path.Combine(RootDir, "Saves");
         SavesStagingDir = Path.Combine(RootDir, "saves_staging");
         SavesBackupDir = Path.Combine(RootDir, "saves_backup");
         SettingsDir = Path.Combine(RootDir, "settings");
@@ -65,9 +70,12 @@ public sealed class HandheldStorageManager
         MetadataDir = Path.Combine(RootDir, "metadata");
         ArtworkDir = Path.Combine(RootDir, "artwork");
         ControlsDir = Path.Combine(RootDir, "controls");
+        UpdatesDir = Path.Combine(RootDir, ".updates");
         PlaySettingsPath = Path.Combine(RootDir, "play_settings.json");
         RomsIndexPath = Path.Combine(RomsDir, "roms_index.json");
+        UpdateStatePath = Path.Combine(RootDir, "update_state.json");
 
+        MigrateLegacyFolderLayout();
         EnsureDirectories();
         Settings = LoadSettings();
     }
@@ -87,6 +95,125 @@ public sealed class HandheldStorageManager
         Directory.CreateDirectory(MetadataDir);
         Directory.CreateDirectory(ArtworkDir);
         Directory.CreateDirectory(ControlsDir);
+        Directory.CreateDirectory(UpdatesDir);
+    }
+
+    private void MigrateLegacyFolderLayout()
+    {
+        if (!Directory.Exists(RootDir)) return;
+        try
+        {
+            MigrateLegacyTopFolder("roms", "ROMs");
+            MigrateLegacyTopFolder("saves", "Saves");
+
+            if (Directory.Exists(SavesDir))
+            {
+                foreach (string gameSaveDir in Directory.EnumerateDirectories(SavesDir))
+                {
+                    string gameId = Path.GetFileName(gameSaveDir);
+                    if (string.IsNullOrWhiteSpace(gameId) || gameId.StartsWith('.')) continue;
+
+                    string legacyMemcard = Path.Combine(gameSaveDir, "memcard");
+                    if (Directory.Exists(legacyMemcard))
+                    {
+                        MoveDirectoryContentsNonDestructive(legacyMemcard, gameSaveDir);
+                        DeleteDirectoryIfEmptyTree(legacyMemcard);
+                    }
+
+                    string legacyOrigin = Path.Combine(gameSaveDir, "save_origin.json");
+                    if (File.Exists(legacyOrigin))
+                    {
+                        string newOrigin = GetSaveOriginPath(gameId);
+                        Directory.CreateDirectory(Path.GetDirectoryName(newOrigin)!);
+                        if (!File.Exists(newOrigin))
+                        {
+                            File.Move(legacyOrigin, newOrigin);
+                        }
+                        else
+                        {
+                            try { File.Delete(legacyOrigin); } catch { }
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private void MigrateLegacyTopFolder(string legacyName, string targetName)
+    {
+        string targetPath = Path.Combine(RootDir, targetName);
+        if (OperatingSystem.IsLinux())
+        {
+            string legacyPath = Path.Combine(RootDir, legacyName);
+            if (!Directory.Exists(legacyPath)) return;
+
+            if (!Directory.Exists(targetPath))
+            {
+                Directory.Move(legacyPath, targetPath);
+            }
+            else
+            {
+                MoveDirectoryContentsNonDestructive(legacyPath, targetPath);
+                DeleteDirectoryIfEmptyTree(legacyPath);
+            }
+            return;
+        }
+
+        // Windows filesystem is case-insensitive: normalize exact folder casing via a two-step rename.
+        foreach (string existing in Directory.EnumerateDirectories(RootDir))
+        {
+            string existingName = Path.GetFileName(existing);
+            if (string.Equals(existingName, targetName, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(existingName, targetName, StringComparison.Ordinal))
+            {
+                string tmp = Path.Combine(RootDir, $".tmp_{legacyName}_case_{Guid.NewGuid():N}");
+                Directory.Move(existing, tmp);
+                Directory.Move(tmp, targetPath);
+                break;
+            }
+        }
+    }
+
+    private static void MoveDirectoryContentsNonDestructive(string srcDir, string dstDir)
+    {
+        Directory.CreateDirectory(dstDir);
+        foreach (string file in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(srcDir, file);
+            string dest = Path.Combine(dstDir, rel);
+            string? parent = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            if (!File.Exists(dest))
+            {
+                File.Move(file, dest);
+            }
+            else if (File.GetLastWriteTimeUtc(file) > File.GetLastWriteTimeUtc(dest))
+            {
+                File.Copy(file, dest, overwrite: true);
+                File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(file));
+                try { File.Delete(file); } catch { }
+            }
+            else
+            {
+                try { File.Delete(file); } catch { }
+            }
+        }
+    }
+
+    private static void DeleteDirectoryIfEmptyTree(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        foreach (string sub in Directory.EnumerateDirectories(dir))
+        {
+            DeleteDirectoryIfEmptyTree(sub);
+        }
+        if (!Directory.EnumerateFileSystemEntries(dir).Any())
+        {
+            try { Directory.Delete(dir); } catch { }
+        }
     }
 
     public PlaySettings LoadSettings()
@@ -106,6 +233,10 @@ public sealed class HandheldStorageManager
                             loaded.HttpPort = GolemSyncDefaults.DefaultPlayPort;
                         if (loaded.ManualBuildPort <= 0)
                             loaded.ManualBuildPort = GolemSyncDefaults.DefaultBuildPort;
+                        if (string.IsNullOrWhiteSpace(loaded.UpdateGitHubRepo))
+                            loaded.UpdateGitHubRepo = "sheeshfr-mods/golem";
+                        if (string.IsNullOrWhiteSpace(loaded.UpdateReleaseTag))
+                            loaded.UpdateReleaseTag = "golem-play-v0.1.0-beta";
                         Settings = loaded;
                         return loaded;
                     }
@@ -155,10 +286,38 @@ public sealed class HandheldStorageManager
         return 0;
     }
 
+    public UpdateStateRecord LoadUpdateState()
+    {
+        lock (_gate)
+        {
+            if (File.Exists(UpdateStatePath))
+            {
+                try
+                {
+                    var loaded = JsonSerializer.Deserialize<UpdateStateRecord>(File.ReadAllText(UpdateStatePath), GolemSyncDefaults.JsonOptions);
+                    if (loaded is not null) return loaded;
+                }
+                catch
+                {
+                }
+            }
+            return new UpdateStateRecord();
+        }
+    }
+
+    public void SaveUpdateState(UpdateStateRecord state)
+    {
+        lock (_gate)
+        {
+            Directory.CreateDirectory(RootDir);
+            File.WriteAllText(UpdateStatePath, JsonSerializer.Serialize(state, GolemSyncDefaults.JsonOptions));
+        }
+    }
+
     public string GetGameMemcardDir(string gameId)
     {
         string safeId = SyncPathHelper.SanitizeSegment(gameId);
-        string dir = Path.Combine(SavesDir, safeId, "memcard");
+        string dir = Path.Combine(SavesDir, safeId);
         Directory.CreateDirectory(dir);
         return dir;
     }
@@ -239,8 +398,22 @@ public sealed class HandheldStorageManager
 
             if (!string.IsNullOrWhiteSpace(req.FileName))
             {
-                string plat = SyncPathHelper.SanitizeSegment(string.IsNullOrWhiteSpace(req.Platform) ? "other" : req.Platform.ToLowerInvariant());
                 string safeName = SyncPathHelper.SanitizeSegment(Path.GetFileName(req.FileName));
+                if (!string.IsNullOrWhiteSpace(req.GameId))
+                {
+                    string safeGame = SyncPathHelper.SanitizeSegment(req.GameId);
+                    string gameCandidate = Path.Combine(RomsDir, safeGame, safeName);
+                    if (File.Exists(gameCandidate))
+                    {
+                        string actualSha = SyncPathHelper.ComputeSha256(gameCandidate);
+                        if (string.IsNullOrWhiteSpace(req.Sha256) || string.Equals(actualSha, req.Sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new RomCheckResponse { Exists = true, StoredPath = gameCandidate, Sha256 = actualSha };
+                        }
+                    }
+                }
+
+                string plat = SyncPathHelper.SanitizeSegment(string.IsNullOrWhiteSpace(req.Platform) ? "other" : req.Platform.ToLowerInvariant());
                 string candidate = Path.Combine(RomsDir, plat, safeName);
                 if (File.Exists(candidate))
                 {
@@ -261,15 +434,20 @@ public sealed class HandheldStorageManager
         string platform,
         string fileName,
         string? expectedSha256,
+        string? gameId = null,
         CancellationToken ct = default)
     {
         string safePlatform = SyncPathHelper.SanitizeSegment(string.IsNullOrWhiteSpace(platform) ? "other" : platform.ToLowerInvariant());
         string safeFile = SyncPathHelper.SanitizeSegment(Path.GetFileName(fileName), "rom.bin");
-        string platDir = Path.Combine(RomsDir, safePlatform);
-        Directory.CreateDirectory(platDir);
+        string derivedGame = !string.IsNullOrWhiteSpace(gameId)
+            ? gameId
+            : SyncPathHelper.SlugifyGameId(Path.GetFileNameWithoutExtension(safeFile));
+        string safeGameFolder = SyncPathHelper.SanitizeSegment(derivedGame, safePlatform);
+        string gameRomDir = Path.Combine(RomsDir, safeGameFolder);
+        Directory.CreateDirectory(gameRomDir);
 
-        string destPath = Path.Combine(platDir, safeFile);
-        string tmpPath = Path.Combine(platDir, $".tmp_{Guid.NewGuid():N}_{safeFile}");
+        string destPath = Path.Combine(gameRomDir, safeFile);
+        string tmpPath = Path.Combine(gameRomDir, $".tmp_{Guid.NewGuid():N}_{safeFile}");
 
         try
         {
@@ -293,6 +471,7 @@ public sealed class HandheldStorageManager
 
             var entry = new RomVaultEntry
             {
+                GameId = safeGameFolder,
                 Platform = safePlatform,
                 FileName = safeFile,
                 RelativePath = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(RomsDir, destPath)),
@@ -335,6 +514,27 @@ public sealed class HandheldStorageManager
                     string abs = SyncPathHelper.GetSafeSubPath(RomsDir, match.RelativePath);
                     if (File.Exists(abs)) return abs;
                 }
+            }
+
+            string gameFolder = SyncPathHelper.SanitizeSegment(
+                !string.IsNullOrWhiteSpace(manifest.GameId)
+                    ? manifest.GameId
+                    : SyncPathHelper.SlugifyGameId(manifest.GameTitle));
+
+            if (!string.IsNullOrWhiteSpace(manifest.RomFileName))
+            {
+                string romName = Path.GetFileName(manifest.RomFileName);
+                string byGameExact = Path.Combine(RomsDir, gameFolder, romName);
+                if (File.Exists(byGameExact)) return byGameExact;
+            }
+
+            string gameRomDir = Path.Combine(RomsDir, gameFolder);
+            if (Directory.Exists(gameRomDir))
+            {
+                string? manualDrop = Directory.EnumerateFiles(gameRomDir, "*", SearchOption.TopDirectoryOnly)
+                    .Where(f => !Path.GetFileName(f).StartsWith('.') && SyncPathHelper.IsRetailMediaFile(f))
+                    .FirstOrDefault();
+                if (manualDrop is not null) return manualDrop;
             }
 
             if (!string.IsNullOrWhiteSpace(manifest.RomFileName))
@@ -741,7 +941,7 @@ public sealed class HandheldStorageManager
     }
 
     private string GetSaveOriginPath(string gameId)
-        => Path.Combine(SavesDir, SyncPathHelper.SanitizeSegment(gameId), "save_origin.json");
+        => Path.Combine(SettingsDir, SyncPathHelper.SanitizeSegment(gameId), "save_origin.json");
 
     private SaveOriginStore LoadSaveOriginsLocked(string gameId)
     {

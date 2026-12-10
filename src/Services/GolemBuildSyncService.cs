@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using DecompObserver.Models;
 using Golem.Sync;
 
@@ -43,7 +44,9 @@ public sealed class GolemBuildSyncService : IDisposable
             BuildCatalog,
             ResolveArtworkPath,
             BuildRcZipForDownloadAsync,
-            ResolveRomForDownload);
+            ResolveRomForDownload,
+            ResolvePlayUpdateManifest,
+            ResolvePlayUpdatePackage);
 
         _discovery = new LanDiscoveryService(BuildAnnouncement);
 
@@ -463,6 +466,51 @@ public sealed class GolemBuildSyncService : IDisposable
             SavedPath = destZip,
             Message = $"Saved & unpacked bug bundle '{Path.GetFileName(destZip)}' for {gameTitle}."
         };
+    }
+
+    private PlayUpdateManifest? ResolvePlayUpdateManifest()
+    {
+        try
+        {
+            string exportsDir = Path.Combine(_registry.GolemRoot, "exports");
+            string manifestPath = Path.Combine(exportsDir, "golem-play-manifest.json");
+            if (!File.Exists(manifestPath)) return null;
+            return JsonSerializer.Deserialize<PlayUpdateManifest>(File.ReadAllText(manifestPath), GolemSyncDefaults.JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? ResolvePlayUpdatePackage(string rid)
+    {
+        try
+        {
+            string exportsDir = Path.Combine(_registry.GolemRoot, "exports");
+            if (!Directory.Exists(exportsDir)) return null;
+
+            PlayUpdateManifest? manifest = ResolvePlayUpdateManifest();
+            bool isWin = string.Equals(rid, "win-x64", StringComparison.OrdinalIgnoreCase);
+            bool isLinux = string.Equals(rid, "linux-x64", StringComparison.OrdinalIgnoreCase);
+            if (!isWin && !isLinux) return null;
+
+            string? assetName = isWin ? manifest?.WindowsAssetName : manifest?.LinuxAssetName;
+            if (!string.IsNullOrWhiteSpace(assetName))
+            {
+                string exact = Path.Combine(exportsDir, Path.GetFileName(assetName));
+                if (File.Exists(exact)) return exact;
+            }
+
+            string pattern = isWin ? "GolemPlay-*-win-x64.zip" : "GolemPlay-*-linux-x64.tar.gz";
+            return Directory.EnumerateFiles(exportsDir, pattern, SearchOption.TopDirectoryOnly)
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public void Dispose()

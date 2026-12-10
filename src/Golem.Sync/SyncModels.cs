@@ -174,6 +174,7 @@ public sealed class InstalledGameState
 
 public sealed class RomCheckRequest
 {
+    public string GameId { get; set; } = "";
     public string Platform { get; set; } = "";
     public string FileName { get; set; } = "";
     public string Sha256 { get; set; } = "";
@@ -189,6 +190,7 @@ public sealed class RomCheckResponse
 
 public sealed class RomVaultEntry
 {
+    public string GameId { get; set; } = "";
     public string Platform { get; set; } = "";
     public string FileName { get; set; } = "";
     public string RelativePath { get; set; } = "";
@@ -280,6 +282,38 @@ public sealed class TransferProgress
     public long BytesTransferred { get; set; }
     public long TotalBytes { get; set; }
     public double Percentage => TotalBytes > 0 ? Math.Clamp(BytesTransferred * 100.0 / TotalBytes, 0.0, 100.0) : 0.0;
+}
+
+public sealed class PlayUpdateManifest
+{
+    public string Version { get; set; } = "";
+    public string BuildId { get; set; } = "";
+    public string BuildUtc { get; set; } = "";
+    public string Tag { get; set; } = "";
+    public string LinuxAssetName { get; set; } = "";
+    public string LinuxSha256 { get; set; } = "";
+    public long LinuxSizeBytes { get; set; }
+    public string WindowsAssetName { get; set; } = "";
+    public string WindowsSha256 { get; set; } = "";
+    public long WindowsSizeBytes { get; set; }
+    public string Notes { get; set; } = "";
+}
+
+public sealed class LocalBuildInfo
+{
+    public string Version { get; set; } = "";
+    public string BuildId { get; set; } = "";
+    public string BuildUtc { get; set; } = "";
+    public string Tag { get; set; } = "";
+}
+
+public sealed class UpdateStateRecord
+{
+    public string LastInstalledBuildId { get; set; } = "";
+    public string LastAttemptedBuildId { get; set; } = "";
+    public string LastAttemptUtc { get; set; } = "";
+    public string LastCheckUtc { get; set; } = "";
+    public string LastSource { get; set; } = "";
 }
 
 public static class SyncPathHelper

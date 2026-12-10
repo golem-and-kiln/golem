@@ -24,6 +24,8 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     private readonly Func<string, string, string?>? _buildArtworkResolver;
     private readonly Func<string, CancellationToken, Task<string?>>? _buildRcZipProvider;
     private readonly Func<string, (string Path, string FileName, string Platform, string Sha256)?>? _buildRomResolver;
+    private readonly Func<PlayUpdateManifest?>? _buildPlayUpdateManifestProvider;
+    private readonly Func<string, string?>? _buildPlayUpdatePackageResolver;
     private WebApplication? _app;
     private bool _disposed;
 
@@ -40,7 +42,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         int port,
         Func<PeerAnnouncement> infoFactory,
         HandheldStorageManager playStorage)
-        => new("play", port, infoFactory, playStorage, null, null, null, null, null, null);
+        => new("play", port, infoFactory, playStorage, null, null, null, null, null, null, null, null);
 
     public static GolemSyncServer CreateBuildServer(
         int port,
@@ -50,8 +52,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         Func<List<CatalogGameItem>>? buildCatalogProvider = null,
         Func<string, string, string?>? buildArtworkResolver = null,
         Func<string, CancellationToken, Task<string?>>? buildRcZipProvider = null,
-        Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver = null)
-        => new("build", port, infoFactory, null, buildSaveResolver, buildBugHandler, buildCatalogProvider, buildArtworkResolver, buildRcZipProvider, buildRomResolver);
+        Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver = null,
+        Func<PlayUpdateManifest?>? buildPlayUpdateManifestProvider = null,
+        Func<string, string?>? buildPlayUpdatePackageResolver = null)
+        => new("build", port, infoFactory, null, buildSaveResolver, buildBugHandler, buildCatalogProvider, buildArtworkResolver, buildRcZipProvider, buildRomResolver, buildPlayUpdateManifestProvider, buildPlayUpdatePackageResolver);
 
     private GolemSyncServer(
         string role,
@@ -63,7 +67,9 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         Func<List<CatalogGameItem>>? buildCatalogProvider,
         Func<string, string, string?>? buildArtworkResolver,
         Func<string, CancellationToken, Task<string?>>? buildRcZipProvider,
-        Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver)
+        Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver,
+        Func<PlayUpdateManifest?>? buildPlayUpdateManifestProvider,
+        Func<string, string?>? buildPlayUpdatePackageResolver)
     {
         _role = role;
         _port = port;
@@ -75,6 +81,8 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         _buildArtworkResolver = buildArtworkResolver;
         _buildRcZipProvider = buildRcZipProvider;
         _buildRomResolver = buildRomResolver;
+        _buildPlayUpdateManifestProvider = buildPlayUpdateManifestProvider;
+        _buildPlayUpdatePackageResolver = buildPlayUpdatePackageResolver;
     }
 
     public async Task StartAsync(CancellationToken ct = default)
@@ -160,6 +168,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             string fileName = WebUtility.UrlDecode(ctx.Request.Headers["X-Golem-Filename"].FirstOrDefault() ?? "");
             string sha256 = ctx.Request.Headers["X-Golem-Sha256"].FirstOrDefault() ?? "";
             string platform = ctx.Request.Headers["X-Golem-Platform"].FirstOrDefault() ?? "other";
+            string gameId = ctx.Request.Headers["X-Golem-Game-Id"].FirstOrDefault() ?? "";
 
             if (string.IsNullOrWhiteSpace(fileName))
             {
@@ -167,7 +176,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             }
 
             ActivityLog?.Invoke($"Receiving ROM '{fileName}' ({platform})...");
-            RomVaultEntry entry = await storage.ReceiveRomStreamAsync(ctx.Request.Body, platform, fileName, sha256, ct).ConfigureAwait(false);
+            RomVaultEntry entry = await storage.ReceiveRomStreamAsync(ctx.Request.Body, platform, fileName, sha256, gameId, ct).ConfigureAwait(false);
             ActivityLog?.Invoke($"Stored ROM '{entry.FileName}' ({SyncPathHelper.FormatBytes(entry.SizeBytes)}).");
             LibraryChanged?.Invoke();
             return Results.Json(entry, GolemSyncDefaults.JsonOptions);
@@ -394,6 +403,31 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             ActivityLog?.Invoke($"Bug bundle for {res.GameTitle}: {res.Message}");
             BugBundleReceived?.Invoke(res);
             return Results.Json(res, GolemSyncDefaults.JsonOptions);
+        });
+
+        app.MapGet("/api/golem-play/manifest", () =>
+        {
+            PlayUpdateManifest? manifest = _buildPlayUpdateManifestProvider?.Invoke();
+            return manifest is null
+                ? Results.NotFound(new { error = "No Golem Play update manifest published on this Build PC." })
+                : Results.Json(manifest, GolemSyncDefaults.JsonOptions);
+        });
+
+        app.MapGet("/api/golem-play/package/{rid}", async (HttpContext ctx, string rid, CancellationToken ct) =>
+        {
+            string? pkgPath = _buildPlayUpdatePackageResolver?.Invoke(rid);
+            if (string.IsNullOrWhiteSpace(pkgPath) || !File.Exists(pkgPath))
+            {
+                return Results.NotFound(new { error = $"No Golem Play package available for '{rid}'." });
+            }
+
+            ctx.Response.ContentType = pkgPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                ? "application/zip"
+                : "application/gzip";
+            ctx.Response.ContentLength = new FileInfo(pkgPath).Length;
+            await using var fs = new FileStream(pkgPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 128, useAsync: true);
+            await fs.CopyToAsync(ctx.Response.Body, ct).ConfigureAwait(false);
+            return Results.Empty;
         });
     }
 

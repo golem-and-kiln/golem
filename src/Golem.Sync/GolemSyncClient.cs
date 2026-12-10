@@ -59,6 +59,7 @@ public sealed class GolemSyncClient : IDisposable
         string romPath,
         string platform,
         IProgress<TransferProgress>? progress = null,
+        string? gameId = null,
         CancellationToken ct = default)
     {
         if (!File.Exists(romPath))
@@ -72,6 +73,7 @@ public sealed class GolemSyncClient : IDisposable
         string checkUrl = $"{BuildBaseUrl(host, port)}/api/roms/check";
         var checkReq = new RomCheckRequest
         {
+            GameId = gameId ?? "",
             Platform = platform,
             FileName = fileName,
             Sha256 = sha256,
@@ -95,6 +97,10 @@ public sealed class GolemSyncClient : IDisposable
         req.Headers.Add("X-Golem-Filename", WebUtility.UrlEncode(fileName));
         req.Headers.Add("X-Golem-Sha256", sha256);
         req.Headers.Add("X-Golem-Platform", platform);
+        if (!string.IsNullOrWhiteSpace(gameId))
+        {
+            req.Headers.Add("X-Golem-Game-Id", gameId);
+        }
 
         await using var fs = new FileStream(romPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 256, useAsync: true);
         req.Content = new ProgressStreamContent(fs, "Uploading ROM", fileName, size, progress);

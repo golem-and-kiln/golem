@@ -88,8 +88,60 @@
       </Grid>
     </Border>
 
-    <!-- Row 1: Main Centered Workspace (No Left Sidebar) -->
-    <Grid Grid.Row="1">
+    <!-- Row 1: Update Banner + Main Centered Workspace (No Left Sidebar) -->
+    <Grid Grid.Row="1" RowDefinitions="Auto,*">
+
+      <Border x:Name="UpdateBanner"
+              Grid.Row="0"
+              Background="#172554"
+              BorderBrush="#3B82F6"
+              BorderThickness="0,0,0,1"
+              Padding="20,9"
+              IsVisible="False">
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+            <Border x:Name="UpdateBannerPill" Background="#1D4ED8" CornerRadius="5" Padding="8,2" VerticalAlignment="Center">
+              <TextBlock x:Name="UpdateBannerBadgeText" Text="UPDATE" FontSize="10" FontWeight="ExtraBold" Foreground="#EFF6FF" />
+            </Border>
+            <TextBlock x:Name="UpdateBannerText"
+                       Text="Checking for Golem Play updates..."
+                       FontSize="12.5"
+                       FontWeight="SemiBold"
+                       Foreground="#F8FAFC"
+                       VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+          <ProgressBar x:Name="UpdateBannerProgress"
+                       Grid.Column="1"
+                       Width="150"
+                       Height="6"
+                       Minimum="0"
+                       Maximum="100"
+                       Margin="12,0"
+                       VerticalAlignment="Center"
+                       Foreground="#60A5FA"
+                       Background="#1E3A8A"
+                       IsVisible="False" />
+          <Button x:Name="BannerInstallUpdateBtn"
+                  Grid.Column="2"
+                  Classes="primaryActionBtn"
+                  Padding="12,5"
+                  FontSize="11.5"
+                  Margin="0,0,8,0"
+                  Content="Install &amp; Restart"
+                  IsVisible="False"
+                  Click="OnInstallUpdateClicked" />
+          <Button x:Name="BannerDismissBtn"
+                  Grid.Column="3"
+                  Classes="secondaryActionBtn"
+                  Padding="10,5"
+                  FontSize="11.5"
+                  Content="Dismiss"
+                  Click="OnDismissUpdateBannerClicked" />
+        </Grid>
+      </Border>
+
+      <Grid Grid.Row="1">
 
       <!-- VIEW 0: LIBRARY (Centered Cover-Art Grid, Default First Load View) -->
       <ScrollViewer x:Name="LibraryView" IsVisible="True" VerticalScrollBarVisibility="Auto">
@@ -589,8 +641,41 @@
               <Button Classes="primaryActionBtn" Content="Save Settings" HorizontalAlignment="Left" Click="OnSaveSettingsClicked" />
             </StackPanel>
           </Border>
+
+          <Border Background="#12141B" BorderBrush="#232734" BorderThickness="1" CornerRadius="10" Padding="18">
+            <StackPanel Spacing="12">
+              <TextBlock Text="APP UPDATES (AUTO-UPDATE ON LAUNCH)" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="2">
+                  <TextBlock Text="Auto-check &amp; install updates on launch" FontSize="15" FontWeight="Bold" Foreground="#F8FAFC" />
+                  <TextBlock Text="Checks LAN Golem Build &amp; GitHub Releases (golem-play-beta) at startup and updates app binaries automatically without touching ROMs, Saves, or Controls." FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap" />
+                </StackPanel>
+                <ToggleSwitch x:Name="AutoUpdateToggle"
+                              Grid.Column="1"
+                              OnContent="ON"
+                              OffContent="OFF"
+                              IsCheckedChanged="OnAutoUpdateToggled" />
+              </Grid>
+              <TextBlock x:Name="UpdateVersionText" Text="Installed Version: ..." FontSize="12" Foreground="#CBD5E1" />
+              <TextBlock x:Name="UpdateTokenStatusText" Text="GitHub Token: checking..." FontSize="12" Foreground="#94A3B8" />
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button x:Name="CheckUpdatesBtn"
+                        Classes="secondaryActionBtn"
+                        Content="Check for Updates"
+                        Click="OnCheckUpdatesClicked" />
+                <Button x:Name="InstallUpdateBtn"
+                        Classes="primaryActionBtn"
+                        Content="Install Update &amp; Restart"
+                        IsVisible="False"
+                        Click="OnInstallUpdateClicked" />
+              </StackPanel>
+              <TextBlock x:Name="UpdateStatusText" Text="Idle." FontSize="12" Foreground="#94A3B8" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
         </StackPanel>
       </ScrollViewer>
+
+      </Grid>
 
     </Grid>
 
