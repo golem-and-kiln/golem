@@ -63,6 +63,7 @@ public partial class MainWindow : Window
     private string? _probedManualHost;
     private (string Host, int Port, string Label)? _lastWorkingBuildTarget;
     private bool _catalogViaReversePush;
+    private readonly Stack<int> _pageHistory = new();
     private readonly object _pendingReqLock = new();
     private readonly List<HandheldPendingRequest> _pendingRequests = [];
     private readonly ConcurrentDictionary<string, TaskCompletionSource<HandheldTransferStatusUpdate>> _pendingTransferWaiters = new(StringComparer.OrdinalIgnoreCase);
@@ -148,7 +149,7 @@ public partial class MainWindow : Window
     {
         Alias = _storage.Settings.DeviceAlias,
         Role = "play",
-        HttpPort = _storage.Settings.HttpPort,
+        HttpPort = _server?.IsRunning == true ? _server.ListenPort : _storage.Settings.HttpPort,
         DeveloperMode = _storage.Settings.DeveloperMode,
         FreeSpaceBytes = _storage.GetFreeSpaceBytes()
     };
@@ -164,7 +165,8 @@ public partial class MainWindow : Window
             LanStatusBadge.Background = Brush.Parse("#132A1F");
             LanStatusBadge.BorderBrush = Brush.Parse("#16A34A");
             LanStatusBadgeText.Foreground = Brush.Parse("#86EFAC");
-            LanStatusBadgeText.Text = "LAN Ready";
+            LanStatusBadgeText.Text = $"LAN Ready (port {_storage.Settings.HttpPort})";
+            ConnectionDetailText.Text = $"Listener: active on port {_storage.Settings.HttpPort} · Mode: Headless Preview";
             SetStatus($"HTTP listener active (port {_storage.Settings.HttpPort}).");
             return;
         }
@@ -182,7 +184,7 @@ public partial class MainWindow : Window
 
         UpdateLanStatusBadge();
         SetStatus(_server?.IsRunning == true
-            ? $"HTTP listener active (port {_storage.Settings.HttpPort})."
+            ? $"HTTP listener active (port {_server.ListenPort})."
             : $"HTTP listener error: {_server?.LastError}");
 
         UpdatePeersUi();
@@ -286,7 +288,7 @@ public partial class MainWindow : Window
         bool hasLibraryGames = _games.Count > 0;
         LibrarySection.IsVisible = hasLibraryGames;
         LibraryDownloadsDivider.IsVisible = hasLibraryGames;
-        DownloadsHeaderStack.Margin = hasLibraryGames ? new Thickness(0) : new Thickness(0, 0, 330, 0);
+        DownloadsHeaderStack.Margin = hasLibraryGames ? new Thickness(0) : new Thickness(0, 0, 380, 0);
 
         LibraryCountText.Text = _games.Count == 1 ? "1 game" : $"{_games.Count} games";
         LibraryFilterEmptyText.IsVisible = hasLibraryGames && filtered.Count == 0;
@@ -895,6 +897,7 @@ public partial class MainWindow : Window
             }
 
             SetStatus($"Catalog ready ({_catalog.Count} available on {workingTarget.Label}).");
+            UpdateLanStatusBadge();
             RenderLibraryCards();
             RenderDownloadsCards();
 
@@ -1010,6 +1013,7 @@ public partial class MainWindow : Window
         }
 
         UpdatePeersUi();
+        UpdateLanStatusBadge();
         SetStatus($"Catalog ready ({_catalog.Count} pushed by {label}).");
         RenderLibraryCards();
         RenderDownloadsCards();
@@ -1499,15 +1503,22 @@ public partial class MainWindow : Window
         }
     }
 
-    private void SwitchPage(int page)
+    private void SwitchPage(int page, bool pushHistory = true)
     {
+        if (page == PageLibrary)
+        {
+            _pageHistory.Clear();
+        }
+        else if (pushHistory && _activePage != page)
+        {
+            _pageHistory.Push(_activePage);
+        }
+
         _activePage = page;
         LibraryView.IsVisible = page == PageLibrary;
         SettingsView.IsVisible = page == PageSettings;
         DetailView.IsVisible = page == PageDetail;
-
-        StyleTab(TabLibraryBtn, page is PageLibrary or PageDetail);
-        StyleTab(TabSettingsBtn, page == PageSettings);
+        UniversalBackBtn.IsVisible = page != PageLibrary;
     }
 
     private static void StyleTab(Button btn, bool active)
@@ -1516,6 +1527,19 @@ public partial class MainWindow : Window
         btn.BorderBrush = Brush.Parse(active ? "#3B82F6" : "#252836");
         btn.Foreground = Brush.Parse(active ? "#FFFFFF" : "#94A3B8");
     }
+
+    private void NavigateBack()
+    {
+        int target = _pageHistory.Count > 0 ? _pageHistory.Pop() : PageLibrary;
+        if (target == PageLibrary)
+        {
+            RefreshLibrary();
+        }
+        SwitchPage(target, pushHistory: false);
+    }
+
+    private void OnUniversalBackClicked(object? sender, RoutedEventArgs e)
+        => NavigateBack();
 
     private void OnTabLibraryClicked(object? sender, RoutedEventArgs e)
     {
@@ -1529,6 +1553,8 @@ public partial class MainWindow : Window
 
     private void OnTabSettingsClicked(object? sender, RoutedEventArgs e)
     {
+        UpdateLanStatusBadge();
+        UpdatePeersUi();
         SwitchPage(PageSettings);
         if (_availableProtonReleases.Count == 0 && !_headlessRender)
         {
@@ -1537,20 +1563,47 @@ public partial class MainWindow : Window
     }
 
     private void OnBackToLibraryClicked(object? sender, RoutedEventArgs e)
-    {
-        RefreshLibrary();
-        SwitchPage(PageLibrary);
-    }
+        => NavigateBack();
 
     private void OnSubTabInfoClicked(object? sender, RoutedEventArgs e) => SwitchDetailSubTab(DetailTabInfo);
     private void OnSubTabControlsClicked(object? sender, RoutedEventArgs e) => SwitchDetailSubTab(DetailTabControls);
     private void OnSubTabSavesClicked(object? sender, RoutedEventArgs e) => SwitchDetailSubTab(DetailTabSaves);
 
-    private void OnRefreshClicked(object? sender, RoutedEventArgs e)
+    private async void OnRefreshClicked(object? sender, RoutedEventArgs e)
     {
+        if (_server is not null && !_server.IsRunning && !_headlessRender)
+        {
+            await _server.StartAsync();
+            UpdateLanStatusBadge();
+            if (_discovery is not null)
+            {
+                _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
+            }
+        }
         RefreshLibrary();
         _ = SyncMissingArtAndMetaFromBuildAsync();
-        _ = LoadCatalogAsync();
+        _ = LoadCatalogAsync(forceRefresh: true);
+    }
+
+    private async void OnRetryLanClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_server is not null && !_headlessRender)
+        {
+            if (!_server.IsRunning)
+            {
+                await _server.StartAsync();
+            }
+            UpdateLanStatusBadge();
+            SetStatus(_server.IsRunning
+                ? $"HTTP listener active (port {_server.ListenPort}). Refreshing LAN..."
+                : $"HTTP listener error: {_server.LastError}");
+        }
+        if (_discovery is not null)
+        {
+            _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
+        }
+        UpdatePeersUi();
+        _ = LoadCatalogAsync(forceRefresh: true);
     }
 
     private void OnLibraryFilterChanged(object? sender, TextChangedEventArgs e)
@@ -2141,10 +2194,19 @@ public partial class MainWindow : Window
     private void UpdateLanStatusBadge()
     {
         bool ok = _server?.IsRunning == true;
+        int port = _server is not null ? _server.ListenPort : _storage.Settings.HttpPort;
         LanStatusBadge.Background = Brush.Parse(ok ? "#132A1F" : "#3B1219");
         LanStatusBadge.BorderBrush = Brush.Parse(ok ? "#16A34A" : "#EF4444");
         LanStatusBadgeText.Foreground = Brush.Parse(ok ? "#86EFAC" : "#FCA5A5");
-        LanStatusBadgeText.Text = ok ? "LAN Ready" : "LAN Offline";
+        LanStatusBadgeText.Text = ok ? $"LAN Ready (port {port})" : "LAN Offline";
+
+        string localIp = LanDiscoveryService.GetPrimaryLocalIp();
+        string transport = _catalogViaReversePush
+            ? "Reverse Push (PC -> Handheld)"
+            : (_catalog.Count > 0 ? "Direct LAN" : "Waiting for PC");
+        ConnectionDetailText.Text = ok
+            ? $"Handheld IP: {localIp}:{port} · Catalog Transport: {transport} · Build: {_currentBuild.BuildId}"
+            : $"Listener failed on port {_storage.Settings.HttpPort}: {_server?.LastError ?? "unknown error"} · Tap Reconnect / Retry LAN";
     }
 
     private void UpdatePeersUi()
@@ -2857,13 +2919,9 @@ public partial class MainWindow : Window
                 }
                 return;
             case GamepadNavAction.Back:
-                if (_activePage == PageDetail)
+                if (_activePage != PageLibrary)
                 {
-                    SwitchPage(PageLibrary);
-                }
-                else if (_activePage != PageLibrary)
-                {
-                    SwitchPage(PageLibrary);
+                    NavigateBack();
                 }
                 return;
             case GamepadNavAction.Confirm:

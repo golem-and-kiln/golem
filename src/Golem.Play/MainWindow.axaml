@@ -11,108 +11,6 @@
 
   <Grid RowDefinitions="Auto,*">
 
-    <!-- Row 0: Top Header Bar (Library [default] | Settings) -->
-    <Border Grid.Row="0"
-            Background="#12141B"
-            BorderBrush="#242733"
-            BorderThickness="0,0,0,1"
-            Padding="20,12">
-      <Grid ColumnDefinitions="*,Auto,*">
-        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-          <Image Source="avares://Golem.Play/Assets/golem-icon.png"
-                 Width="32"
-                 Height="32"
-                 Stretch="Uniform"
-                 RenderOptions.BitmapInterpolationMode="HighQuality" />
-          <StackPanel Spacing="2" VerticalAlignment="Center">
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <TextBlock Text="GOLEM PLAY"
-                         FontSize="17"
-                         FontWeight="ExtraBold"
-                         Foreground="#F8FAFC"
-                         LetterSpacing="0.5" />
-              <Border x:Name="DevModeBadge"
-                      Background="#422006"
-                      BorderBrush="#F59E0B"
-                      BorderThickness="1"
-                      CornerRadius="5"
-                      Padding="7,1"
-                      IsVisible="False">
-                <TextBlock Text="DEV MODE"
-                           FontSize="10"
-                           FontWeight="Bold"
-                           Foreground="#FCD34D" />
-              </Border>
-            </StackPanel>
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <TextBlock x:Name="StatusFooterText"
-                         Text="Starting HTTP listener..."
-                         FontSize="11.5"
-                         Foreground="#94A3B8"
-                         MaxWidth="360"
-                         TextTrimming="CharacterEllipsis"
-                         VerticalAlignment="Center" />
-              <ProgressBar x:Name="TransferProgressBar"
-                           Width="110"
-                           Height="5"
-                           Minimum="0"
-                           Maximum="100"
-                           IsVisible="False"
-                           Foreground="#3B82F6"
-                           Background="#232734"
-                           VerticalAlignment="Center" />
-            </StackPanel>
-          </StackPanel>
-        </StackPanel>
-
-        <!-- Center Navigation: Library, Settings -->
-        <StackPanel Grid.Column="1"
-                    Orientation="Horizontal"
-                    Spacing="8"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center">
-          <Button x:Name="TabLibraryBtn"
-                  Classes="playTabBtn"
-                  Content="Library"
-                  Click="OnTabLibraryClicked" />
-          <Button x:Name="TabSettingsBtn"
-                  Classes="playTabBtn"
-                  Content="Settings"
-                  Click="OnTabSettingsClicked" />
-        </StackPanel>
-
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
-          <Border x:Name="LanStatusBadge"
-                  Background="#1E1B24"
-                  BorderBrush="#475569"
-                  BorderThickness="1"
-                  CornerRadius="999"
-                  Padding="11,4">
-            <TextBlock x:Name="LanStatusBadgeText"
-                       Text="LAN Starting..."
-                       FontSize="11.5"
-                       FontWeight="SemiBold"
-                       Foreground="#CBD5E1" />
-          </Border>
-          <Border x:Name="PcPeerBadge"
-                  Background="#1E1B24"
-                  BorderBrush="#475569"
-                  BorderThickness="1"
-                  CornerRadius="999"
-                  Padding="11,4">
-            <TextBlock x:Name="PcPeerBadgeText"
-                       Text="PC: Searching LAN..."
-                       FontSize="11.5"
-                       FontWeight="SemiBold"
-                       Foreground="#CBD5E1" />
-          </Border>
-        </StackPanel>
-      </Grid>
-    </Border>
-
-    <!-- Row 1: Update Banner + Main Centered Workspace (No Left Sidebar) -->
-    <Grid Grid.Row="1" RowDefinitions="Auto,*">
-
       <Border x:Name="UpdateBanner"
               Grid.Row="0"
               Background="#172554"
@@ -164,6 +62,25 @@
       </Border>
 
       <Grid Grid.Row="1">
+
+      <!-- Universal Back Button (matches Golem Build's TopbarBackBtn across Detail & Settings) -->
+      <Button x:Name="UniversalBackBtn"
+              Classes="secondaryActionBtn"
+              Width="36"
+              Height="36"
+              Padding="0"
+              CornerRadius="8"
+              Background="#CC141824"
+              BorderBrush="#334155"
+              HorizontalAlignment="Left"
+              VerticalAlignment="Top"
+              Margin="18,14,0,0"
+              ZIndex="50"
+              IsVisible="False"
+              ToolTip.Tip="Back"
+              Click="OnUniversalBackClicked">
+        <PathIcon Width="16" Height="16" Data="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" />
+      </Button>
 
       <!-- VIEW 0: LIBRARY + DOWNLOADS UNIFIED (Library on top, Downloads underneath; hides Library row if empty) -->
       <ScrollViewer x:Name="LibraryView" IsVisible="True" VerticalScrollBarVisibility="Auto">
@@ -254,7 +171,7 @@
 
           </StackPanel>
 
-          <!-- Top-Right Shared Filter & Refresh Controls -->
+          <!-- Top-Right Shared Filter, Refresh & Settings Gear Controls -->
           <StackPanel Orientation="Horizontal"
                       Spacing="10"
                       HorizontalAlignment="Right"
@@ -273,6 +190,17 @@
                     Padding="14,6"
                     Content="Refresh"
                     Click="OnRefreshClicked" />
+            <Button x:Name="SettingsGearBtn"
+                    Classes="secondaryActionBtn"
+                    Width="34"
+                    Height="34"
+                    Padding="0"
+                    ToolTip.Tip="Settings &amp; Connection Status"
+                    Click="OnTabSettingsClicked">
+              <PathIcon Width="16"
+                        Height="16"
+                        Data="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.07,0.94l-2.03,1.58c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z" />
+            </Button>
           </StackPanel>
         </Grid>
       </ScrollViewer>
@@ -302,16 +230,7 @@
               </Border.Background>
             </Border>
 
-            <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Margin="24,16,24,22" Spacing="16">
-              <Grid ColumnDefinitions="Auto,*">
-                <Button x:Name="DetailBackBtn"
-                        Grid.Column="0"
-                        Classes="secondaryActionBtn"
-                        Padding="12,6"
-                        Content="← Back to Library"
-                        Click="OnBackToLibraryClicked" />
-              </Grid>
-
+            <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Margin="24,60,24,22" Spacing="16">
               <Grid ColumnDefinitions="150,*,Auto">
                 <Border Grid.Column="0"
                         Width="140"
@@ -597,7 +516,83 @@
 
       <!-- VIEW 3: SETTINGS -->
       <ScrollViewer x:Name="SettingsView" IsVisible="False" VerticalScrollBarVisibility="Auto">
-        <StackPanel Spacing="14" MaxWidth="760" HorizontalAlignment="Center" Margin="24,18,24,24">
+        <StackPanel Spacing="14" MaxWidth="760" HorizontalAlignment="Center" Margin="24,58,24,24">
+          <Border Background="#12141B" BorderBrush="#232734" BorderThickness="1" CornerRadius="10" Padding="18">
+            <StackPanel Spacing="12">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Text="CONNECTION STATUS" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" VerticalAlignment="Center" />
+                <Button x:Name="RetryListenerBtn"
+                        Grid.Column="1"
+                        Classes="secondaryActionBtn"
+                        Padding="12,5"
+                        FontSize="12"
+                        Content="Reconnect / Retry LAN"
+                        Click="OnRetryLanClicked" />
+              </Grid>
+              <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border x:Name="LanStatusBadge"
+                        Background="#1E1B24"
+                        BorderBrush="#475569"
+                        BorderThickness="1"
+                        CornerRadius="999"
+                        Padding="11,4">
+                  <TextBlock x:Name="LanStatusBadgeText"
+                             Text="LAN Starting..."
+                             FontSize="11.5"
+                             FontWeight="SemiBold"
+                             Foreground="#CBD5E1" />
+                </Border>
+                <Border x:Name="PcPeerBadge"
+                        Background="#1E1B24"
+                        BorderBrush="#475569"
+                        BorderThickness="1"
+                        CornerRadius="999"
+                        Padding="11,4">
+                  <TextBlock x:Name="PcPeerBadgeText"
+                             Text="PC: Searching LAN..."
+                             FontSize="11.5"
+                             FontWeight="SemiBold"
+                             Foreground="#CBD5E1" />
+                </Border>
+                <Border x:Name="DevModeBadge"
+                        Background="#422006"
+                        BorderBrush="#F59E0B"
+                        BorderThickness="1"
+                        CornerRadius="5"
+                        Padding="7,3"
+                        IsVisible="False">
+                  <TextBlock Text="DEV MODE"
+                             FontSize="10.5"
+                             FontWeight="Bold"
+                             Foreground="#FCD34D" />
+                </Border>
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock x:Name="StatusFooterText"
+                           Text="Starting HTTP listener..."
+                           FontSize="12"
+                           Foreground="#CBD5E1"
+                           MaxWidth="560"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center" />
+                <ProgressBar x:Name="TransferProgressBar"
+                             Width="130"
+                             Height="6"
+                             Minimum="0"
+                             Maximum="100"
+                             IsVisible="False"
+                             Foreground="#3B82F6"
+                             Background="#232734"
+                             VerticalAlignment="Center" />
+              </StackPanel>
+              <TextBlock x:Name="ConnectionDetailText"
+                         Text="Listener: checking..."
+                         FontSize="11.5"
+                         Foreground="#94A3B8"
+                         TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
           <Border Background="#12141B" BorderBrush="#232734" BorderThickness="1" CornerRadius="10" Padding="18">
             <StackPanel Spacing="12">
               <TextBlock Text="HANDHELD &amp; DEVELOPER MODE" FontSize="12" FontWeight="Bold" Foreground="#94A3B8" />
@@ -738,8 +733,6 @@
       </ScrollViewer>
 
       </Grid>
-
-    </Grid>
 
     <!-- MODAL 1: VISIBLE UPDATE PROGRESS OVERLAY -->
     <Border x:Name="UpdateProgressOverlay"

@@ -16,6 +16,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 {
     private readonly string _role;
     private readonly int _port;
+    private int _boundPort;
     private readonly Func<PeerAnnouncement> _infoFactory;
     private readonly HandheldStorageManager? _playStorage;
     private readonly Func<string, SaveLocationInfo?>? _buildSaveResolver;
@@ -29,7 +30,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     private WebApplication? _app;
     private bool _disposed;
 
-    public int ListenPort => _port;
+    public int ListenPort => _boundPort > 0 ? _boundPort : _port;
     public bool IsRunning { get; private set; }
     public string? LastError { get; private set; }
 
@@ -77,6 +78,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     {
         _role = role;
         _port = port;
+        _boundPort = port;
         _infoFactory = infoFactory;
         _playStorage = playStorage;
         _buildSaveResolver = buildSaveResolver;
@@ -93,31 +95,66 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     {
         if (IsRunning || _disposed) return;
 
-        try
-        {
-            WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
-            builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(options =>
-            {
-                options.Limits.MaxRequestBodySize = null;
-                options.Limits.MinRequestBodyDataRate = null;
-                options.Limits.MinResponseDataRate = null;
-                options.Listen(IPAddress.Any, _port);
-            });
+        Environment.SetEnvironmentVariable("DOTNET_HOSTBUILDER__RELOADCONFIGONCHANGE", "false");
 
-            WebApplication app = builder.Build();
-            ConfigureRoutes(app);
-            await app.StartAsync(ct).ConfigureAwait(false);
-            _app = app;
-            IsRunning = true;
-            LastError = null;
-            ActivityLog?.Invoke($"HTTP listener started ({_role}) on port {_port}.");
-        }
-        catch (Exception ex)
+        var candidatePorts = new List<int> { _port, _port, _port, _port, _port };
+        if (_role == "play")
         {
-            LastError = ex.Message;
-            ActivityLog?.Invoke($"HTTP listener failed on port {_port}: {ex.Message}");
+            for (int p = _port + 2; p <= _port + 12; p++)
+            {
+                if (p == GolemSyncDefaults.DefaultBuildPort) continue;
+                candidatePorts.Add(p);
+            }
         }
+
+        Exception? lastEx = null;
+        for (int i = 0; i < candidatePorts.Count; i++)
+        {
+            if (_disposed || ct.IsCancellationRequested) break;
+            int candidatePort = candidatePorts[i];
+            WebApplication? app = null;
+            try
+            {
+                WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+                {
+                    ContentRootPath = AppContext.BaseDirectory
+                });
+                builder.Logging.ClearProviders();
+                builder.WebHost.ConfigureKestrel(options =>
+                {
+                    options.Limits.MaxRequestBodySize = null;
+                    options.Limits.MinRequestBodyDataRate = null;
+                    options.Limits.MinResponseDataRate = null;
+                    options.Listen(IPAddress.Any, candidatePort);
+                });
+
+                app = builder.Build();
+                ConfigureRoutes(app);
+                await app.StartAsync(ct).ConfigureAwait(false);
+                _app = app;
+                _boundPort = candidatePort;
+                IsRunning = true;
+                LastError = null;
+                ActivityLog?.Invoke($"HTTP listener started ({_role}) on port {_boundPort}.");
+                return;
+            }
+            catch (Exception ex)
+            {
+                lastEx = ex;
+                LastError = ex.Message;
+                if (app is not null)
+                {
+                    try { await app.DisposeAsync().ConfigureAwait(false); } catch { }
+                }
+                if (candidatePort == _port && i < 4)
+                {
+                    await Task.Delay(250, ct).ConfigureAwait(false);
+                }
+            }
+        }
+
+        LastError = lastEx?.Message ?? $"Failed to bind HTTP listener on port {_port}.";
+        ActivityLog?.Invoke($"HTTP listener failed on port {_port}: {LastError}");
     }
 
     private void ConfigureRoutes(WebApplication app)
@@ -127,7 +164,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             PeerAnnouncement info = _infoFactory();
             info.Protocol = GolemSyncDefaults.ProtocolId;
             info.Role = _role;
-            info.HttpPort = _port;
+            info.HttpPort = ListenPort;
             if (string.IsNullOrWhiteSpace(info.HostIp))
             {
                 info.HostIp = LanDiscoveryService.GetPrimaryLocalIp();
