@@ -3,11 +3,13 @@ id: n64-controller-rumble-pak
 title: N64 Controller & Rumble Combo Pak
 platforms: n64
 genre: Universal
-summary: Virtual N64 combo pak for N64ModernRuntime PC ports providing persistent Controller Pak memory-card saves alongside full XInput/SDL controller rumble without ever swapping paks.
+summary: Mandatory built-in standard for every N64 PC port — virtual Controller Pak + Rumble Combo Pak providing persistent controller_pak_p1.pak saves alongside full SDL rumble without swapping paks.
 tags: n64, controller-pak, rumble-pak, combo-pak, memcard, saves, haptics, pfs
 ---
 
 # N64 Controller & Rumble Combo Pak
+
+> **Built-In Standard (Auto-Included):** This capability is a **mandatory baseline requirement** automatically built into every Golem N64 PC port. It is kept here as the authoritative implementation spec and for retrofitting older N64 ports.
 
 Enable simultaneous Controller Pak saving and Rumble Pak force feedback on every connected N64 controller port (`N64ModernRuntime` + `librecomp`) so players never have to swap virtual paks or lose haptic feedback to save their game.
 

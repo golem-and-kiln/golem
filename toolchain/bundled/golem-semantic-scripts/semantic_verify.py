@@ -245,12 +245,16 @@ def parse_symbol_addrs(sym_path: Path) -> dict[str, Any]:
     func_addr_to_name: dict[int, str] = {}
     data_addr_to_name: dict[int, str] = {}
     sdk_addrs: set[int] = set()
+    func_names: set[str] = set()
+    sdk_names: set[str] = set()
     all_names: set[str] = set()
     if not sym_path.is_file():
         return {
             "func_addr_to_name": func_addr_to_name,
             "data_addr_to_name": data_addr_to_name,
             "sdk_addrs": sdk_addrs,
+            "func_names": func_names,
+            "sdk_names": sdk_names,
             "all_names": all_names,
         }
 
@@ -277,6 +281,9 @@ def parse_symbol_addrs(sym_path: Path) -> dict[str, Any]:
             sdk_addrs.add(addr)
         if "type:func" in low_rest:
             func_addr_to_name[addr] = name
+            func_names.add(name)
+            if is_sdk:
+                sdk_names.add(name)
         elif "type:data" in low_rest or not rest.strip() or rest.strip().startswith("//"):
             data_addr_to_name[addr] = name
 
@@ -284,6 +291,8 @@ def parse_symbol_addrs(sym_path: Path) -> dict[str, Any]:
         "func_addr_to_name": func_addr_to_name,
         "data_addr_to_name": data_addr_to_name,
         "sdk_addrs": sdk_addrs,
+        "func_names": func_names,
+        "sdk_names": sdk_names,
         "all_names": all_names,
     }
 
@@ -905,6 +914,7 @@ def main() -> int:
     catalog = load_json_if(catalog_path)
     cat_funcs: dict[str, dict[str, Any]] = {}
     cat_by_addr: dict[int, dict[str, Any]] = {}
+    cat_entries: list[tuple[str, int | None, int]] = []
     if isinstance(catalog.get("functions"), list):
         for entry in catalog["functions"]:
             if not isinstance(entry, dict) or not entry.get("name"):
@@ -918,9 +928,12 @@ def main() -> int:
                     addr_val = None
             if addr_val is not None and text_end > text_start and not (text_start <= addr_val < text_end):
                 continue
-            cat_funcs[str(entry["name"])] = entry
+            cname = str(entry["name"])
+            csize = int(entry.get("size", 0) or 0)
+            cat_funcs[cname] = entry
             if addr_val is not None:
                 cat_by_addr[addr_val] = entry
+            cat_entries.append((cname, addr_val, csize))
 
     func_map = sym_info["func_addr_to_name"]
     name_to_addr = {n: a for a, n in func_map.items()}
@@ -1027,28 +1040,53 @@ def main() -> int:
         })
 
     # Totals & SDK quarantine accounting
-    total_funcs = max(baseline["total_functions"], len(cat_by_addr)) if cat_by_addr else baseline["total_functions"]
     total_data = baseline["total_data"]
-    sdk_syms = len(sym_info["sdk_addrs"])
-    named_funcs = sum(1 for n in func_map.values() if not AUTO_FUNC_RE.match(n))
-    named_funcs = max(named_funcs, sum(1 for fn in verified_func_names if not AUTO_FUNC_RE.match(fn)))
-
-    sdk_unit_bytes = sum(int(e.get("size", 0)) for a, e in cat_by_addr.items() if a in sym_info["sdk_addrs"])
-    sdk_unit_funcs = sdk_syms if isinstance(sdk_syms, int) else len(sdk_syms)
-    catalog_game_bytes = sum(int(e.get("size", 0)) for a, e in cat_by_addr.items() if a not in sym_info["sdk_addrs"])
+    studio_sym_names = sym_info["func_names"] - sym_info["sdk_names"]
+    sdk_unit_funcs = max(len(sym_info["sdk_addrs"]), len(sym_info["sdk_names"]))
     game_verified_bytes = sum(u["code_matched"] for u in authored_units)
     game_verified_funcs = sum(u["functions_matched"] for u in authored_units)
 
-    baseline_game_code = (
-        max(0, baseline["total_code"] - sdk_unit_bytes)
-        if baseline["total_code"] > sdk_unit_bytes
-        else baseline["total_code"]
-    )
-    game_total_funcs = max(0, total_funcs - sdk_unit_funcs) if total_funcs > sdk_unit_funcs else total_funcs
-    if len(cat_by_addr) >= total_funcs > 0 and catalog_game_bytes > 0:
-        game_total_code = max(catalog_game_bytes, total_authored_bytes)
+    if cat_entries:
+        total_funcs = max(len(cat_entries), len(sym_info["func_names"]))
+        sdk_unit_bytes = 0
+        catalog_game_bytes = 0
+        for cname, caddr, csize in cat_entries:
+            is_cat_sdk = (cname in sym_info["sdk_names"]) or (
+                caddr is not None and caddr in sym_info["sdk_addrs"] and cname not in studio_sym_names
+            )
+            if is_cat_sdk:
+                sdk_unit_bytes += csize
+            else:
+                catalog_game_bytes += csize
+        baseline_game_code = (
+            max(0, baseline["total_code"] - sdk_unit_bytes)
+            if baseline["total_code"] > sdk_unit_bytes
+            else baseline["total_code"]
+        )
+        game_total_funcs = max(0, total_funcs - sdk_unit_funcs) if total_funcs > sdk_unit_funcs else total_funcs
+        game_total_code = (
+            max(catalog_game_bytes, total_authored_bytes)
+            if catalog_game_bytes > 0
+            else max(baseline_game_code, total_authored_bytes)
+        )
     else:
+        total_funcs = baseline["total_functions"]
+        sdk_unit_bytes = sum(int(e.get("size", 0)) for a, e in cat_by_addr.items() if a in sym_info["sdk_addrs"])
+        catalog_game_bytes = sum(int(e.get("size", 0)) for a, e in cat_by_addr.items() if a not in sym_info["sdk_addrs"])
+        baseline_game_code = (
+            max(0, baseline["total_code"] - sdk_unit_bytes)
+            if baseline["total_code"] > sdk_unit_bytes
+            else baseline["total_code"]
+        )
+        game_total_funcs = max(0, total_funcs - sdk_unit_funcs) if total_funcs > sdk_unit_funcs else total_funcs
         game_total_code = max(baseline_game_code, catalog_game_bytes, total_authored_bytes)
+
+    named_from_sym = sum(1 for n in sym_info["func_names"] if not AUTO_FUNC_RE.match(n))
+    verified_studio_named = sum(
+        1 for fn in verified_func_names
+        if not AUTO_FUNC_RE.match(fn) and fn not in sym_info["sdk_names"]
+    )
+    named_funcs = min(total_funcs, max(named_from_sym, verified_studio_named + sdk_unit_funcs))
     total_code = game_total_code
 
     # Readability & struct coverage

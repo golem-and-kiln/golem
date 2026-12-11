@@ -164,10 +164,12 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
                 {
                     matchedCode = GetLong(m, "semantic_verified_code", GetLong(m, "matched_code"));
                     completeCode = GetLong(m, "complete_code");
-                    totalCode = Math.Max(GetLong(m, "total_code"), totalCode);
+                    long summaryTotalCode = GetLong(m, "total_code");
+                    if (summaryTotalCode > 0) totalCode = summaryTotalCode;
                     matchedFuncs = GetLong(m, "semantic_verified_functions", GetLong(m, "matched_functions"));
                     namedFuncs = GetLong(m, "named_functions");
-                    totalFuncs = Math.Max(GetLong(m, "total_functions"), totalFuncs);
+                    long summaryTotalFuncs = GetLong(m, "total_functions");
+                    if (summaryTotalFuncs > 0) totalFuncs = summaryTotalFuncs;
                     oracleOverrides = GetLong(m, "oracle_verified_functions");
                     shadowCalls = GetLong(m, "oracle_shadow_calls");
                     shadowMismatches = GetLong(m, "oracle_shadow_mismatches");

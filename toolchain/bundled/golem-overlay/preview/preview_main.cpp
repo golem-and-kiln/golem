@@ -277,6 +277,12 @@ void apply_platform_preset(PreviewApp& app, int preset_idx) {
     st.controls.profile_names.clear();
     st.controls.custom_bindings.clear();
     st.controls.mapping_bullets.clear();
+    st.controls.mkb_mapping_bullets.clear();
+    st.controls.smart_filter_enabled = true;
+    st.controls.classic_controls = false;
+    st.controls.custom_controls = false;
+    st.controls.has_twin_stick_tuning = false;
+    st.controls.has_invert_look_x = false;
     st.mods.items.clear();
     st.saves.slots.clear();
     st.system.about_lines.clear();
@@ -292,13 +298,19 @@ void apply_platform_preset(PreviewApp& app, int preset_idx) {
         st.display.has_widescreen_hud_option = false;
         st.display.fov = 60.0f; st.display.fov_min = 45.0f; st.display.fov_max = 90.0f; st.display.fov_default = 60.0f;
         st.display.enhanced_visuals_label = "Enhanced Visuals (32-bit Color / Hi-Res)";
-        st.controls.profile_names = {"Retro N64", "Mouse & Keyboard", "Custom"};
+        st.controls.profile_names = {"Classic", "Modern", "MKB", "Custom"};
+        st.controls.active_mode_label = "Modern (Controller)";
+        st.controls.controller_mapping_title = "Modern Controller Mapping";
         st.controls.has_swap_z_and_l = true;
         st.controls.has_swap_stick_and_dpad = true;
         st.controls.has_c_stick_threshold = true;
         st.controls.mapping_bullets = {
             "A -> A  |  X -> B  |  Start -> Start  |  RT -> R",
             "Right Stick -> C-Buttons  |  LT -> Z  |  Select -> L",
+        };
+        st.controls.mkb_mapping_bullets = {
+            "Mouse: Camera Look  |  LMB: Fire  |  RMB: Aim  |  WASD: Move / Strafe",
+            "Space: Jump  |  C: Crouch  |  F: Use  |  R: Reload  |  Scroll: Weapons",
         };
         const char* n64_actions[] = {
             "Stick Up", "Stick Down", "Stick Left", "Stick Right",
@@ -346,13 +358,19 @@ void apply_platform_preset(PreviewApp& app, int preset_idx) {
         st.display.has_widescreen_hud_option = true;
         st.display.fov = 80.0f; st.display.fov_min = 70.0f; st.display.fov_max = 120.0f; st.display.fov_default = 80.0f;
         st.display.enhanced_visuals_label = "Frame Interpolation (60/120+ FPS)";
-        st.controls.profile_names = {"DualShock 2 Standard", "Twin-Stick Camera", "Mouse & Keyboard", "Custom"};
+        st.controls.profile_names = {"Classic", "Modern", "MKB", "Custom"};
+        st.controls.active_mode_label = "Modern (Controller)";
+        st.controls.controller_mapping_title = "Modern Controller Mapping";
         st.controls.has_swap_z_and_l = false;
         st.controls.has_swap_stick_and_dpad = false;
         st.controls.has_c_stick_threshold = false;
+        st.controls.has_twin_stick_tuning = true;
         st.controls.mapping_bullets = {
             "Cross -> Confirm / Interact  |  Circle -> Back / Dodge",
             "Right Stick -> Smooth Orbit Camera  |  L1/R1 -> Lock-On / Guard",
+        };
+        st.controls.mkb_mapping_bullets = {
+            "WASD: Move / Strafe  |  Mouse: Look  |  LShift: Run  |  Space: Dodge",
         };
         const char* ps2_actions[] = {"Move Forward", "Move Back", "Strafe Left", "Strafe Right", "Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Start", "Select"};
         const char* ps2_defs[] = {"Pad: L-Up", "Pad: L-Down", "Pad: L-Left", "Pad: L-Right", "Pad: A", "Pad: B", "Pad: X", "Pad: Y", "Pad: LB", "Pad: RB", "Pad: LT", "Pad: RT", "Pad: Start", "Pad: Back"};
@@ -388,11 +406,14 @@ void apply_platform_preset(PreviewApp& app, int preset_idx) {
         st.display.has_widescreen_hud_option = false;
         st.display.fov = 60.0f; st.display.fov_min = 45.0f; st.display.fov_max = 90.0f; st.display.fov_default = 60.0f;
         st.display.enhanced_visuals_label = "PGXP Subpixel Precision";
-        st.controls.profile_names = {"PlayStation Digital/Analog", "Mouse & Keyboard", "Custom"};
+        st.controls.profile_names = {"Classic", "Modern", "MKB", "Custom"};
+        st.controls.active_mode_label = "Modern (Controller)";
+        st.controls.controller_mapping_title = "Modern Controller Mapping";
         st.controls.has_swap_z_and_l = false;
         st.controls.has_swap_stick_and_dpad = false;
         st.controls.has_c_stick_threshold = false;
         st.controls.mapping_bullets = {"Cross -> Confirm  |  Circle -> Cancel  |  L1/R1 -> Strafe"};
+        st.controls.mkb_mapping_bullets = {"WASD: Move  |  Mouse: Look"};
         st.mods.items = {
             {"Z_widescreen_hack", "16:9 Widescreen GTE Patch", "custom", "1.0", "Golem", 1, true,
              "4:3 GTE viewport", "Expanded 16:9 aspect projection", false, true},
@@ -456,6 +477,17 @@ void setup_callbacks(PreviewApp& app) {
         GolemOverlay_PushToast(app.st, active ? "Fast-Forward ON (3.0x)" : "Fast-Forward OFF", SDL_GetTicks(), active ? 2 : 0);
     };
 
+    st.controls.on_classic_changed = [&app](bool classic) {
+        app.st.controls.active_mode_label = app.st.controls.custom_controls
+            ? "Custom"
+            : (classic ? "Classic (Controller)" : "Modern (Controller)");
+    };
+    st.controls.on_custom_changed = [&app](bool custom) {
+        app.st.controls.is_custom_profile = custom;
+        app.st.controls.active_mode_label = custom
+            ? "Custom"
+            : (app.st.controls.classic_controls ? "Classic (Controller)" : "Modern (Controller)");
+    };
     st.controls.on_profile_changed = [&app](int idx) {
         if (idx >= 0 && idx < (int)app.st.controls.profile_names.size()) {
             const std::string& name = app.st.controls.profile_names[idx];

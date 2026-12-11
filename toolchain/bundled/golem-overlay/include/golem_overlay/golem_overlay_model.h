@@ -149,7 +149,17 @@ struct GolemControlsState {
     bool invert_look_y = false;
     bool is_mouse_keyboard_profile = false;
     bool is_custom_profile = false;
+    bool smart_filter_enabled = true;
+    bool classic_controls = false;
+    bool custom_controls = false;
+    std::string active_mode_label;
+    std::string controller_mapping_title = "Active Controller Mapping";
     std::vector<std::string> mapping_bullets;
+    std::vector<std::string> mkb_mapping_bullets;
+    bool has_twin_stick_tuning = false;
+    float twin_stick_sensitivity = 1.0f;
+    bool has_invert_look_x = false;
+    bool invert_look_x = false;
     std::vector<GolemControlBindingRow> custom_bindings;
     GolemPadLiveState live_pad;
     uint64_t live_buttons_raw = 0;
@@ -157,6 +167,8 @@ struct GolemControlsState {
     int live_stick_y = 0;
 
     std::function<void(int new_idx)> on_profile_changed;
+    std::function<void(bool classic)> on_classic_changed;
+    std::function<void(bool custom)> on_custom_changed;
     std::function<void(int row_idx)> on_begin_bind;
     std::function<void()> on_cancel_bind;
     std::function<void(int row_idx)> on_clear_bind;

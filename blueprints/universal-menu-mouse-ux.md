@@ -6,11 +6,13 @@ platforms: n64, ps1, ps2, pc
 genre: Universal
 donor_game: 007 The World Is Not Enough
 donor_port_rel: pc port/007 The World Is Not Enough
-summary: Point-and-click menus, a retro cursor that auto-hides, and click-to-skip intros for native PC ports.
+summary: Mandatory built-in standard for every Golem PC port — point-and-click menus, auto-hiding retro cursor, and click/key intro skips.
 tags: ux, menu, mouse, cursor, capture, gameplay-detection, intro-skip, universal
 ---
 
 # Mouse Menus & Intro Skips
+
+> **Built-In Standard (Auto-Included):** This capability is a **mandatory baseline requirement** automatically built into every Golem PC port (`N64`, `PS1`, `PS2`, `PC`). It is kept here as the authoritative implementation spec and for retrofitting older ports.
 
 Point-and-click menu controls, retro mouse cursor, and click-to-skip intros across native PC ports so menus feel natural on desktop without getting in the way of gameplay or controllers.
 

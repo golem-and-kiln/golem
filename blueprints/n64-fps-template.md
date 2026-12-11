@@ -27,7 +27,7 @@ Reusable **Mouse & Keyboard** control scheme (`WASD` + direct 1:1 mouse look) fo
 
 ## 1. Movement: Decoupled `WASD` (`Move` + `Strafe`)
 
-Separate `Mouse & Keyboard` gameplay movement from legacy N64 stick-turn logic:
+Separate `MKB` gameplay movement (auto-selected by the Smart Control Filter on keyboard/mouse activity) from legacy N64 stick-turn logic:
 
 1. **Vector Input (`controls.c`):**
    - Compute normalized `move_x = D - A` (`[-1, +1]`) and `move_y = W - S` (`[-1, +1]`), clamping diagonal magnitude `sqrt(move_x^2 + move_y^2) <= 1.0f`.
@@ -63,12 +63,12 @@ Separate `Mouse & Keyboard` gameplay movement from legacy N64 stick-turn logic:
 
 ---
 
-## 3. Disable Auto-Level (`Look Ahead` / `Look Spring`) in Mouse & Keyboard
+## 3. Disable Auto-Level (`Look Ahead` / `Look Spring`) in `MKB`
 
 N64 FPS titles commonly auto-center pitch (`Look Ahead`, `Look Spring`, `Auto Level`, or `Reset Look` buttons) for single-stick controllers, which yanks crosshair aim back to the horizon whenever mouse motion pauses:
 
-1. **Only Disable Under Mouse & Keyboard:**
-   Save the original option byte/flag when entering `Mouse & Keyboard`, force it to `0` (`Off`) every frame while `Mouse & Keyboard` is active, and restore the saved value if the user switches back to `Retro N64` / `Modern Twin Stick` / `Custom`.
+1. **Only Disable Under `MKB`:**
+   Save the original option byte/flag when entering `MKB`, force it to `0` (`Off`) every frame while `MKB` is active, and restore the saved value if the Smart Control Filter switches back to `Classic` / `Modern` / `Custom`.
 2. **Suppress Reset-Look / Spring-Back States:**
    - Clear any engine `RESET_LOOK` button bit (`look_center`) on active `Mouse & Keyboard` frames.
    - If the engine enters a spawn-time or slope-time auto-level state (e.g., `lean_state == 3` in TWINE or `profile->auto_center` in Turok-engine games), force it off / back to manual state so vertical mouse aim responds immediately from frame 1.
@@ -109,7 +109,7 @@ if (want_capture != s_relative_mouse) {
 
 ## 5. Verification Checklist
 
-1. Select **Mouse & Keyboard** in `F1` Settings -> Controls: confirm cursor auto-captures when entering gameplay and releases on Pause / `F1` / Menus.
+1. Move mouse or press a gameplay key in gameplay so the Smart Control Filter activates **MKB**: confirm cursor auto-captures when entering gameplay and releases on Pause / `F1` / Menus.
 2. Confirm `W`/`S`/`A`/`D` move Forward / Back / Strafe Left / Strafe Right cleanly while looking straight ahead with zero yaw turning.
 3. Confirm moving the mouse up/down/left/right smoothly rotates camera yaw & pitch at `1.0x` sensitivity, respects the sensitivity slider and `Invert Y`, slows to `80%` while aiming/zooming, and stays aimed at steep vertical angles without auto-leveling or `Look Spring` pulling it back to center.
-4. Switch back to **Retro N64**: confirm original controller behavior and saved `Look Ahead` / `Look Spring` behavior remain intact.
+4. Press a controller button / move stick so the Smart Control Filter switches back to **Modern** (or toggle **Classic** ON in `F1 -> Controls`): confirm relative mouse capture releases and original controller behavior and saved `Look Ahead` / `Look Spring` behavior remain intact.

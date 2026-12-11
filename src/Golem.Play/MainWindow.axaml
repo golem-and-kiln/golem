@@ -11,7 +11,7 @@
 
   <Grid RowDefinitions="Auto,*,Auto">
 
-    <!-- Row 0: Top Header Bar (Downloads | Library [default] | Settings) -->
+    <!-- Row 0: Top Header Bar (Library [default] | Settings) -->
     <Border Grid.Row="0"
             Background="#12141B"
             BorderBrush="#242733"
@@ -51,16 +51,12 @@
           </StackPanel>
         </StackPanel>
 
-        <!-- Center Navigation: Downloads to the left of Library, then Settings -->
+        <!-- Center Navigation: Library, Settings -->
         <StackPanel Grid.Column="1"
                     Orientation="Horizontal"
                     Spacing="8"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center">
-          <Button x:Name="TabDownloadsBtn"
-                  Classes="playTabBtn"
-                  Content="Downloads"
-                  Click="OnTabDownloadsClicked" />
           <Button x:Name="TabLibraryBtn"
                   Classes="playTabBtn"
                   Content="Library"
@@ -143,135 +139,117 @@
 
       <Grid Grid.Row="1">
 
-      <!-- VIEW 0: LIBRARY (Centered Cover-Art Grid, Default First Load View) -->
+      <!-- VIEW 0: LIBRARY + DOWNLOADS UNIFIED (Library on top, Downloads underneath; hides Library row if empty) -->
       <ScrollViewer x:Name="LibraryView" IsVisible="True" VerticalScrollBarVisibility="Auto">
-        <StackPanel MaxWidth="1120" HorizontalAlignment="Stretch" Margin="24,18,24,24" Spacing="16">
-          <Grid ColumnDefinitions="*,Auto,Auto">
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-              <TextBlock Text="MY LIBRARY"
+        <Grid MaxWidth="1120" HorizontalAlignment="Stretch" Margin="24,18,24,24">
+          <StackPanel Spacing="20">
+
+            <!-- ROW 1: MY LIBRARY (Hidden automatically when library is empty) -->
+            <StackPanel x:Name="LibrarySection" Spacing="14" IsVisible="False">
+              <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" MinHeight="34">
+                <TextBlock Text="MY LIBRARY"
+                           FontSize="13"
+                           FontWeight="ExtraBold"
+                           Foreground="#E2E8F0"
+                           LetterSpacing="0.8"
+                           VerticalAlignment="Center" />
+                <Border Background="#181C28" BorderBrush="#2A3042" BorderThickness="1" CornerRadius="999" Padding="9,2" VerticalAlignment="Center">
+                  <TextBlock x:Name="LibraryCountText" Text="0 games" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8" />
+                </Border>
+              </StackPanel>
+
+              <TextBlock x:Name="LibraryFilterEmptyText"
+                         Text="No installed games match your filter."
                          FontSize="13"
-                         FontWeight="ExtraBold"
-                         Foreground="#E2E8F0"
-                         LetterSpacing="0.8"
-                         VerticalAlignment="Center" />
-              <Border Background="#181C28" BorderBrush="#2A3042" BorderThickness="1" CornerRadius="999" Padding="9,2" VerticalAlignment="Center">
-                <TextBlock x:Name="LibraryCountText" Text="0 games" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8" />
-              </Border>
+                         Foreground="#64748B"
+                         Margin="2,4,0,4"
+                         IsVisible="False" />
+
+              <WrapPanel x:Name="LibraryCardsWrap"
+                         Orientation="Horizontal"
+                         HorizontalAlignment="Left"
+                         Margin="-8,0,0,0" />
             </StackPanel>
 
+            <!-- Row Separator (Hidden automatically when library is empty) -->
+            <Border x:Name="LibraryDownloadsDivider"
+                    Height="1"
+                    Background="#232734"
+                    IsVisible="False" />
+
+            <!-- ROW 2: DOWNLOADS (Always shown; sits at top when library is empty) -->
+            <StackPanel x:Name="DownloadsSection" Spacing="14">
+              <StackPanel x:Name="DownloadsHeaderStack" Spacing="3" MinHeight="34" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                  <TextBlock Text="DOWNLOADS"
+                             FontSize="13"
+                             FontWeight="ExtraBold"
+                             Foreground="#E2E8F0"
+                             LetterSpacing="0.8"
+                             VerticalAlignment="Center" />
+                  <Border Background="#181C28" BorderBrush="#2A3042" BorderThickness="1" CornerRadius="999" Padding="9,2" VerticalAlignment="Center">
+                    <TextBlock x:Name="DownloadsCountText" Text="0 available" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8" />
+                  </Border>
+                </StackPanel>
+                <TextBlock x:Name="DownloadsSubtitleText"
+                           Text="Finished PC ports and native PC games ready to download over LAN."
+                           FontSize="12"
+                           Foreground="#94A3B8"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+
+              <Border x:Name="DownloadsEmptyState"
+                      Background="#12141B"
+                      BorderBrush="#232734"
+                      BorderThickness="1"
+                      CornerRadius="12"
+                      Padding="32,42"
+                      IsVisible="False">
+                <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="520">
+                  <TextBlock x:Name="DownloadsEmptyTitleText"
+                             Text="Searching for Golem Build..."
+                             FontSize="18"
+                             FontWeight="Bold"
+                             Foreground="#F8FAFC"
+                             HorizontalAlignment="Center" />
+                  <TextBlock x:Name="DownloadsEmptyHintText"
+                             Text="Make sure Golem is open on your PC (or enter its IP in Settings → Manual PC IP)."
+                             FontSize="13"
+                             Foreground="#94A3B8"
+                             TextWrapping="Wrap"
+                             TextAlignment="Center" />
+                </StackPanel>
+              </Border>
+
+              <WrapPanel x:Name="DownloadsCardsWrap"
+                         Orientation="Horizontal"
+                         HorizontalAlignment="Left"
+                         Margin="-8,0,0,0" />
+            </StackPanel>
+
+          </StackPanel>
+
+          <!-- Top-Right Shared Filter & Refresh Controls -->
+          <StackPanel Orientation="Horizontal"
+                      Spacing="10"
+                      HorizontalAlignment="Right"
+                      VerticalAlignment="Top">
             <TextBox x:Name="LibrarySearchBox"
-                     Grid.Column="1"
                      Classes="playInput"
                      Width="220"
                      Height="34"
                      MinHeight="34"
                      FontSize="12.5"
-                     Margin="0,0,10,0"
-                     Watermark="Filter library..."
+                     Watermark="Filter games..."
                      TextChanged="OnLibraryFilterChanged" />
-
             <Button x:Name="RefreshLibraryBtn"
-                    Grid.Column="2"
                     Classes="secondaryActionBtn"
-                    Padding="14,7"
+                    Height="34"
+                    Padding="14,6"
                     Content="Refresh"
                     Click="OnRefreshClicked" />
-          </Grid>
-
-          <!-- Empty State -->
-          <Border x:Name="EmptyLibraryState"
-                  Background="#12141B"
-                  BorderBrush="#232734"
-                  BorderThickness="1"
-                  CornerRadius="12"
-                  Padding="36,48"
-                  IsVisible="False">
-            <StackPanel Spacing="12" HorizontalAlignment="Center" MaxWidth="480">
-              <TextBlock Text="Your Golem Play Library is Empty"
-                         FontSize="20"
-                         FontWeight="Bold"
-                         Foreground="#F8FAFC"
-                         HorizontalAlignment="Center" />
-              <TextBlock Text="Switch to Downloads to pull finished PC ports and native PC games directly from Golem Build, or push a build from your PC."
-                         FontSize="13.5"
-                         Foreground="#94A3B8"
-                         TextWrapping="Wrap"
-                         TextAlignment="Center" />
-              <Button Classes="primaryActionBtn"
-                      Content="Browse Downloads"
-                      HorizontalAlignment="Center"
-                      Margin="0,6,0,0"
-                      Click="OnTabDownloadsClicked" />
-            </StackPanel>
-          </Border>
-
-          <!-- Centered 2:3 Cover-Art Cards -->
-          <WrapPanel x:Name="LibraryCardsWrap"
-                     Orientation="Horizontal"
-                     HorizontalAlignment="Center" />
-        </StackPanel>
-      </ScrollViewer>
-
-      <!-- VIEW 1: DOWNLOADS (To the left of Library; Catalog from Golem Build) -->
-      <ScrollViewer x:Name="DownloadsView" IsVisible="False" VerticalScrollBarVisibility="Auto">
-        <StackPanel MaxWidth="1120" HorizontalAlignment="Stretch" Margin="24,18,24,24" Spacing="16">
-          <Grid ColumnDefinitions="*,Auto,Auto">
-            <StackPanel Grid.Column="0" Spacing="2">
-              <TextBlock Text="AVAILABLE FROM GOLEM BUILD"
-                         FontSize="13"
-                         FontWeight="ExtraBold"
-                         Foreground="#E2E8F0"
-                         LetterSpacing="0.8" />
-              <TextBlock x:Name="DownloadsSubtitleText"
-                         Text="Finished PC ports and native PC games ready to download over LAN."
-                         FontSize="12"
-                         Foreground="#94A3B8" />
-            </StackPanel>
-            <TextBox x:Name="DownloadsSearchBox"
-                     Grid.Column="1"
-                     Classes="playInput"
-                     Width="220"
-                     Height="34"
-                     MinHeight="34"
-                     FontSize="12.5"
-                     Margin="0,0,10,0"
-                     Watermark="Filter downloads..."
-                     TextChanged="OnDownloadsFilterChanged" />
-            <Button x:Name="RefreshCatalogBtn"
-                    Grid.Column="2"
-                    Classes="secondaryActionBtn"
-                    Padding="14,7"
-                    Content="Reload Catalog"
-                    Click="OnReloadCatalogClicked" />
-          </Grid>
-
-          <Border x:Name="DownloadsEmptyState"
-                  Background="#12141B"
-                  BorderBrush="#232734"
-                  BorderThickness="1"
-                  CornerRadius="12"
-                  Padding="32,42"
-                  IsVisible="False">
-            <StackPanel Spacing="10" HorizontalAlignment="Center" MaxWidth="520">
-              <TextBlock x:Name="DownloadsEmptyTitleText"
-                         Text="Searching for Golem Build..."
-                         FontSize="18"
-                         FontWeight="Bold"
-                         Foreground="#F8FAFC"
-                         HorizontalAlignment="Center" />
-              <TextBlock x:Name="DownloadsEmptyHintText"
-                         Text="Make sure Golem is open on your PC (or enter its IP in Settings → Manual PC IP)."
-                         FontSize="13"
-                         Foreground="#94A3B8"
-                         TextWrapping="Wrap"
-                         TextAlignment="Center" />
-            </StackPanel>
-          </Border>
-
-          <WrapPanel x:Name="DownloadsCardsWrap"
-                     Orientation="Horizontal"
-                     HorizontalAlignment="Center" />
-        </StackPanel>
+          </StackPanel>
+        </Grid>
       </ScrollViewer>
 
       <!-- VIEW 2: DEDICATED GOLEM PLAY GAME DETAIL VIEW (3 Tabs: Info [read-only] | Controls | Saves) -->
@@ -458,7 +436,7 @@
             </StackPanel>
           </Border>
 
-          <!-- SUB-TAB 1: CONTROLS (Unique Per-Game Golem Play Controls, Sorted A-Z, 3 Columns) -->
+          <!-- SUB-TAB 1: CONTROLS (Exclusive Per-Game Modern Controller & Mouse/Keyboard Controls) -->
           <Border x:Name="DetailControlsPanel"
                   Background="#12141B"
                   BorderBrush="#232734"
@@ -469,8 +447,8 @@
             <StackPanel Spacing="12">
               <Grid ColumnDefinitions="*,Auto">
                 <StackPanel Grid.Column="0" Spacing="2">
-                  <TextBlock Text="GAME CONTROLS (GOLEM PLAY PROFILE)" FontSize="12" FontWeight="Bold" Foreground="#F8FAFC" />
-                  <TextBlock Text="Sorted alphabetically. Selections write straight to this game's settings.json and populate in-game." FontSize="12" Foreground="#94A3B8" />
+                  <TextBlock Text="MODERN CONTROLLER &amp; MOUSE / KEYBOARD CONTROLS" FontSize="12" FontWeight="Bold" Foreground="#F8FAFC" />
+                  <TextBlock Text="Exclusive moves for this game. Selections write straight to settings.json and apply in-game." FontSize="12" Foreground="#94A3B8" />
                 </StackPanel>
                 <Button x:Name="ResetControlsBtn"
                         Grid.Column="1"
@@ -480,12 +458,12 @@
                         Click="OnResetControlsClicked" />
               </Grid>
 
-              <!-- 3-Column Header: Control Name (widest *) | KB / Mouse (190px) | Controller (190px) -->
+              <!-- 3-Column Header: Action / Move (widest *) | Mouse / Keyboard (190px) | Modern Controller (190px) -->
               <Border Background="#181B25" BorderBrush="#282D3D" BorderThickness="1" CornerRadius="6" Padding="14,9">
                 <Grid ColumnDefinitions="*,190,190">
-                  <TextBlock Grid.Column="0" Text="CONTROL NAME" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
-                  <TextBlock Grid.Column="1" Text="KB / MOUSE" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="10,0,0,0" />
-                  <TextBlock Grid.Column="2" Text="CONTROLLER" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="10,0,0,0" />
+                  <TextBlock Grid.Column="0" Text="ACTION / MOVE" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
+                  <TextBlock Grid.Column="1" Text="MOUSE / KEYBOARD" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="10,0,0,0" />
+                  <TextBlock Grid.Column="2" Text="MODERN CONTROLLER" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="10,0,0,0" />
                 </Grid>
               </Border>
 

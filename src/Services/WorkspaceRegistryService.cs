@@ -14,6 +14,9 @@ public sealed class WorkspaceRegistryService
     public const string DefaultSourceOrganizationNote =
         "Pre-sort lifted C99 files into human-readable subsystem folders and descriptive filenames under src/game/<subsystem>/<topic>.c (e.g. boot/, core/, render/, camera/, field/, player/, combat/, ai/, menu/, equip/, audio/, util/) with matching headers under include/<subsystem>/. NEVER name files by hex address band or lifting wave (*_band_XX_wY.c, *_w1.c) and NEVER leak wave/batch IDs (*_w10_*) into helper, struct, or global names. Put shared structs in include/types/ instead of duplicating per file, start each .c file with a 1-2 line plain-English comment, and never include foreign game template files (e.g. include/kf4/, kf4_*) or splat shims.";
 
+    public const string DefaultPcPortStandardsNote =
+        "Every PC port (N64, PS1, PS2, PC) MUST automatically ship with Mouse Menus & Intro Skips (point-and-click menu hover/confirm/back/wheel across all control styles, 1s idle auto-hiding retro pixel cursor, smart relative mouse capture/release, and click/key intro & logo skips with modifier/F-key filter and cooldown, zero cutscene skips) per blueprints/universal-menu-mouse-ux.md. Every N64 PC port MUST also automatically wire the Virtual Controller Pak & Rumble Combo Pak (ultramodern::input::Pak::ControllerAndRumblePak, persistent userdata/memcard/controller_pak_p1.pak via recomp::register_config_path, SDL_INIT_HAPTIC + set_rumble gated by rumble_enabled, osPfs* + osMotor* shims) per blueprints/n64-controller-rumble-pak.md.";
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private static readonly HashSet<string> SkipScanDirs = new(StringComparer.OrdinalIgnoreCase)
@@ -2413,7 +2416,10 @@ public sealed class WorkspaceRegistryService
         ProjectSlotMap slots)
     {
         var sb = new StringBuilder(512);
-        sb.Append(platformId).Append('|').Append(title).Append('|').Append(NormalizePathKey(rootDir));
+        sb.Append(platformId).Append('|').Append(title).Append('|').Append(NormalizePathKey(rootDir))
+            .Append("|audit=").Append(PortBoilerplateAuditor.N64StandardCapabilityCount)
+            .Append('/').Append(PortBoilerplateAuditor.Ps2StandardCapabilityCount)
+            .Append('/').Append(PortBoilerplateAuditor.Ps1StandardCapabilityCount);
 
         static void AppendDirStamp(StringBuilder builder, string label, string? dir)
         {
@@ -3548,6 +3554,7 @@ public sealed class WorkspaceRegistryService
             AgentNotes = new AiAgentNotes
             {
                 SourceOrganization = DefaultSourceOrganizationNote,
+                PcPortStandards = DefaultPcPortStandardsNote,
                 UserNotes = config.LlmNotes?.Trim() ?? ""
             }
         };
@@ -3608,6 +3615,7 @@ public sealed class WorkspaceRegistryService
             - Pre-sort lifted C99 into human-readable subsystem folders/files under `src/game/<subsystem>/<topic>.c` (e.g. `boot/`, `render/`, `field/`, `combat/`, `menu/`, `audio/`). NEVER create address-band or wave-numbered files (`*_band_XX_wY.c`) or wave-prefixed symbols (`*_w10_*`).
             - Put shared structs in `include/types/` instead of duplicating per file, start each `.c` file with a 1–2 line plain-English comment, and never leave foreign template folders (`include/kf4/`, `kf4_*`) or splat shims in clean exports.
             - Finish Clean C (Stage 3), Oracle Verify (Stage 4), and Decomp Ready (Stage 5: zero hex globals `g*_80xxxxxx`, zero `func_80xxxxxx` calls/comments, zero raw `*S32ToPtr`/`*ByteAdd` helpers, modular `<1800`-line files per topic, and sanitized GitHub export) before starting a native PC port in `pc port/<RomName>/` — full decompilation produces noticeably better port performance and cleaner integration.
+            - **Mandatory Automatic PC Port Standards:** Every PC port across ALL systems (`N64`, `PS1`, `PS2`, `PC`) must automatically include **Mouse Menus & Intro Skips** (`blueprints/universal-menu-mouse-ux.md`), and every **N64** PC port must automatically include the **Controller Pak & Rumble Combo Pak** (`ultramodern::input::Pak::ControllerAndRumblePak` + persistent `userdata/memcard/controller_pak_p1.pak` + rumble per `blueprints/n64-controller-rumble-pak.md`).
             """;
 
         if (!string.IsNullOrEmpty(userNotes))

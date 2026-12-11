@@ -15,10 +15,9 @@ namespace Golem.Play;
 
 public partial class MainWindow : Window
 {
-    private const int PageDownloads = 0;
-    private const int PageLibrary = 1;
-    private const int PageSettings = 2;
-    private const int PageDetail = 3;
+    private const int PageLibrary = 0;
+    private const int PageSettings = 1;
+    private const int PageDetail = 2;
 
     private const int DetailTabInfo = 0;
     private const int DetailTabControls = 1;
@@ -56,6 +55,9 @@ public partial class MainWindow : Window
     private bool _checkingUpdates;
     private bool _installingUpdate;
     private bool _retriedUpdateOnLanPeer;
+    private bool _loadingCatalog;
+    private bool _catalogLoadedOnce;
+    private string? _catalogStatusError;
     private bool _shuttingDown;
 
     public MainWindow() : this(null, null, false) { }
@@ -107,7 +109,7 @@ public partial class MainWindow : Window
             {
                 UpdatePeersUi();
                 _ = SyncMissingArtAndMetaFromBuildAsync();
-                if (_activePage == PageDownloads)
+                if (_activePage == PageLibrary)
                 {
                     _ = LoadCatalogAsync();
                 }
@@ -158,6 +160,7 @@ public partial class MainWindow : Window
 
         UpdatePeersUi();
         _ = SyncMissingArtAndMetaFromBuildAsync();
+        _ = LoadCatalogAsync();
 
         if (Program.PostUpdateArg)
         {
@@ -179,7 +182,7 @@ public partial class MainWindow : Window
         string v = (viewArg ?? "").Trim().ToLowerInvariant();
         if (v == "downloads")
         {
-            SwitchPage(PageDownloads);
+            SwitchPage(PageLibrary);
             return;
         }
         if (v == "settings")
@@ -228,6 +231,7 @@ public partial class MainWindow : Window
         }
 
         RenderLibraryCards();
+        RenderDownloadsCards();
         if (_activePage == PageDetail && _selectedGame is not null)
         {
             RenderDetailHeader(_selectedGame);
@@ -248,8 +252,13 @@ public partial class MainWindow : Window
                 || g.Platform.Contains(query, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
+        bool hasLibraryGames = _games.Count > 0;
+        LibrarySection.IsVisible = hasLibraryGames;
+        LibraryDownloadsDivider.IsVisible = hasLibraryGames;
+        DownloadsHeaderStack.Margin = hasLibraryGames ? new Thickness(0) : new Thickness(0, 0, 330, 0);
+
         LibraryCountText.Text = _games.Count == 1 ? "1 game" : $"{_games.Count} games";
-        EmptyLibraryState.IsVisible = _games.Count == 0;
+        LibraryFilterEmptyText.IsVisible = hasLibraryGames && filtered.Count == 0;
 
         foreach (InstalledGameState game in filtered)
         {
@@ -543,9 +552,13 @@ public partial class MainWindow : Window
         ControlsRowsStack.Children.Clear();
         if (_selectedGame is null) return;
 
-        GameControlsConfig cfg = _storage.LoadOrCreateControls(_selectedGame.GameId, _selectedGame.Platform);
+        GameControlsConfig cfg = _storage.LoadOrCreateControls(
+            _selectedGame.GameId,
+            _selectedGame.Platform,
+            _selectedGame.GameTitle,
+            _selectedGame.Manifest?.DefaultControls);
 
-        foreach (ControlBindingEntry entry in cfg.Bindings.OrderBy(b => b.DisplayName, StringComparer.OrdinalIgnoreCase))
+        foreach (ControlBindingEntry entry in cfg.Bindings)
         {
             var rowBorder = new Border
             {
@@ -558,16 +571,31 @@ public partial class MainWindow : Window
 
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,190,190") };
 
-            var nameTb = new TextBlock
+            var nameStack = new StackPanel
+            {
+                Spacing = 2,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            nameStack.Children.Add(new TextBlock
             {
                 Text = entry.DisplayName,
                 FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = Brush.Parse("#F8FAFC"),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(nameTb, 0);
-            grid.Children.Add(nameTb);
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            if (!string.IsNullOrWhiteSpace(entry.Description))
+            {
+                nameStack.Children.Add(new TextBlock
+                {
+                    Text = entry.Description,
+                    FontSize = 11,
+                    Foreground = Brush.Parse("#94A3B8"),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+            Grid.SetColumn(nameStack, 0);
+            grid.Children.Add(nameStack);
 
             var kbmList = PortControlsTranslator.KbmOptions.ToList();
             if (!kbmList.Contains(entry.KbmBinding, StringComparer.OrdinalIgnoreCase))
@@ -777,21 +805,25 @@ public partial class MainWindow : Window
 
     private async Task LoadCatalogAsync()
     {
-        if (_headlessRender || _shuttingDown) return;
-        (string Host, int Port)? target = ResolveBuildTarget();
-        if (target is null)
-        {
-            DownloadsEmptyState.IsVisible = true;
-            DownloadsEmptyTitleText.Text = "No Golem Build PC Connected";
-            DownloadsEmptyHintText.Text = "Open Golem on your Windows PC, or enter its IP address in Settings → Manual PC IP.";
-            DownloadsCardsWrap.Children.Clear();
-            return;
-        }
-
+        if (_headlessRender || _shuttingDown || _loadingCatalog) return;
+        _loadingCatalog = true;
         try
         {
+            (string Host, int Port)? target = ResolveBuildTarget();
+            if (target is null)
+            {
+                _catalog.Clear();
+                _catalogStatusError = null;
+                _catalogLoadedOnce = true;
+                DownloadsSubtitleText.Text = "Finished PC ports and native PC games ready to download over LAN.";
+                RenderDownloadsCards();
+                return;
+            }
+
             DownloadsSubtitleText.Text = $"Fetching available finished PC ports & native PC games from {target.Value.Host}:{target.Value.Port}...";
             _catalog = await _client.GetBuildCatalogAsync(target.Value.Host, target.Value.Port);
+            _catalogStatusError = null;
+            _catalogLoadedOnce = true;
 
             // Fetch & cache cover/hero artwork for catalog entries
             foreach (CatalogGameItem item in _catalog)
@@ -813,20 +845,27 @@ public partial class MainWindow : Window
             }
 
             DownloadsSubtitleText.Text = $"{_catalog.Count} finished PC port(s) & native PC title(s) available from {target.Value.Host}:{target.Value.Port}.";
+            RenderLibraryCards();
             RenderDownloadsCards();
         }
         catch (Exception ex)
         {
-            DownloadsEmptyState.IsVisible = true;
-            DownloadsEmptyTitleText.Text = "Could not load Golem Build catalog";
-            DownloadsEmptyHintText.Text = ex.Message;
+            _catalogStatusError = ex.Message;
+            _catalogLoadedOnce = true;
+            RenderDownloadsCards();
+        }
+        finally
+        {
+            _loadingCatalog = false;
         }
     }
 
     private void RenderDownloadsCards()
     {
         DownloadsCardsWrap.Children.Clear();
-        string query = (DownloadsSearchBox.Text ?? "").Trim();
+        string query = (LibrarySearchBox.Text ?? "").Trim();
+
+        DownloadsCountText.Text = _catalog.Count == 1 ? "1 available" : $"{_catalog.Count} available";
 
         var filtered = _catalog
             .Where(c => string.IsNullOrEmpty(query)
@@ -834,19 +873,43 @@ public partial class MainWindow : Window
                 || c.Platform.Contains(query, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        DownloadsEmptyState.IsVisible = filtered.Count == 0;
-        if (filtered.Count == 0)
+        if (_catalog.Count == 0)
         {
-            DownloadsEmptyTitleText.Text = _catalog.Count == 0
-                ? "No finished PC ports found on Golem Build"
-                : "No matching downloads";
-            DownloadsEmptyHintText.Text = _catalog.Count == 0
-                ? "Build a PC port (or connect a native PC game) in Golem on your PC and it will appear here."
-                : "Try clearing your search filter.";
+            DownloadsEmptyState.IsVisible = true;
+            if (!string.IsNullOrWhiteSpace(_catalogStatusError))
+            {
+                DownloadsEmptyTitleText.Text = "Could not load Golem Build catalog";
+                DownloadsEmptyHintText.Text = _catalogStatusError;
+            }
+            else if (ResolveBuildTarget() is null)
+            {
+                DownloadsEmptyTitleText.Text = "No Golem Build PC Connected";
+                DownloadsEmptyHintText.Text = "Open Golem on your Windows PC, or enter its IP address in Settings → Manual PC IP.";
+            }
+            else if (!_catalogLoadedOnce || _loadingCatalog)
+            {
+                DownloadsEmptyTitleText.Text = "Searching for Golem Build...";
+                DownloadsEmptyHintText.Text = "Make sure Golem is open on your PC (or enter its IP in Settings → Manual PC IP).";
+            }
+            else
+            {
+                DownloadsEmptyTitleText.Text = "No finished PC ports found on Golem Build";
+                DownloadsEmptyHintText.Text = "Build a PC port (or connect a native PC game) in Golem on your PC and it will appear here.";
+            }
             return;
         }
 
-            var installedById = _games.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
+        if (filtered.Count == 0)
+        {
+            DownloadsEmptyState.IsVisible = true;
+            DownloadsEmptyTitleText.Text = "No matching downloads";
+            DownloadsEmptyHintText.Text = "Try clearing your search filter.";
+            return;
+        }
+
+        DownloadsEmptyState.IsVisible = false;
+
+        var installedById = _games.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
 
         foreach (CatalogGameItem item in filtered)
         {
@@ -858,7 +921,7 @@ public partial class MainWindow : Window
 
             var card = new Border
             {
-                Width = 190,
+                Width = 176,
                 Background = Brush.Parse("#141722"),
                 BorderBrush = Brush.Parse(installed ? "#16A34A" : "#262B3B"),
                 BorderThickness = new Thickness(1.5),
@@ -871,7 +934,7 @@ public partial class MainWindow : Window
 
             var posterBox = new Border
             {
-                Width = 190,
+                Width = 176,
                 Height = 248,
                 Background = Brush.Parse("#181C28"),
                 ClipToBounds = true
@@ -895,7 +958,7 @@ public partial class MainWindow : Window
                 {
                     Source = coverBmp,
                     Stretch = Stretch.UniformToFill,
-                    Width = 190,
+                    Width = 176,
                     Height = 248
                 });
             }
@@ -960,7 +1023,7 @@ public partial class MainWindow : Window
                     : (installed ? "Reinstall Build" : "Download"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Center,
-                Padding = new Thickness(10, 6),
+                Padding = new Thickness(8, 6),
                 FontSize = 12
             };
             dlBtn.Click += (_, _) => _ = DownloadCatalogItemAsync(item, showCompletionPopup: true);
@@ -1122,12 +1185,10 @@ public partial class MainWindow : Window
     private void SwitchPage(int page)
     {
         _activePage = page;
-        DownloadsView.IsVisible = page == PageDownloads;
         LibraryView.IsVisible = page == PageLibrary;
         SettingsView.IsVisible = page == PageSettings;
         DetailView.IsVisible = page == PageDetail;
 
-        StyleTab(TabDownloadsBtn, page == PageDownloads);
         StyleTab(TabLibraryBtn, page is PageLibrary or PageDetail);
         StyleTab(TabSettingsBtn, page == PageSettings);
     }
@@ -1139,16 +1200,14 @@ public partial class MainWindow : Window
         btn.Foreground = Brush.Parse(active ? "#FFFFFF" : "#94A3B8");
     }
 
-    private void OnTabDownloadsClicked(object? sender, RoutedEventArgs e)
-    {
-        SwitchPage(PageDownloads);
-        _ = LoadCatalogAsync();
-    }
-
     private void OnTabLibraryClicked(object? sender, RoutedEventArgs e)
     {
         RefreshLibrary();
         SwitchPage(PageLibrary);
+        if (_catalog.Count == 0)
+        {
+            _ = LoadCatalogAsync();
+        }
     }
 
     private void OnTabSettingsClicked(object? sender, RoutedEventArgs e)
@@ -1174,21 +1233,23 @@ public partial class MainWindow : Window
     {
         RefreshLibrary();
         _ = SyncMissingArtAndMetaFromBuildAsync();
+        _ = LoadCatalogAsync();
     }
 
-    private void OnReloadCatalogClicked(object? sender, RoutedEventArgs e)
-        => _ = LoadCatalogAsync();
-
     private void OnLibraryFilterChanged(object? sender, TextChangedEventArgs e)
-        => RenderLibraryCards();
-
-    private void OnDownloadsFilterChanged(object? sender, TextChangedEventArgs e)
-        => RenderDownloadsCards();
+    {
+        RenderLibraryCards();
+        RenderDownloadsCards();
+    }
 
     private void OnResetControlsClicked(object? sender, RoutedEventArgs e)
     {
         if (_selectedGame is null) return;
-        GameControlsConfig fresh = PortControlsTranslator.BuildDefaultConfig(_selectedGame.GameId, _selectedGame.Platform);
+        GameControlsConfig fresh = PortControlsTranslator.BuildDefaultConfig(
+            _selectedGame.GameTitle,
+            _selectedGame.Platform,
+            _selectedGame.Manifest?.DefaultControls);
+        fresh.GameId = _selectedGame.GameId;
         _storage.SaveControls(fresh);
         RenderDetailControls();
         StatusFooterText.Text = $"Reset controls for {_selectedGame.GameTitle} to defaults.";
@@ -1757,6 +1818,7 @@ public partial class MainWindow : Window
         UpdateDevModeUi();
         UpdatePeersUi();
         LoadSettingsUi();
+        _ = LoadCatalogAsync();
         StatusFooterText.Text = "Settings saved.";
     }
 
@@ -1901,6 +1963,9 @@ public partial class MainWindow : Window
                 {
                     List<CatalogGameItem> cat = await _client.GetBuildCatalogAsync(buildTarget.Value.Host, buildTarget.Value.Port);
                     _catalog = cat;
+                    _catalogLoadedOnce = true;
+                    _catalogStatusError = null;
+                    DownloadsSubtitleText.Text = $"{_catalog.Count} finished PC port(s) & native PC title(s) available from {buildTarget.Value.Host}:{buildTarget.Value.Port}.";
 
                     foreach (InstalledGameState g in _games)
                     {
@@ -1921,10 +1986,6 @@ public partial class MainWindow : Window
                     }
 
                     RefreshLibrary();
-                    if (_activePage == PageDownloads)
-                    {
-                        RenderDownloadsCards();
-                    }
                 }
                 catch
                 {
@@ -2260,6 +2321,7 @@ public partial class MainWindow : Window
                 _storage.SaveSettings(_storage.Settings);
                 UpdatePeersUi();
                 _ = SyncMissingArtAndMetaFromBuildAsync();
+                _ = LoadCatalogAsync();
             }
         }
         catch (Exception ex)
@@ -2297,9 +2359,9 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    int prev = (_activePage + 2) % 3;
-                    SwitchPage(prev);
-                    if (prev == PageDownloads) _ = LoadCatalogAsync();
+                    int targetPage = _activePage == PageLibrary ? PageSettings : PageLibrary;
+                    SwitchPage(targetPage);
+                    if (targetPage == PageLibrary && _catalog.Count == 0) _ = LoadCatalogAsync();
                 }
                 return;
             case GamepadNavAction.NextTab:
@@ -2309,9 +2371,9 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    int next = (_activePage + 1) % 3;
-                    SwitchPage(next);
-                    if (next == PageDownloads) _ = LoadCatalogAsync();
+                    int targetPage = _activePage == PageLibrary ? PageSettings : PageLibrary;
+                    SwitchPage(targetPage);
+                    if (targetPage == PageLibrary && _catalog.Count == 0) _ = LoadCatalogAsync();
                 }
                 return;
             case GamepadNavAction.Back:

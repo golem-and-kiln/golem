@@ -144,7 +144,7 @@ public static class ReleaseBundlePacker
 
         string gameId = SyncPathHelper.SlugifyGameId(gameTitle);
         PortVersionInfo? diskVer = !string.IsNullOrWhiteSpace(portDir)
-            ? PortVersionService.LoadOrDefault(portDir)
+            ? PortVersionService.EnsureAutoVersioned(portDir, targets)
             : null;
         string normalizedPortVer = !string.IsNullOrWhiteSpace(portVersion)
             ? PortVersionService.Normalize(portVersion)
@@ -172,6 +172,13 @@ public static class ReleaseBundlePacker
         string romArgFlag = platLower == "ps2" ? "--disc" : "--rom";
         string? memcardArgFlag = platLower == "ps2" ? "--memcard" : null;
 
+        List<ControlBindingEntry>? defaultControls = null;
+        if (!string.IsNullOrWhiteSpace(portDir))
+        {
+            string portSettingsPath = Path.Combine(portDir, "userdata", "settings.json");
+            defaultControls = PortControlsTranslator.LoadFromSettingsJson(portSettingsPath, gameTitle, platLower).Bindings;
+        }
+
         var manifest = new ReleaseManifest
         {
             GameId = gameId,
@@ -189,6 +196,7 @@ public static class ReleaseBundlePacker
             RomArgFlag = romArgFlag,
             MemcardArgFlag = memcardArgFlag,
             ModFolders = includeMods ? targets.ModFolders : [],
+            DefaultControls = defaultControls,
             Metadata = metadata
         };
 

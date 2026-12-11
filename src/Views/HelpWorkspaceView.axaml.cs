@@ -170,7 +170,7 @@ public partial class HelpWorkspaceView : UserControl
                 ]),
                 new(null, "Automated First-30-Seconds Smoke Test", "Verify the live executable before calling any port complete.", "#60A5FA",
                 [
-                    "Compiling and hitting 12/12 wired capabilities is never enough on its own. Use More Options → Copy PC Port Prompt in the PC Port view's top bar to run an automated launch-and-capture pass across the first 30 seconds of gameplay (boot, logos, intro, title, menu/gameplay).",
+                    "Compiling and hitting 100% wired capabilities is never enough on its own. Use More Options → Copy PC Port Prompt in the PC Port view's top bar to run an automated launch-and-capture pass across the first 30 seconds of gameplay (boot, logos, intro, title, menu/gameplay).",
                     "Every captured screenshot, audio output check, and frame-pacing log is audited for visual seams, culling holes, audio stalls, or input issues — fixing root causes and re-running a clean 30-second pass before handing off completion."
                 ]),
                 new(null, "Persistent Port Log (userdata/port.log)", "Automatic session, stderr, and crash capture in PC Port → Log.", "#F59E0B",

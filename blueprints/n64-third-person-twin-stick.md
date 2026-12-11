@@ -12,7 +12,7 @@ tags: n64, ps1, ps2, controls, camera, twin-stick, third-person, invert-camera, 
 
 # 3rd-Person Twin-Stick Camera
 
-Reusable **Modern Twin Stick** control profile (`Right Stick` third-person camera orbit + `Left Stick` camera-relative movement/strafing) for N64, PS1, and PS2 3D action-adventure games that originally shipped with D-pad/C-button camera rotation, tank-like auto-follow cameras, or single-analog controls. Leaves `Retro N64` / vanilla layouts intact as selectable `F1` control profiles.
+Reusable **Modern** controller profile (`Right Stick` third-person camera orbit + `Left Stick` camera-relative movement/strafing, replacing the legacy `Modern Twin Stick` name) under Golem's **Smart Control Filter** for N64, PS1, and PS2 3D action-adventure games that originally shipped with D-pad/C-button camera rotation, tank-like auto-follow cameras, or single-analog controls. On controller input, `Modern` engages automatically while `Classic` (1:1 untouched console controls) can be toggled ON in `F1 -> Controls`; mouse/keyboard input automatically switches to `MKB`. Note: for ports without game-specific Modern tweaks yet, `Modern` mirrors `Classic` 1:1 until customized.
 
 > **Core vs. Tracked Mods:** Controller-profile separation, weighted dual-stick orbit math, camera auto-follow suppression, lock-on/recenter handoffs, `F1` sensitivity & `Invert Camera X/Y` toggles belong in the **PC Port Core** (`port/`) as an optional profile in `F1 -> Controls`. Game-specific gameplay/balance tweaks (damage scaling, stamina costs, dodge i-frames) are tracked inside siloed `mods/<folder>/` directories and Golem's **Mods** workspace per [`agent_docs/PC_PORT_WORKFLOW.md`](../agent_docs/PC_PORT_WORKFLOW.md) (no separate Vanilla build required).
 
@@ -20,7 +20,7 @@ Reusable **Modern Twin Stick** control profile (`Right Stick` third-person camer
 
 ## Blueprint Checklist
 
-- **Selectable `F1` Profile (`Modern Twin Stick`):** Coexists cleanly alongside `Retro N64` / vanilla, `Mouse & Keyboard`, and `Custom` without altering vanilla controller presets.
+- **Smart Control Filter Integration (`Modern` / `Classic` / `MKB` / `Custom`):** When `Smart Control Filter` is active (`"Auto"`), controller input automatically selects `Modern` (or `Classic` 1:1 console controls when the `Classic` toggle is enabled in `F1 -> Controls`), mouse/keyboard input automatically switches to `MKB`, and enabling `Custom` lets players override bindings manually.
 - **Responsive Twin-Stick Curve + Turn Acceleration:** Radial deadzone + progressive cubic response (`0.25 * r + 0.75 * r^3`, base `kBaseYawRadPerTick = 0.095f`, `kBasePitchRadPerTick = 0.062f` at 30 Hz, `twin_stick_sensitivity = 1.00f` default) plus a sustained outer-rim turn acceleration ramp (above `0.72` throw, boosting turn speed up to `+70%` over ~0.40s while resetting immediately on direction reversal) and responsive velocity blending so light nudges stay precise while full sweeps pan briskly and smoothly.
 - **Camera-Relative Movement & Strafing:** Left Stick Up/Down moves forward/backward relative to the active camera yaw while Left Stick Left/Right strafes smoothly via the game's native analog movement vector (zeroing legacy D-pad camera interference in gameplay).
 - **`Invert Camera X/Y` & Sensitivity in `F1` Settings:** Exposes `Twin-Stick Camera Sensitivity` (`[0.20x, 3.00x]`, default `1.00x`), `Invert Camera X`, and `Invert Camera Y`, persisted to `userdata/settings.json` (`invert_look_x`, `invert_look_y`, `twin_stick_sensitivity`) and wired into `input_bridge` immediately on change.
@@ -32,7 +32,7 @@ Reusable **Modern Twin Stick** control profile (`Right Stick` third-person camer
 ## 1. Profile Separation & Control Mapping (`port/input/controls.c`, `port/include/port/controls.h`)
 
 1. **Config Fields (`CvlControlConfig`):**
-   - `profile_name`: `"Modern Twin Stick"` parsed to `*_PROFILE_MODERN_TWIN_STICK`.
+   - `Smart Control Filter`: resolves active device + `classic_controls` / `custom_controls` to `Modern` (`*_PROFILE_MODERN`, formerly `MODERN_TWIN_STICK`), `Classic` (`*_PROFILE_CLASSIC`), `MKB` (`*_PROFILE_MKB`), or `Custom` (`*_PROFILE_CUSTOM`). Also accepts legacy `"Modern Twin Stick"` / `"Retro N64"` / `"Mouse & Keyboard"` strings in `settings.json` for backwards compatibility.
    - `twin_stick_sensitivity`: `float` in `[0.20f, 3.00f]` (default `1.00f`).
    - `invert_look_x`: `bool` (`false` default).
    - `invert_look_y`: `bool` (`false` default).
@@ -92,7 +92,7 @@ Reusable **Modern Twin Stick** control profile (`Right Stick` third-person camer
 
 ## 3. F1 Settings & Native In-Game Options Parity
 
-- **`F1 -> Controls -> Modern Twin Stick` (`port/overlay/overlay.cpp`):**
+- **`F1 -> Controls -> Modern / MKB Tuning` (`port/overlay/overlay.cpp`):**
   - `Twin-Stick Camera Sensitivity` slider (`0.20x` – `3.00x`, default `1.00x`)
   - `Invert Camera X (Horizontal)` checkbox
   - `Invert Camera Y (Vertical)` checkbox
@@ -107,10 +107,10 @@ Reusable **Modern Twin Stick** control profile (`Right Stick` third-person camer
 ## 4. Verification Checklist
 
 1. **Unit Tests (`tests/test_controls.c`):**
-   - `Modern Twin Stick` profile parses cleanly and defaults to `twin_stick_sensitivity = 1.00f`.
+   - Smart Control Filter resolves controller input to `Modern` (by default) with `twin_stick_sensitivity = 1.00f`, or `Classic` when `classic_controls` is toggled ON, and auto-switches to `MKB` on mouse/keyboard activity.
    - In gameplay (`menu_mode == false`): Right Stick stays isolated from `OSContPad.stick_x/y`, Left Stick maps 1:1 to analog movement, and combat shoulder/face buttons match.
    - In menu mode (`menu_mode == true`): Left Stick maps to `DPAD_*` and `B` maps to Menu Cancel.
    - `Invert Camera X/Y` and sensitivity bounds persist through `port_settings_save` / `port_settings_load`.
 2. **Runtime Verification:**
-   - Switch between `Retro N64` and `Modern Twin Stick` live in `F1 -> Controls`: `Retro N64` preserves authentic camera behavior; `Modern Twin Stick` orbits smoothly with Right Stick at deliberate speed and strafes Left/Right without camera auto-follow fight.
+   - Toggle **Classic Controls** ON/OFF in `F1 -> Controls`: `Classic` preserves 1:1 authentic console camera/button behavior with zero tweaks; `Modern` (default on controller) orbits smoothly with Right Stick at deliberate speed and strafes Left/Right without camera auto-follow fight.
    - Holding lock-on/recenter (`LB` / `R3`) centers cleanly; entering pause, dialogue, cutscenes, or 1st-person look yields camera control without glitches.

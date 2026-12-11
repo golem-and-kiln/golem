@@ -355,6 +355,9 @@ public sealed class AiAgentNotes
     [JsonPropertyName("source_organization")]
     public string SourceOrganization { get; set; } = "";
 
+    [JsonPropertyName("pc_port_standards")]
+    public string PcPortStandards { get; set; } = "";
+
     [JsonPropertyName("user_notes")]
     public string UserNotes { get; set; } = "";
 }

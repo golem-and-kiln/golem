@@ -344,7 +344,11 @@ unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette
     auto& c = st.controls;
     const float s = ImGui::GetFontSize() / 16.0f;
 
-    if (GolemUI::BeginCard("CardCtrlProfile", "Controller & Live Input", "Profile selection, connected device, and live analog preview", GolemIcon::Controls)) {
+    if (GolemUI::BeginCard("CardCtrlProfile", "Smart Control Filter & Live Input",
+                           c.smart_filter_enabled
+                               ? "Automatically switches between Modern (Controller) and MKB (Mouse & Keyboard)"
+                               : "Profile selection, connected device, and live analog preview",
+                           GolemIcon::Controls)) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("Active Device:");
         ImGui::SameLine();
@@ -359,7 +363,32 @@ unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette
             GolemUI::RegisterHelp("Pulses the connected controller's rumble motors for 350 ms.");
         }
 
-        if (!c.profile_names.empty()) {
+        if (c.smart_filter_enabled) {
+            const char* mode_lbl = c.active_mode_label.c_str();
+            if (!mode_lbl || !mode_lbl[0]) {
+                if (c.custom_controls || c.is_custom_profile) mode_lbl = "Custom";
+                else if (c.is_mouse_keyboard_profile) mode_lbl = "MKB (Mouse & Keyboard)";
+                else if (c.classic_controls) mode_lbl = "Classic (Controller)";
+                else mode_lbl = "Modern (Controller)";
+            }
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Active Control Mode:");
+            ImGui::SameLine();
+            GolemUI::Badge(mode_lbl, pal.accent_soft, pal.accent_hover);
+
+            if (GolemUI::ToggleSwitch("classic_ctrl", "Classic Controls (Original Console Mapping)",
+                                      &c.classic_controls, c.classic_controls,
+                                      "Uses 1:1 original console controls with zero gameplay or control tweaks when on controller.")) {
+                if (c.on_classic_changed) c.on_classic_changed(c.classic_controls);
+                flags |= GOLEM_ACT_SETTINGS_CHANGED;
+            }
+            if (GolemUI::ToggleSwitch("custom_ctrl", "Use Custom Bindings",
+                                      &c.custom_controls, c.custom_controls,
+                                      "Overrides the Smart Control Filter with manual per-button controller/keyboard bindings.")) {
+                if (c.on_custom_changed) c.on_custom_changed(c.custom_controls);
+                flags |= GOLEM_ACT_SETTINGS_CHANGED;
+            }
+        } else if (!c.profile_names.empty()) {
             ImGui::AlignTextToFramePadding();
             GolemUI::SettingRowLabel("Control Profile", c.active_profile_idx != 0);
             ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
@@ -386,8 +415,8 @@ unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette
     }
     GolemUI::EndCard();
 
-    if (c.is_mouse_keyboard_profile) {
-        if (GolemUI::BeginCard("CardMK", "Mouse & Keyboard Tuning", "Aiming sensitivity, inversion, and active key layout", GolemIcon::Controls)) {
+    auto draw_mk_card = [&]() {
+        if (GolemUI::BeginCard("CardMK", "Mouse & Keyboard Tuning (MKB)", "Aiming sensitivity, inversion, and active key layout", GolemIcon::Controls)) {
             ImGui::AlignTextToFramePadding();
             GolemUI::SettingRowLabel("Mouse Sensitivity", std::fabs(c.mouse_sensitivity - 1.0f) > 0.01f);
             ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
@@ -398,21 +427,109 @@ unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette
             GolemUI::RegisterHelp("Scales mouse look speed (ADS sensitivity scales proportionally).");
             ImGui::TextDisabled("Effective Aiming (ADS) Sensitivity: %.2f", c.mouse_sensitivity * c.ads_sensitivity_ratio);
 
+            if (c.has_invert_look_x) {
+                if (GolemUI::ToggleSwitch("inv_x_mkb", "Invert Mouse X", &c.invert_look_x, c.invert_look_x,
+                                          "Reverses horizontal mouse look direction during gameplay.")) {
+                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
+                }
+            }
             if (GolemUI::ToggleSwitch("inv_y", "Invert Mouse Y", &c.invert_look_y, c.invert_look_y,
                                       "Reverses vertical mouse look direction during FPS/camera gameplay.")) {
                 flags |= GOLEM_ACT_SETTINGS_CHANGED;
             }
 
+            const auto& bullets = !c.mkb_mapping_bullets.empty() ? c.mkb_mapping_bullets : c.mapping_bullets;
+            if (!bullets.empty()) {
+                ImGui::Spacing();
+                ImGui::SeparatorText("Active MKB Mapping");
+                for (const auto& line : bullets) {
+                    ImGui::BulletText("%s", line.c_str());
+                }
+            }
+        }
+        GolemUI::EndCard();
+    };
+
+    auto draw_pad_card = [&]() {
+        const char* pad_title = (c.smart_filter_enabled && c.classic_controls)
+            ? "Gamepad Tuning (Classic)"
+            : (c.smart_filter_enabled ? "Gamepad Tuning (Modern)" : "Gamepad Tuning");
+        if (GolemUI::BeginCard("CardPadTuning", pad_title, "Deadzones, button swaps, and vibration", GolemIcon::Controls)) {
+            if (c.has_twin_stick_tuning && !c.classic_controls) {
+                ImGui::AlignTextToFramePadding();
+                GolemUI::SettingRowLabel("Camera Sensitivity (Right Stick)", std::fabs(c.twin_stick_sensitivity - 1.0f) > 0.01f);
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::SliderFloat("##TwinStickSens", &c.twin_stick_sensitivity, 0.20f, 3.00f, "%.2f")) {
+                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
+                }
+            }
+            if (c.has_invert_look_x && !c.classic_controls) {
+                if (GolemUI::ToggleSwitch("inv_x_pad", "Invert Camera X", &c.invert_look_x, c.invert_look_x,
+                                          "Reverses horizontal Right Stick camera orbit.")) {
+                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
+                }
+                if (GolemUI::ToggleSwitch("inv_y_pad", "Invert Camera Y", &c.invert_look_y, c.invert_look_y,
+                                          "Reverses vertical Right Stick camera orbit.")) {
+                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
+                }
+            }
+            if (c.has_swap_z_and_l) {
+                if (GolemUI::ToggleSwitch("swap_zl", "Swap Z and L (LT <-> Select)", &c.swap_z_and_l, c.swap_z_and_l,
+                                          "Swaps N64 Z trigger and L shoulder button on modern controllers.")) {
+                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
+                }
+            }
+            if (c.has_swap_stick_and_dpad) {
+                if (GolemUI::ToggleSwitch("swap_sd", "Swap Left Stick and D-Pad", &c.swap_stick_and_dpad, c.swap_stick_and_dpad,
+                                          "Uses the controller D-Pad for analog movement and Left Stick for D-Pad.")) {
+                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
+                }
+            }
+            if (GolemUI::ToggleSwitch("rumble", "Controller Rumble", &c.rumble_enabled, !c.rumble_enabled,
+                                      "Enables force-feedback rumble effects on supported controllers.")) {
+                flags |= GOLEM_ACT_SETTINGS_CHANGED;
+            }
+
+            ImGui::AlignTextToFramePadding();
+            GolemUI::SettingRowLabel("Left Stick Deadzone", std::fabs(c.stick_deadzone - 0.15f) > 0.01f);
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::SliderFloat("##StickDZ", &c.stick_deadzone, 0.0f, 0.45f, "%.2f")) {
+                flags |= GOLEM_ACT_SETTINGS_CHANGED;
+            }
+            GolemUI::RegisterHelp("Inner deadzone shown as the amber ring inside the live stick visualizer above.");
+
+            if (c.has_c_stick_threshold) {
+                ImGui::AlignTextToFramePadding();
+                GolemUI::SettingRowLabel("Right Stick -> C-Buttons", std::fabs(c.c_stick_threshold - 0.45f) > 0.01f);
+                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::SliderFloat("##CThresh", &c.c_stick_threshold, 0.15f, 0.85f, "%.2f")) {
+                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
+                }
+            }
+
+            ImGui::AlignTextToFramePadding();
+            GolemUI::SettingRowLabel("Trigger Threshold (LT/RT)", std::fabs(c.trigger_threshold - 0.25f) > 0.01f);
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
+            ImGui::SetNextItemWidth(-1.0f);
+            if (ImGui::SliderFloat("##TrigThresh", &c.trigger_threshold, 0.05f, 0.80f, "%.2f")) {
+                flags |= GOLEM_ACT_SETTINGS_CHANGED;
+            }
+
             if (!c.mapping_bullets.empty()) {
                 ImGui::Spacing();
-                ImGui::SeparatorText("Active Mapping");
+                ImGui::SeparatorText(c.controller_mapping_title.empty() ? "Active Controller Mapping" : c.controller_mapping_title.c_str());
                 for (const auto& line : c.mapping_bullets) {
                     ImGui::BulletText("%s", line.c_str());
                 }
             }
         }
         GolemUI::EndCard();
-    } else if (c.is_custom_profile) {
+    };
+
+    auto draw_custom_card = [&]() {
         if (GolemUI::BeginCard("CardCustomBinds", "Custom Button & Axis Bindings",
                                "Click Bind then press any gamepad button, axis, hat, or keyboard key", GolemIcon::Controls)) {
             if (ImGui::Button("Reset Custom Bindings to Defaults")) {
@@ -472,61 +589,26 @@ unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette
             }
         }
         GolemUI::EndCard();
-    } else {
-        if (GolemUI::BeginCard("CardPadTuning", "Gamepad Tuning", "Deadzones, button swaps, and vibration", GolemIcon::Controls)) {
-            if (c.has_swap_z_and_l) {
-                if (GolemUI::ToggleSwitch("swap_zl", "Swap Z and L (LT <-> Select)", &c.swap_z_and_l, c.swap_z_and_l,
-                                          "Swaps N64 Z trigger and L shoulder button on modern controllers.")) {
-                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
-                }
-            }
-            if (c.has_swap_stick_and_dpad) {
-                if (GolemUI::ToggleSwitch("swap_sd", "Swap Left Stick and D-Pad", &c.swap_stick_and_dpad, c.swap_stick_and_dpad,
-                                          "Uses the controller D-Pad for analog movement and Left Stick for D-Pad.")) {
-                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
-                }
-            }
-            if (GolemUI::ToggleSwitch("rumble", "Controller Rumble", &c.rumble_enabled, !c.rumble_enabled,
-                                      "Enables force-feedback rumble effects on supported controllers.")) {
-                flags |= GOLEM_ACT_SETTINGS_CHANGED;
-            }
+    };
 
-            ImGui::AlignTextToFramePadding();
-            GolemUI::SettingRowLabel("Left Stick Deadzone", std::fabs(c.stick_deadzone - 0.15f) > 0.01f);
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
-            ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::SliderFloat("##StickDZ", &c.stick_deadzone, 0.0f, 0.45f, "%.2f")) {
-                flags |= GOLEM_ACT_SETTINGS_CHANGED;
-            }
-            GolemUI::RegisterHelp("Inner deadzone shown as the amber ring inside the live stick visualizer above.");
-
-            if (c.has_c_stick_threshold) {
-                ImGui::AlignTextToFramePadding();
-                GolemUI::SettingRowLabel("Right Stick -> C-Buttons", std::fabs(c.c_stick_threshold - 0.45f) > 0.01f);
-                ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::SliderFloat("##CThresh", &c.c_stick_threshold, 0.15f, 0.85f, "%.2f")) {
-                    flags |= GOLEM_ACT_SETTINGS_CHANGED;
-                }
-            }
-
-            ImGui::AlignTextToFramePadding();
-            GolemUI::SettingRowLabel("Trigger Threshold (LT/RT)", std::fabs(c.trigger_threshold - 0.25f) > 0.01f);
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
-            ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::SliderFloat("##TrigThresh", &c.trigger_threshold, 0.05f, 0.80f, "%.2f")) {
-                flags |= GOLEM_ACT_SETTINGS_CHANGED;
-            }
-
-            if (!c.mapping_bullets.empty()) {
-                ImGui::Spacing();
-                ImGui::SeparatorText("Active Mapping");
-                for (const auto& line : c.mapping_bullets) {
-                    ImGui::BulletText("%s", line.c_str());
-                }
-            }
+    if (c.smart_filter_enabled) {
+        if (c.custom_controls || c.is_custom_profile) {
+            draw_custom_card();
+        } else if (c.is_mouse_keyboard_profile) {
+            draw_mk_card();
+            draw_pad_card();
+        } else {
+            draw_pad_card();
+            draw_mk_card();
         }
-        GolemUI::EndCard();
+    } else {
+        if (c.is_mouse_keyboard_profile) {
+            draw_mk_card();
+        } else if (c.is_custom_profile) {
+            draw_custom_card();
+        } else {
+            draw_pad_card();
+        }
     }
 
     return flags;

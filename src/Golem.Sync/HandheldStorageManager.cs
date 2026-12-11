@@ -639,6 +639,10 @@ public sealed class HandheldStorageManager
             {
                 SaveGameMetadata(manifest.GameId, manifest.Metadata);
             }
+            if (manifest.DefaultControls is { Count: > 0 })
+            {
+                SyncCorePortControls(manifest.GameId, manifest.Platform, manifest.DefaultControls);
+            }
             string bundledArtDir = Path.Combine(targetVersionDir, "artwork");
             if (Directory.Exists(bundledArtDir))
             {
@@ -809,12 +813,17 @@ public sealed class HandheldStorageManager
         return Directory.EnumerateFiles(dir, $"{safeKind}.*").FirstOrDefault();
     }
 
-    public GameControlsConfig LoadOrCreateControls(string gameId, string platform)
+    public GameControlsConfig LoadOrCreateControls(
+        string gameId,
+        string platform,
+        string? gameTitle = null,
+        IReadOnlyList<ControlBindingEntry>? manifestDefaults = null)
     {
         lock (_gate)
         {
             Directory.CreateDirectory(ControlsDir);
             string safeId = SyncPathHelper.SanitizeSegment(gameId);
+            string titleOrId = !string.IsNullOrWhiteSpace(gameTitle) ? gameTitle : safeId;
             string path = Path.Combine(ControlsDir, $"{safeId}.json");
             if (File.Exists(path))
             {
@@ -823,9 +832,11 @@ public sealed class HandheldStorageManager
                     var loaded = JsonSerializer.Deserialize<GameControlsConfig>(File.ReadAllText(path), GolemSyncDefaults.JsonOptions);
                     if (loaded is not null)
                     {
-                        loaded.GameId = safeId;
+                        loaded.GameId = titleOrId;
                         if (string.IsNullOrWhiteSpace(loaded.Platform)) loaded.Platform = platform;
-                        return PortControlsTranslator.NormalizeSorted(loaded);
+                        PortControlsTranslator.NormalizeSorted(loaded, manifestDefaults);
+                        loaded.GameId = safeId;
+                        return loaded;
                     }
                 }
                 catch
@@ -833,9 +844,40 @@ public sealed class HandheldStorageManager
                 }
             }
 
-            GameControlsConfig fresh = PortControlsTranslator.BuildDefaultConfig(safeId, platform);
+            GameControlsConfig fresh = PortControlsTranslator.BuildDefaultConfig(titleOrId, platform, manifestDefaults);
+            fresh.GameId = safeId;
             File.WriteAllText(path, JsonSerializer.Serialize(fresh, GolemSyncDefaults.JsonOptions));
             return fresh;
+        }
+    }
+
+    public void SyncCorePortControls(string gameId, string platform, IReadOnlyList<ControlBindingEntry> coreControls)
+    {
+        if (coreControls is not { Count: > 0 }) return;
+        lock (_gate)
+        {
+            Directory.CreateDirectory(ControlsDir);
+            string safeId = SyncPathHelper.SanitizeSegment(gameId);
+            var cfg = new GameControlsConfig
+            {
+                GameId = safeId,
+                Platform = (platform ?? "").Trim().ToLowerInvariant(),
+                Customized = false,
+                UpdatedUtc = DateTime.UtcNow.ToString("O"),
+                Bindings = coreControls.Select(b => new ControlBindingEntry
+                {
+                    ActionId = b.ActionId,
+                    DisplayName = b.DisplayName,
+                    Description = b.Description,
+                    KbmBinding = string.IsNullOrWhiteSpace(b.KbmBinding) ? "Unbound" : b.KbmBinding,
+                    ControllerBinding = string.IsNullOrWhiteSpace(b.ControllerBinding) ? "Unbound" : b.ControllerBinding,
+                    DefaultKbm = string.IsNullOrWhiteSpace(b.KbmBinding) ? "Unbound" : b.KbmBinding,
+                    DefaultController = string.IsNullOrWhiteSpace(b.ControllerBinding) ? "Unbound" : b.ControllerBinding
+                }).ToList()
+            };
+            string path = Path.Combine(ControlsDir, $"{safeId}.json");
+            File.WriteAllText(path, JsonSerializer.Serialize(cfg, GolemSyncDefaults.JsonOptions));
+            PortControlsTranslator.ApplyControlsToSettingsJson(GetGameSettingsFile(safeId), cfg);
         }
     }
 

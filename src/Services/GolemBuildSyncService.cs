@@ -234,7 +234,7 @@ public sealed class GolemBuildSyncService : IDisposable
 
             (string? coverPath, string? heroPath) = ResolveArtworkPaths(entry, proj);
             GameMetadataPayload? meta = BuildMetadataPayload(entry, proj);
-            PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
+            PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
             string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
             SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
                 ? SaveRevisionTracker.RefreshAndGetState(
@@ -284,7 +284,7 @@ public sealed class GolemBuildSyncService : IDisposable
             bool hasRom = !string.IsNullOrWhiteSpace(proj.RomFilePath) && File.Exists(proj.RomFilePath);
             (string? coverPath, string? heroPath) = ResolveArtworkPaths(null, proj);
             GameMetadataPayload? meta = BuildMetadataPayload(null, proj);
-            PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
+            PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
             string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
             SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
                 ? SaveRevisionTracker.RefreshAndGetState(

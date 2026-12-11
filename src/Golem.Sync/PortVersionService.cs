@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Golem.Sync;
 
@@ -9,6 +10,7 @@ public sealed class PortVersionInfo
     public string Version { get; set; } = "1.0.0";
     public string UpdatedUtc { get; set; } = "";
     public string Notes { get; set; } = "";
+    public string ContentHash { get; set; } = "";
 }
 
 public static class PortVersionService
@@ -50,8 +52,122 @@ public static class PortVersionService
         info.Version = Normalize(info.Version);
         info.UpdatedUtc = DateTime.UtcNow.ToString("O");
         info.Notes ??= "";
+        info.ContentHash ??= "";
         string path = Path.Combine(portDir, FileName);
         File.WriteAllText(path, JsonSerializer.Serialize(info, GolemSyncDefaults.JsonOptions));
+    }
+
+    public static string ComputePortContentHash(string? portDir, PortTargetDiscovery? targets = null)
+    {
+        if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir))
+        {
+            return "";
+        }
+
+        targets ??= ReleaseBundlePacker.DiscoverPortTargets(portDir);
+        string binFp = ComputeBinaryFingerprint(targets);
+        string settingsPath = Path.Combine(portDir, "userdata", "settings.json");
+        bool hasSettings = File.Exists(settingsPath);
+        if (string.IsNullOrEmpty(binFp) && !hasSettings)
+        {
+            return "";
+        }
+
+        var sb = new StringBuilder();
+        sb.Append("bin=").Append(binFp).Append('\n');
+
+        string modsDir = Path.Combine(portDir, "mods");
+        if (Directory.Exists(modsDir))
+        {
+            foreach (string modFolder in Directory.EnumerateDirectories(modsDir).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+            {
+                string folderName = Path.GetFileName(modFolder);
+                if (string.IsNullOrWhiteSpace(folderName)) continue;
+                sb.Append("mod=").Append(folderName).Append('\n');
+                foreach (string file in Directory.EnumerateFiles(modFolder, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    string ext = Path.GetExtension(file);
+                    string fileName = Path.GetFileName(file);
+                    if (!fileName.Equals("mod.json", StringComparison.OrdinalIgnoreCase)
+                        && !ext.Equals(".dll", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        var fi = new FileInfo(file);
+                        string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(modFolder, file));
+                        sb.Append("  ").Append(rel).Append(':').Append(fi.Length).Append(':').Append(fi.LastWriteTimeUtc.Ticks).Append('\n');
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        if (hasSettings)
+        {
+            try
+            {
+                if (JsonNode.Parse(File.ReadAllText(settingsPath)) is JsonObject root
+                    && root["controls"] is JsonObject ctrl)
+                {
+                    bool classic = ctrl["classic_controls"] is JsonValue cv && cv.TryGetValue(out bool cb) && cb;
+                    sb.Append("classic=").Append(classic ? "1" : "0").Append('\n');
+                    if (ctrl["action_bindings"] is JsonArray arr)
+                    {
+                        sb.Append("actions=").Append(arr.ToJsonString(GolemSyncDefaults.CompactJsonOptions)).Append('\n');
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(hash).ToLowerInvariant()[..16];
+    }
+
+    public static PortVersionInfo EnsureAutoVersioned(string? portDir, PortTargetDiscovery? targets = null)
+    {
+        PortVersionInfo loaded = LoadOrDefault(portDir);
+        if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir))
+        {
+            return loaded;
+        }
+
+        string currentHash = ComputePortContentHash(portDir, targets);
+        if (string.IsNullOrEmpty(currentHash))
+        {
+            return loaded;
+        }
+
+        string versionFile = Path.Combine(portDir, FileName);
+        if (!File.Exists(versionFile))
+        {
+            loaded.Version = DefaultVersion;
+            loaded.ContentHash = currentHash;
+            Save(portDir, loaded);
+            return loaded;
+        }
+
+        if (string.IsNullOrWhiteSpace(loaded.ContentHash))
+        {
+            loaded.ContentHash = currentHash;
+            Save(portDir, loaded);
+            return loaded;
+        }
+
+        if (!string.Equals(loaded.ContentHash, currentHash, StringComparison.OrdinalIgnoreCase))
+        {
+            loaded.Version = Bump(loaded.Version, "patch");
+            loaded.ContentHash = currentHash;
+            Save(portDir, loaded);
+        }
+
+        return loaded;
     }
 
     public static string Normalize(string? raw)

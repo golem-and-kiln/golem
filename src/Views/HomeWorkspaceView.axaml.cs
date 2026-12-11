@@ -1329,7 +1329,7 @@ public partial class HomeWorkspaceView : UserControl
     {
         (_, _, double portPct, _, _, _) = GetPcPortInfo(platId, snap);
         int wired = snap.PortReport?.WiredCount ?? 0;
-        int total = snap.PortReport?.TotalCount ?? 12;
+        int total = snap.PortReport?.TotalCount ?? PortBoilerplateAuditor.Ps2StandardCapabilityCount;
         bool hasExe = !string.IsNullOrWhiteSpace(snap.PortReport?.ExePath) && File.Exists(snap.PortReport.ExePath);
 
         string accentHex = isComplete ? "#10B981" : "#3B82F6";

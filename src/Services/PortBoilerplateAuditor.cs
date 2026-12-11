@@ -8,8 +8,42 @@ public static class PortBoilerplateAuditor
 {
     private static readonly string[] ExcludeExeSubstrs = ["test", "compiler", "tool", "glslang", "bench", "sampler", "replay", "a.exe"];
 
-    public const int Ps2StandardCapabilityCount = 12;
-    public const int N64StandardCapabilityCount = 12;
+    public const int Ps2StandardCapabilityCount = 13;
+    public const int N64StandardCapabilityCount = 14;
+    public const int Ps1StandardCapabilityCount = 9;
+
+    private static readonly string[] MenuMouseTokens =
+    [
+        "MenuMouse",
+        "menu_mouse",
+        "port_controls_menu_mouse",
+        "menu_cursor_visible",
+        "WindowToVirtualUI",
+        "WindowToN64",
+        "menu_accept_edge"
+    ];
+
+    private static readonly string[] CursorTokens =
+    [
+        "SDL_CreateColorCursor",
+        "Cursor_Init",
+        "Cursor_Update",
+        "cursor_tex",
+        "menu_cursor_visible"
+    ];
+
+    private static readonly string[] IntroSkipTokens =
+    [
+        "FeedIntroKey",
+        "intro_skip",
+        "IntroSkip",
+        "skip_intro",
+        "handle_opening_intro_advance",
+        "handle_rare_intro",
+        "is_skippable_intro_state",
+        "intro_advance",
+        "g_pending_title_intro_skip"
+    ];
 
     public static PortBoilerplateReport AuditPs2Port(string gameTitle, string? portDir)
     {
@@ -29,6 +63,12 @@ public static class PortBoilerplateAuditor
             [Path.Combine(portDir, "patches"), Path.Combine(portDir, "game")],
             ["port_widescreen(", "applyViewScreenMatrix(", "scePadRead", "sceMcGetInfo", "port_quick_write(", "port_sdrdrv"],
             out _);
+        HashSet<string> uxTokens = ScanCodeTreeForTokens(
+            [Path.Combine(portDir, "patches"), Path.Combine(portDir, "game"), Path.Combine(portDir, "port")],
+            [.. MenuMouseTokens, .. CursorTokens, .. IntroSkipTokens],
+            out _);
+        bool hasMenuMouse = ContainsAny(uxTokens, MenuMouseTokens) && ContainsAny(uxTokens, CursorTokens);
+        bool hasIntroSkip = ContainsAny(uxTokens, IntroSkipTokens);
         string overlayTxt = SafeReadText(Path.Combine(portDir, "port", "overlay", "overlay.cpp"));
         string videoTxt = SafeReadText(Path.Combine(portDir, "port", "platform", "video.c"));
         string kernelTxt = SafeReadText(Path.Combine(portDir, "port", "platform", "kernel.c"));
@@ -88,6 +128,11 @@ public static class PortBoilerplateAuditor
                     || (hasDecompDir && File.Exists(Path.Combine(portDir, "patches", "game", "input.patch")))),
                 "controls.c + standard PS2↔Gamepad scePadRead",
                 "Route scePadRead through port/sdk/controls.c (XInput / DirectInput)"),
+
+            Ps2Check("Controls", "Mouse Menus & Intro Skips",
+                hasMenuMouse && hasIntroSkip,
+                "Point-and-click menus, auto-hide cursor & click/key intro skips",
+                DescribeMenuMouseAndIntroNeeds(hasMenuMouse, hasIntroSkip)),
 
             Ps2Check("Controls", "In-game Settings Overlay (F1)",
                 File.Exists(Path.Combine(portDir, "port", "overlay", "overlay.cpp"))
@@ -178,14 +223,16 @@ public static class PortBoilerplateAuditor
                 PlatformLabel = "PS1 Native PC Port",
                 PortName = "None",
                 WiredCount = 0,
-                TotalCount = 8
+                TotalCount = Ps1StandardCapabilityCount
             };
         }
 
         HashSet<string> srcTokens = ScanCodeTreeForTokens(
             [Path.Combine(portDir, "src"), Path.Combine(portDir, "include")],
-            ["pc_wide"],
+            ["pc_wide", .. MenuMouseTokens, .. CursorTokens, .. IntroSkipTokens],
             out _);
+        bool hasMenuMouse = ContainsAny(srcTokens, MenuMouseTokens) && ContainsAny(srcTokens, CursorTokens);
+        bool hasIntroSkip = ContainsAny(srcTokens, IntroSkipTokens);
         string pcConfig = SafeReadText(Path.Combine(portDir, "src", "pc_config.c"));
         string psyxRender = SafeReadText(Path.Combine(portDir, "PsyCross", "src", "render", "PsyX_render.cpp"));
         string psyxPad = SafeReadText(Path.Combine(portDir, "PsyCross", "src", "pad", "PsyX_pad.cpp"));
@@ -199,6 +246,7 @@ public static class PortBoilerplateAuditor
             Check("Graphics", "Hardware PC renderer (PsyCross)", !string.IsNullOrEmpty(psyxRender) && Directory.Exists(Path.Combine(portDir, "PsyCross")), "PsyCross OpenGL backend", "Connect PsyCross renderer"),
             Check("Graphics", "Widescreen (16:9)", pcConfig.Contains("widescreenMode", StringComparison.Ordinal) || srcTokens.Contains("pc_wide"), "Hor+ widescreen projection", "Add Hor+ widescreen hooks"),
             Check("Controls", "Gamepad / SDL controller", !string.IsNullOrEmpty(psyxPad) && pcConfig.Contains("controllerMovement", StringComparison.Ordinal), "PsyX_pad + analog/dpad controller", "Route controller input via PsyX_pad"),
+            Check("Controls", "Mouse Menus & Intro Skips", hasMenuMouse && hasIntroSkip, "Point-and-click menus, auto-hide cursor & click/key intro skips", DescribeMenuMouseAndIntroNeeds(hasMenuMouse, hasIntroSkip)),
             Check("Saves & MC", "Quick Save / Quick Load", File.Exists(Path.Combine(portDir, "src", "pc_quicksave.c")), "src/pc_quicksave.c", "Wire pc_quicksave.c"),
             Check("System", "Audio / XA / FMV volume config", File.Exists(Path.Combine(portDir, "src", "pc_audio_config.c")) && pcConfig.Contains("xaVolume", StringComparison.Ordinal), "pc_audio_config.c + XA/FMV volume", "Wire pc_audio_config"),
             Check("System", "Settings / Launcher & Build", Directory.Exists(Path.Combine(portDir, "launcher")) && (hasExe || Directory.Exists(Path.Combine(portDir, "cmake"))), "launcher + CMakeLists", "Configure CMake/launcher build")
@@ -295,7 +343,16 @@ public static class PortBoilerplateAuditor
                 "set_speed_multiplier",
                 "userdata/memcard",
                 "SaveType",
-                "change_save_file"
+                "change_save_file",
+                "ControllerAndRumblePak",
+                "set_rumble",
+                "SetRumble",
+                "SDL_GameControllerRumble",
+                "SDL_INIT_HAPTIC",
+                "register_config_path",
+                .. MenuMouseTokens,
+                .. CursorTokens,
+                .. IntroSkipTokens
             ],
             out _);
 
@@ -367,6 +424,13 @@ public static class PortBoilerplateAuditor
             && portTokens.Contains("savestate_restore_rdram")
             && portTokens.Contains("set_speed_multiplier");
 
+        bool hasMenuMouse = ContainsAny(portTokens, MenuMouseTokens) && ContainsAny(portTokens, CursorTokens);
+        bool hasIntroSkip = ContainsAny(portTokens, IntroSkipTokens);
+        bool hasComboPak = portTokens.Contains("ControllerAndRumblePak")
+            && (portTokens.Contains("set_rumble") || portTokens.Contains("SetRumble"))
+            && (portTokens.Contains("SDL_GameControllerRumble") || portTokens.Contains("SDL_INIT_HAPTIC"))
+            && (portTokens.Contains("register_config_path") || portTokens.Contains("userdata/memcard"));
+
         bool hasPersistence = File.Exists(Path.Combine(portDir, "userdata", "settings.json"))
             && (portTokens.Contains("userdata/memcard")
                 || portTokens.Contains("SaveType")
@@ -410,6 +474,11 @@ public static class PortBoilerplateAuditor
                 "ultramodern::input::callbacks_t ↔ N64 'default' mapper + toggles",
                 "Wire ultramodern input callbacks to N64 'default' profile & both toggles"),
 
+            Check("Controls", "Mouse Menus & Intro Skips",
+                hasMenuMouse && hasIntroSkip,
+                "Point-and-click menus, retro cursor & click/key intro skips",
+                DescribeMenuMouseAndIntroNeeds(hasMenuMouse, hasIntroSkip)),
+
             Check("System", "Read-Only Retail ROM Loader (Zero Bundled ROMs)",
                 hasRomLoader,
                 "Read-only retail ROM loader + recomp::set_rom_contents (0 ROMs in port)",
@@ -431,6 +500,11 @@ public static class PortBoilerplateAuditor
                 hasPersistence,
                 "userdata/settings.json v8 + userdata/memcard/ save persistence",
                 "Create userdata/settings.json v8 and wire userdata/memcard/ save path"),
+
+            Check("Saves & MC", "Controller Pak & Rumble Combo Pak",
+                hasComboPak,
+                "ControllerAndRumblePak + userdata/memcard + SDL rumble wired",
+                "Wire ControllerAndRumblePak, persistent userdata/memcard & SDL rumble (blueprints/n64-controller-rumble-pak.md)"),
 
             Check("System", "Automated Controller & Mapping Tests",
                 hasTests,
@@ -484,6 +558,24 @@ public static class PortBoilerplateAuditor
         return Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories)
             .Any(f => exts.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase));
     }
+
+    private static bool ContainsAny(HashSet<string> found, string[] candidates)
+    {
+        foreach (string c in candidates)
+        {
+            if (found.Contains(c)) return true;
+        }
+        return false;
+    }
+
+    private static string DescribeMenuMouseAndIntroNeeds(bool hasMenuMouse, bool hasIntroSkip)
+        => (hasMenuMouse, hasIntroSkip) switch
+        {
+            (false, false) => "Wire Mouse Menus & click/key Intro Skips (blueprints/universal-menu-mouse-ux.md)",
+            (false, true) => "Wire Mouse Menus & auto-hiding cursor across profiles (blueprints/universal-menu-mouse-ux.md)",
+            (true, false) => "Wire click/key Intro & Logo Skips with F-key filter + cooldown (blueprints/universal-menu-mouse-ux.md)",
+            _ => ""
+        };
 
     private static PortCapabilityItem Check(string cat, string name, bool ok, string okDetail, string needs) => new()
     {

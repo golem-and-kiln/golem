@@ -237,7 +237,7 @@
         </Style>
       </TabControl.Styles>
 
-      <!-- Tab 0: General (Port Version & Release Label) -->
+      <!-- Tab 0: General (Automatic Port Versioning) -->
       <TabItem Header="General">
         <Border Background="#13151D"
                 BorderBrush="#252834"
@@ -246,41 +246,19 @@
                 Padding="16,14"
                 Margin="0,6,0,0">
           <StackPanel Spacing="12" VerticalAlignment="Top" MaxWidth="620" HorizontalAlignment="Left">
-            <TextBlock Text="PC PORT VERSION &amp; RELEASE LABEL" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
-            <TextBlock Text="Label the version of this PC port so Golem Play automatically detects when an updated build is available."
+            <TextBlock Text="AUTOMATIC PORT VERSIONING" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
+            <TextBlock Text="Port versions bump automatically whenever binaries, mods, or core port controls change so Golem Play updates stay in sync with zero manual effort."
                        FontSize="12"
                        Foreground="#CBD5E1"
                        TextWrapping="Wrap" />
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-              <TextBox x:Name="PortVersionBox"
-                       Width="150"
-                       Watermark="1.0.0"
-                       FontSize="13" />
-              <Button x:Name="BumpPatchBtn"
-                      Classes="secondaryPillBtn"
-                      Content="+0.0.1"
-                      Click="OnBumpPatchClicked" />
-              <Button x:Name="BumpMinorBtn"
-                      Classes="secondaryPillBtn"
-                      Content="+0.1.0"
-                      Click="OnBumpMinorClicked" />
-              <Button x:Name="BumpMajorBtn"
-                      Classes="secondaryPillBtn"
-                      Content="+1.0.0"
-                      Click="OnBumpMajorClicked" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-              <TextBlock Text="Release Notes (optional, shown in Golem Play update prompt)" FontSize="11.5" Foreground="#94A3B8" />
-              <TextBox x:Name="PortVersionNotesBox"
-                       Width="480"
-                       HorizontalAlignment="Left"
-                       Watermark="e.g. Fixed shadow rendering and SteamOS controller layout" />
-            </StackPanel>
             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-              <Button x:Name="SavePortVersionBtn"
-                      Classes="primaryPillBtn"
-                      Content="Save Version"
-                      Click="OnSavePortVersionClicked" />
+              <Border Background="#172554" BorderBrush="#3B82F6" BorderThickness="1" CornerRadius="6" Padding="12,5">
+                <TextBlock x:Name="GeneralVersionBadgeText"
+                           Text="v1.0.0"
+                           FontSize="14"
+                           FontWeight="Bold"
+                           Foreground="#93C5FD" />
+              </Border>
               <TextBlock x:Name="PortVersionStatusText"
                          Text=""
                          FontSize="11.5"
@@ -299,9 +277,7 @@
                 CornerRadius="7"
                 Padding="14,12"
                 Margin="0,6,0,0">
-          <Grid RowDefinitions="Auto,*">
-            <ContentControl x:Name="DisplayPerGameBarHost" Grid.Row="0" Margin="0,0,0,10" />
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <Grid ColumnDefinitions="*,24,*" RowDefinitions="Auto">
               <!-- Left Column: Window & Display -->
               <StackPanel Grid.Column="0" Spacing="10">
@@ -381,7 +357,6 @@
               </StackPanel>
               </Grid>
             </ScrollViewer>
-          </Grid>
         </Border>
       </TabItem>
 
@@ -393,9 +368,7 @@
                 CornerRadius="7"
                 Padding="14,12"
                 Margin="0,6,0,0">
-          <Grid RowDefinitions="Auto,*">
-            <ContentControl x:Name="ControlsPerGameBarHost" Grid.Row="0" Margin="0,0,0,10" />
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <Grid>
               <Border x:Name="PcInGameControlsPanel"
                       IsVisible="False"
@@ -443,60 +416,19 @@
                 </StackPanel>
               </Border>
 
-              <Grid x:Name="ConsoleControlsGrid" ColumnDefinitions="*,24,*" RowDefinitions="Auto">
-                <!-- Left Column: Gamepad & Input -->
-                <StackPanel Grid.Column="0" Spacing="10">
-                  <TextBlock Text="GAMEPAD &amp; INPUT" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
-
-                  <Grid ColumnDefinitions="145,*">
-                    <TextBlock Grid.Column="0" Text="Controller API" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
-                    <ComboBox x:Name="InputApiCombo" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="OnComboAutoSave" />
+              <StackPanel x:Name="ConsoleControlsGrid" Spacing="8">
+                <Border Background="#151924" BorderBrush="#252A38" BorderThickness="1" CornerRadius="5" Padding="10,7">
+                  <Grid ColumnDefinitions="*,190,190">
+                    <TextBlock Grid.Column="0" Text="ACTION / MOVE" FontSize="10" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" />
+                    <TextBlock Grid.Column="1" Text="MOUSE / KEYBOARD" FontSize="10" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="8,0,0,0" />
+                    <TextBlock Grid.Column="2" Text="MODERN CONTROLLER" FontSize="10" FontWeight="Bold" Foreground="#94A3B8" LetterSpacing="0.5" Margin="8,0,0,0" />
                   </Grid>
+                </Border>
 
-                  <CheckBox x:Name="RumbleCheck"
-                            Content="Controller vibration (rumble)"
-                            Foreground="#E2E8F0"
-                            IsCheckedChanged="OnToggleAutoSave" />
-
-                  <Grid ColumnDefinitions="145,*,56">
-                    <TextBlock Grid.Column="0" Text="Stick deadzone" Foreground="#CBD5E1" FontSize="12" VerticalAlignment="Center" />
-                    <Slider x:Name="DeadzoneSlider" Grid.Column="1" Minimum="0" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnSliderLabelUpdate" />
-                    <TextBlock x:Name="DeadzoneValueText" Grid.Column="2" Text="15%" Foreground="#93C5FD" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                  </Grid>
-
-                  <StackPanel x:Name="N64ControlsPanel" IsVisible="False" Spacing="6" Margin="0,4,0,0">
-                    <TextBlock Text="N64 CONTROLLER PROFILE: DEFAULT" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
-                    <CheckBox x:Name="SwapZAndLCheck"
-                              Content="Swap Z and L (N64 buttons)"
-                              Foreground="#E2E8F0"
-                              IsCheckedChanged="OnN64ControlToggleChanged" />
-                    <CheckBox x:Name="SwapLeftStickDpadCheck"
-                              Content="Swap Left Stick and D-Pad (Xbox inputs)"
-                              Foreground="#E2E8F0"
-                              IsCheckedChanged="OnN64ControlToggleChanged" />
-                  </StackPanel>
-
-                  <Border Background="#0D1017" BorderBrush="#252834" BorderThickness="1" CornerRadius="6" Padding="11,9" Margin="0,6,0,0">
-                    <TextBlock x:Name="ControlsHintText"
-                               Text="PS2 controller inputs map 1:1 to Xbox and standard PC gamepads automatically. Press F1 in-game for the quick menu, F5/F9 for quick save/load, and F8 to toggle fast-forward."
-                               FontSize="11.5"
-                               Foreground="#94A3B8"
-                               TextWrapping="Wrap" />
-                  </Border>
-                </StackPanel>
-
-                <!-- Right Column: Platform <-> Xbox / Gamepad Mapping -->
-                <StackPanel Grid.Column="2" Spacing="8">
-                  <TextBlock x:Name="PadMappingTitleText" Text="STANDARD PS2 ↔ XBOX / GAMEPAD MAPPING" FontSize="10" FontWeight="Bold" Foreground="#64748B" LetterSpacing="0.5" />
-
-                  <Border Background="#0D1017" BorderBrush="#252834" BorderThickness="1" CornerRadius="6" Padding="12,8">
-                    <StackPanel x:Name="PadMappingRowsPanel" Spacing="0" />
-                  </Border>
-                </StackPanel>
-                </Grid>
+                <StackPanel x:Name="ActionBindingsRowsPanel" Spacing="5" />
+              </StackPanel>
               </Grid>
             </ScrollViewer>
-          </Grid>
         </Border>
       </TabItem>
 
@@ -508,9 +440,7 @@
                 CornerRadius="7"
                 Padding="14,12"
                 Margin="0,6,0,0">
-          <Grid RowDefinitions="Auto,*">
-            <ContentControl x:Name="GameSettingsPerGameBarHost" Grid.Row="0" Margin="0,0,0,10" />
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <StackPanel Spacing="14">
                 <StackPanel x:Name="GameSettingsRowsPanel" Spacing="12" />
 
@@ -573,7 +503,6 @@
                 </Grid>
               </StackPanel>
             </ScrollViewer>
-          </Grid>
         </Border>
       </TabItem>
 

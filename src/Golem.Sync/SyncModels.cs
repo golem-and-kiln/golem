@@ -66,6 +66,7 @@ public sealed class ReleaseManifest
     public string? WorkingDirectoryRel { get; set; }
     public List<string> ModFolders { get; set; } = [];
     public List<string> ExtraArgs { get; set; } = [];
+    public List<ControlBindingEntry>? DefaultControls { get; set; }
     public GameMetadataPayload? Metadata { get; set; }
 }
 
@@ -112,6 +113,7 @@ public sealed class ControlBindingEntry
 {
     public string ActionId { get; set; } = "";
     public string DisplayName { get; set; } = "";
+    public string? Description { get; set; }
     public string KbmBinding { get; set; } = "Unbound";
     public string ControllerBinding { get; set; } = "Unbound";
     public string DefaultKbm { get; set; } = "Unbound";

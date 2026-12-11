@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -32,35 +34,6 @@ public partial class PortWorkspaceView : UserControl
     ];
 
     private const int CustomResIndex = 8;
-
-    private static readonly (string Ps2, string Xbox)[] StandardPadMappings =
-    [
-        ("Cross (✕)", "A"),
-        ("Circle (◯)", "B"),
-        ("Square (□)", "X"),
-        ("Triangle (△)", "Y"),
-        ("L1 / R1", "LB / RB"),
-        ("L2 / R2", "LT / RT"),
-        ("L3 / R3", "Left / Right Stick Click"),
-        ("Select / Start", "View / Menu"),
-        ("D-Pad", "D-Pad"),
-        ("Left / Right Stick", "Left / Right Stick")
-    ];
-
-    private static (string N64, string Xbox)[] BuildN64PadMappings(bool swapZAndL, bool swapStickAndDpad) =>
-    [
-        ("A", "A"),
-        ("B", "X"),
-        ("C-Buttons (Analog)", "Right Stick"),
-        ("C-Right / C-Left", "B / Y"),
-        ("C-Up / C-Down", "LB / RB"),
-        ("Z Trigger", swapZAndL ? "Select / Back (swapped)" : "LT"),
-        ("R Trigger", "RT"),
-        ("L Trigger", swapZAndL ? "LT (swapped)" : "Select / Back"),
-        ("Start", "Start"),
-        ("D-Pad", swapStickAndDpad ? "Left Stick (swapped)" : "D-Pad"),
-        ("Analog Stick", swapStickAndDpad ? "D-Pad (swapped)" : "Left Stick")
-    ];
 
     private sealed record GameSpecificEditor(
         string? Section,
@@ -91,6 +64,7 @@ public partial class PortWorkspaceView : UserControl
         "audio.volume",
         "audio.mute",
         "controls.input_api",
+        "controls.classic_controls",
         "controls.rumble",
         "controls.deadzone",
         "controls.swap_z_and_l",
@@ -110,10 +84,25 @@ public partial class PortWorkspaceView : UserControl
     private bool _loadingUi = true;
     private int _loadUiGen;
     private bool _isPortReadyToLaunch;
+    private GameControlsConfig? _controlsConfig;
+    private ControlBindingEntry? _capturingEntry;
+    private bool _capturingIsController;
+    private Button? _capturingButton;
+    private bool _captureReadyForPointer;
+    private TopLevel? _captureTopLevel;
+    private ushort _xinputPrevButtons;
+    private bool _xinputPrevLt;
+    private bool _xinputPrevRt;
+    private int _xinputPrevLxDir;
+    private int _xinputPrevLyDir;
+    private int _xinputPrevRxDir;
+    private int _xinputPrevRyDir;
     private readonly List<GameSpecificEditor> _gameSpecificEditors = [];
     private readonly DispatcherTimer _autoSaveTimer;
     private readonly DispatcherTimer _pcLaunchSaveTimer;
     private readonly DispatcherTimer _savedBadgeClearTimer;
+    private readonly DispatcherTimer _captureTimeoutTimer;
+    private readonly DispatcherTimer _xinputPollTimer;
 
     public event Action? SettingsSaved;
     public event Action<GameCanvasSnapshot>? OpenModdedRequested;
@@ -156,8 +145,16 @@ public partial class PortWorkspaceView : UserControl
             AutoSaveStatusText.Text = "";
         };
 
+        _captureTimeoutTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        _captureTimeoutTimer.Tick += (_, _) => CancelActiveCapture();
+
+        _xinputPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _xinputPollTimer.Tick += (_, _) => PollControllerCapture();
+
+        Unloaded += (_, _) => CancelActiveCapture();
+
         PopulateStaticComboOptions();
-        PopulatePadMappingTable();
+        PopulateControlsUi();
         PortLogService.LogUpdated += OnPortLogFileUpdated;
     }
 
@@ -169,6 +166,7 @@ public partial class PortWorkspaceView : UserControl
 
     public void Bind(GameCanvasSnapshot? snapshot)
     {
+        CancelActiveCapture();
         _autoSaveTimer.Stop();
         _pcLaunchSaveTimer.Stop();
         _savedBadgeClearTimer.Stop();
@@ -213,7 +211,6 @@ public partial class PortWorkspaceView : UserControl
         BindReportHeaderAndWiring();
         LoadPortVersionUi();
         UpdatePcDeployPanel();
-        RefreshPerGameScopeBars();
         if (!isPc)
         {
             if (!string.IsNullOrEmpty(_report.PortDir)
@@ -223,9 +220,12 @@ public partial class PortWorkspaceView : UserControl
                 ModWorkspaceService.EnsurePortModsDirectory(_report.PortDir);
             }
             LoadSettingsJsonIntoUi();
-            PopulatePadMappingTable();
             PopulateMemoryCardInfo();
             PopulatePortLog();
+        }
+        else
+        {
+            PopulateControlsUi();
         }
     }
 
@@ -248,16 +248,10 @@ public partial class PortWorkspaceView : UserControl
         FpsCombo.ItemsSource = new[] { "Native", "30", "60", "120", "240" };
         MsaaCombo.ItemsSource = new[] { "Off (1x)", "2x", "4x", "8x" };
         ScalingCombo.ItemsSource = new[] { "Sharp (Nearest)", "Smooth (Bilinear)" };
-        InputApiCombo.ItemsSource = new[]
-        {
-            "Auto (XInput + DirectInput)",
-            "XInput (Xbox / Standard)",
-            "DirectInput (Legacy / Generic)"
-        };
         _loadingUi = false;
     }
 
-    private void PopulatePadMappingTable()
+    private void PopulateControlsUi()
     {
         bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
         bool isN64 = string.Equals(_snapshot?.PlatformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase);
@@ -278,102 +272,473 @@ public partial class PortWorkspaceView : UserControl
         if (isPc)
         {
             if (GraphicsApiPanel is not null) GraphicsApiPanel.IsVisible = false;
-            if (N64ControlsPanel is not null) N64ControlsPanel.IsVisible = false;
             PopulatePcLaunchConfigUi();
             UpdatePcLaunchStatusTexts();
-            PadMappingRowsPanel.Children.Clear();
+            ActionBindingsRowsPanel?.Children.Clear();
             return;
         }
-
-        bool swapZAndL = SwapZAndLCheck?.IsChecked == true;
-        bool swapStickDpad = SwapLeftStickDpadCheck?.IsChecked == true;
-        (string LeftCol, string RightCol)[] rows = isN64
-            ? BuildN64PadMappings(swapZAndL, swapStickDpad)
-            : StandardPadMappings;
 
         if (GraphicsApiPanel is not null)
         {
             GraphicsApiPanel.IsVisible = isN64;
         }
-        if (N64ControlsPanel is not null)
-        {
-            N64ControlsPanel.IsVisible = isN64;
-        }
-        if (PadMappingTitleText is not null)
-        {
-            PadMappingTitleText.Text = isN64
-                ? "N64 ↔ XBOX / GAMEPAD MAPPING (DEFAULT PROFILE)"
-                : "STANDARD PS2 ↔ XBOX / GAMEPAD MAPPING";
-        }
-        if (ControlsHintText is not null)
-        {
-            ControlsHintText.Text = isN64
-                ? "Profile 'default': A→A, X→B, Right Stick & duplicates (B=C-Right, Y=C-Left, LB=C-Up, RB=C-Down), LT→Z, RT→R, Select→L. Use F1 in-game for settings, F5/F9 for quick save/load, and F8 for fast-forward."
-                : "PS2 controller inputs map 1:1 to Xbox and standard PC gamepads automatically. Press F1 in-game for the quick menu, F5/F9 for quick save/load, and F8 to toggle fast-forward.";
-        }
 
-        PadMappingRowsPanel.Children.Clear();
-        var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-        var hLeft = new TextBlock
-        {
-            Text = isN64 ? "N64 Controller" : "PS2 DualShock 2",
-            FontSize = 10,
-            FontWeight = FontWeight.Bold,
-            Foreground = ParseBrush("#64748B")
-        };
-        var hRight = new TextBlock
-        {
-            Text = "Xbox / Standard Pad",
-            FontSize = 10,
-            FontWeight = FontWeight.Bold,
-            Foreground = ParseBrush("#64748B")
-        };
-        Grid.SetColumn(hLeft, 0);
-        Grid.SetColumn(hRight, 1);
-        headerGrid.Children.Add(hLeft);
-        headerGrid.Children.Add(hRight);
-        PadMappingRowsPanel.Children.Add(new Border
-        {
-            BorderBrush = ParseBrush("#252834"),
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(2, 0, 2, 6),
-            Margin = new Thickness(0, 0, 0, 2),
-            Child = headerGrid
-        });
+        string gameTitle = _snapshot?.Title ?? "this game";
 
-        var rowLine = ParseBrush("#1B202C");
-        for (int i = 0; i < rows.Length; i++)
-        {
-            (string consoleBtn, string xbox) = rows[i];
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*") };
-            var tbLeft = new TextBlock
-            {
-                Text = consoleBtn,
-                FontSize = 11.5,
-                Foreground = ParseBrush("#CBD5E1"),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var tbXbox = new TextBlock
-            {
-                Text = xbox,
-                FontSize = 11.5,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = ParseBrush("#93C5FD"),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            Grid.SetColumn(tbLeft, 0);
-            Grid.SetColumn(tbXbox, 1);
-            row.Children.Add(tbLeft);
-            row.Children.Add(tbXbox);
+        if (ActionBindingsRowsPanel is null) return;
+        ActionBindingsRowsPanel.Children.Clear();
 
-            PadMappingRowsPanel.Children.Add(new Border
+        _controlsConfig ??= PortControlsTranslator.BuildDefaultConfig(gameTitle, _snapshot?.PlatformId ?? "");
+        if (_controlsConfig.Bindings.Count == 0)
+        {
+            ActionBindingsRowsPanel.Children.Add(new TextBlock
             {
-                BorderBrush = i < rows.Length - 1 ? rowLine : Brushes.Transparent,
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Padding = new Thickness(2, 5),
-                Child = row
+                Text = "No action controls defined for this game yet.",
+                FontSize = 12,
+                Foreground = ParseBrush("#64748B"),
+                Margin = new Thickness(4, 6)
             });
+            return;
         }
+
+        foreach (ControlBindingEntry entry in _controlsConfig.Bindings)
+        {
+            var rowBorder = new Border
+            {
+                Background = ParseBrush("#131620"),
+                BorderBrush = ParseBrush("#222634"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10, 6)
+            };
+
+            var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,190,190") };
+
+            var nameStack = new StackPanel
+            {
+                Spacing = 1,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            nameStack.Children.Add(new TextBlock
+            {
+                Text = entry.DisplayName,
+                FontSize = 12.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = ParseBrush("#F8FAFC"),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            if (!string.IsNullOrWhiteSpace(entry.Description))
+            {
+                nameStack.Children.Add(new TextBlock
+                {
+                    Text = entry.Description,
+                    FontSize = 10.5,
+                    Foreground = ParseBrush("#94A3B8"),
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                });
+            }
+            Grid.SetColumn(nameStack, 0);
+            rowGrid.Children.Add(nameStack);
+
+            bool capturingKbm = ReferenceEquals(_capturingEntry, entry) && !_capturingIsController;
+            var kbmBtn = new Button
+            {
+                Classes = { "secondaryPillBtn" },
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0),
+                Padding = new Thickness(8, 3),
+                MinHeight = 32,
+                Background = ParseBrush(capturingKbm ? "#172554" : "#181C28"),
+                BorderBrush = ParseBrush(capturingKbm ? "#3B82F6" : "#2D3446"),
+                Content = capturingKbm
+                    ? new TextBlock
+                    {
+                        Text = "...",
+                        FontSize = 14,
+                        FontWeight = FontWeight.Bold,
+                        Foreground = ParseBrush("#93C5FD"),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                    : XboxGlyphBuilder.BuildKbmBadge(entry.KbmBinding)
+            };
+            kbmBtn.Click += (_, _) =>
+            {
+                if (_capturingEntry is not null) return;
+                BeginCaptureBinding(entry, isController: false, kbmBtn);
+            };
+            Grid.SetColumn(kbmBtn, 1);
+            rowGrid.Children.Add(kbmBtn);
+
+            bool capturingCtrl = ReferenceEquals(_capturingEntry, entry) && _capturingIsController;
+            var ctrlBtn = new Button
+            {
+                Classes = { "secondaryPillBtn" },
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0),
+                Padding = new Thickness(8, 3),
+                MinHeight = 32,
+                Background = ParseBrush(capturingCtrl ? "#172554" : "#181C28"),
+                BorderBrush = ParseBrush(capturingCtrl ? "#3B82F6" : "#2D3446"),
+                Content = capturingCtrl
+                    ? new TextBlock
+                    {
+                        Text = "...",
+                        FontSize = 14,
+                        FontWeight = FontWeight.Bold,
+                        Foreground = ParseBrush("#93C5FD"),
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
+                    : XboxGlyphBuilder.BuildControllerBadge(entry.ControllerBinding)
+            };
+            ctrlBtn.Click += (_, _) =>
+            {
+                if (_capturingEntry is not null) return;
+                BeginCaptureBinding(entry, isController: true, ctrlBtn);
+            };
+            Grid.SetColumn(ctrlBtn, 2);
+            rowGrid.Children.Add(ctrlBtn);
+
+            rowBorder.Child = rowGrid;
+            ActionBindingsRowsPanel.Children.Add(rowBorder);
+        }
+    }
+
+    private void BeginCaptureBinding(ControlBindingEntry entry, bool isController, Button btn)
+    {
+        if (_capturingEntry is not null) return;
+
+        _capturingEntry = entry;
+        _capturingIsController = isController;
+        _capturingButton = btn;
+        _captureReadyForPointer = false;
+
+        btn.Background = ParseBrush("#172554");
+        btn.BorderBrush = ParseBrush("#3B82F6");
+        btn.Opacity = 1.0;
+        btn.Content = new TextBlock
+        {
+            Text = "...",
+            FontSize = 14,
+            FontWeight = FontWeight.Bold,
+            Foreground = ParseBrush("#93C5FD"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        _captureTimeoutTimer.Stop();
+        _captureTimeoutTimer.Start();
+
+        if (isController)
+        {
+            CaptureXInputBaseline();
+            _xinputPollTimer.Start();
+        }
+        else
+        {
+            _captureTopLevel = TopLevel.GetTopLevel(this);
+            if (_captureTopLevel is not null)
+            {
+                _captureTopLevel.AddHandler(InputElement.KeyDownEvent, OnCaptureKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
+                _captureTopLevel.AddHandler(InputElement.PointerPressedEvent, OnCapturePointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+                _captureTopLevel.AddHandler(InputElement.PointerWheelChangedEvent, OnCapturePointerWheelChanged, RoutingStrategies.Tunnel, handledEventsToo: true);
+            }
+            Dispatcher.UIThread.Post(() => _captureReadyForPointer = true, DispatcherPriority.Input);
+        }
+    }
+
+    private void OnCaptureKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_capturingEntry is null || _capturingIsController) return;
+        string? mapped = MapAvaloniaKeyToBinding(e.Key);
+        if (mapped is null) return;
+        e.Handled = true;
+        CommitCapturedBinding(mapped);
+    }
+
+    private void OnCapturePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_capturingEntry is null || _capturingIsController || !_captureReadyForPointer) return;
+        string? mapped = e.GetCurrentPoint(null).Properties.PointerUpdateKind switch
+        {
+            PointerUpdateKind.LeftButtonPressed => "Mouse Left",
+            PointerUpdateKind.RightButtonPressed => "Mouse Right",
+            PointerUpdateKind.MiddleButtonPressed => "Mouse Middle",
+            PointerUpdateKind.XButton1Pressed => "Mouse 4",
+            PointerUpdateKind.XButton2Pressed => "Mouse 5",
+            _ => null
+        };
+        if (mapped is null) return;
+        e.Handled = true;
+        CommitCapturedBinding(mapped);
+    }
+
+    private void OnCapturePointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (_capturingEntry is null || _capturingIsController || !_captureReadyForPointer) return;
+        if (Math.Abs(e.Delta.Y) < 0.05) return;
+        e.Handled = true;
+        CommitCapturedBinding(e.Delta.Y > 0 ? "Scroll Up" : "Scroll Down");
+    }
+
+    private void CaptureXInputBaseline()
+    {
+        _xinputPrevButtons = 0;
+        _xinputPrevLt = false;
+        _xinputPrevRt = false;
+        _xinputPrevLxDir = 0;
+        _xinputPrevLyDir = 0;
+        _xinputPrevRxDir = 0;
+        _xinputPrevRyDir = 0;
+        if (!OperatingSystem.IsWindows()) return;
+        if (TryGetMergedXInput(out ushort btns, out byte lt, out byte rt, out short lx, out short ly, out short rx, out short ry))
+        {
+            _xinputPrevButtons = btns;
+            _xinputPrevLt = lt >= 100;
+            _xinputPrevRt = rt >= 100;
+            _xinputPrevLxDir = Math.Abs((int)lx) >= 20000 ? Math.Sign(lx) : 0;
+            _xinputPrevLyDir = Math.Abs((int)ly) >= 20000 ? Math.Sign(ly) : 0;
+            _xinputPrevRxDir = Math.Abs((int)rx) >= 20000 ? Math.Sign(rx) : 0;
+            _xinputPrevRyDir = Math.Abs((int)ry) >= 20000 ? Math.Sign(ry) : 0;
+        }
+    }
+
+    private void PollControllerCapture()
+    {
+        if (_capturingEntry is null || !_capturingIsController || !OperatingSystem.IsWindows()) return;
+        if (!TryGetMergedXInput(out ushort btns, out byte lt, out byte rt, out short lx, out short ly, out short rx, out short ry))
+        {
+            return;
+        }
+
+        ushort newlyPressed = (ushort)(btns & ~_xinputPrevButtons);
+        _xinputPrevButtons = btns;
+
+        string? matched = null;
+        if ((newlyPressed & 0x1000) != 0) matched = "A";
+        else if ((newlyPressed & 0x2000) != 0) matched = "B";
+        else if ((newlyPressed & 0x4000) != 0) matched = "X";
+        else if ((newlyPressed & 0x8000) != 0) matched = "Y";
+        else if ((newlyPressed & 0x0100) != 0) matched = "LB";
+        else if ((newlyPressed & 0x0200) != 0) matched = "RB";
+        else if ((newlyPressed & 0x0040) != 0) matched = "LS Click";
+        else if ((newlyPressed & 0x0080) != 0) matched = "RS Click";
+        else if ((newlyPressed & 0x0010) != 0) matched = "Start";
+        else if ((newlyPressed & 0x0020) != 0) matched = "Back / View";
+        else if ((newlyPressed & 0x0001) != 0) matched = "D-Pad Up";
+        else if ((newlyPressed & 0x0002) != 0) matched = "D-Pad Down";
+        else if ((newlyPressed & 0x0004) != 0) matched = "D-Pad Left";
+        else if ((newlyPressed & 0x0008) != 0) matched = "D-Pad Right";
+
+        bool ltNow = lt >= 100;
+        bool rtNow = rt >= 100;
+        if (matched is null && ltNow && !_xinputPrevLt) matched = "LT";
+        if (matched is null && rtNow && !_xinputPrevRt) matched = "RT";
+        _xinputPrevLt = ltNow;
+        _xinputPrevRt = rtNow;
+
+        int lxDir = Math.Abs((int)lx) >= 20000 ? Math.Sign(lx) : 0;
+        int lyDir = Math.Abs((int)ly) >= 20000 ? Math.Sign(ly) : 0;
+        int rxDir = Math.Abs((int)rx) >= 20000 ? Math.Sign(rx) : 0;
+        int ryDir = Math.Abs((int)ry) >= 20000 ? Math.Sign(ry) : 0;
+
+        if (matched is null && lyDir != 0 && lyDir != _xinputPrevLyDir)
+            matched = lyDir > 0 ? "Left Stick Up" : "Left Stick Down";
+        if (matched is null && lxDir != 0 && lxDir != _xinputPrevLxDir)
+            matched = lxDir > 0 ? "Left Stick Right" : "Left Stick Left";
+        if (matched is null && ryDir != 0 && ryDir != _xinputPrevRyDir)
+            matched = ryDir > 0 ? "Right Stick Up" : "Right Stick Down";
+        if (matched is null && rxDir != 0 && rxDir != _xinputPrevRxDir)
+            matched = rxDir > 0 ? "Right Stick Right" : "Right Stick Left";
+
+        _xinputPrevLxDir = lxDir;
+        _xinputPrevLyDir = lyDir;
+        _xinputPrevRxDir = rxDir;
+        _xinputPrevRyDir = ryDir;
+
+        if (matched is not null)
+        {
+            CommitCapturedBinding(matched);
+        }
+    }
+
+    private void CommitCapturedBinding(string boundValue)
+    {
+        if (_capturingEntry is null) return;
+        ControlBindingEntry entry = _capturingEntry;
+        bool isController = _capturingIsController;
+
+        if (isController)
+        {
+            entry.ControllerBinding = boundValue;
+            entry.DefaultController = boundValue;
+        }
+        else
+        {
+            entry.KbmBinding = boundValue;
+            entry.DefaultKbm = boundValue;
+        }
+
+        if (_controlsConfig is not null)
+        {
+            _controlsConfig.Customized = true;
+        }
+
+        StopCaptureOnly();
+        bool prevLoading = _loadingUi;
+        _loadingUi = true;
+        try { PopulateControlsUi(); }
+        finally { _loadingUi = prevLoading; }
+
+        SaveSettingsToDisk();
+    }
+
+    private void CancelActiveCapture()
+    {
+        if (_capturingEntry is null) return;
+        StopCaptureOnly();
+        if (ActionBindingsRowsPanel is not null)
+        {
+            bool prevLoading = _loadingUi;
+            _loadingUi = true;
+            try { PopulateControlsUi(); }
+            finally { _loadingUi = prevLoading; }
+        }
+    }
+
+    private void StopCaptureOnly()
+    {
+        _captureTimeoutTimer.Stop();
+        _xinputPollTimer.Stop();
+        if (_captureTopLevel is not null)
+        {
+            _captureTopLevel.RemoveHandler(InputElement.KeyDownEvent, OnCaptureKeyDown);
+            _captureTopLevel.RemoveHandler(InputElement.PointerPressedEvent, OnCapturePointerPressed);
+            _captureTopLevel.RemoveHandler(InputElement.PointerWheelChangedEvent, OnCapturePointerWheelChanged);
+            _captureTopLevel = null;
+        }
+        _capturingEntry = null;
+        _capturingButton = null;
+        _captureReadyForPointer = false;
+    }
+
+    private static string? MapAvaloniaKeyToBinding(Key key)
+    {
+        if (key is >= Key.A and <= Key.Z)
+        {
+            return ((char)('A' + (key - Key.A))).ToString();
+        }
+        if (key is >= Key.D0 and <= Key.D9)
+        {
+            return ((char)('0' + (key - Key.D0))).ToString();
+        }
+        if (key is >= Key.F1 and <= Key.F12)
+        {
+            return $"F{(int)(key - Key.F1) + 1}";
+        }
+        return key switch
+        {
+            Key.Space => "Space",
+            Key.LeftShift => "Left Shift",
+            Key.RightShift => "Right Shift",
+            Key.LeftCtrl => "Left Ctrl",
+            Key.RightCtrl => "Right Ctrl",
+            Key.LeftAlt => "Left Alt",
+            Key.RightAlt => "Right Alt",
+            Key.Tab => "Tab",
+            Key.Enter or Key.Return => "Enter",
+            Key.Escape => "Escape",
+            Key.Back => "Backspace",
+            Key.Up => "Up",
+            Key.Down => "Down",
+            Key.Left => "Left",
+            Key.Right => "Right",
+            _ => null
+        };
+    }
+
+    private static bool TryGetMergedXInput(
+        out ushort buttons,
+        out byte lt,
+        out byte rt,
+        out short lx,
+        out short ly,
+        out short rx,
+        out short ry)
+    {
+        buttons = 0;
+        lt = 0;
+        rt = 0;
+        lx = 0;
+        ly = 0;
+        rx = 0;
+        ry = 0;
+        bool any = false;
+
+        for (uint slot = 0; slot < 4; slot++)
+        {
+            if (!TryGetXInputState(slot, out XInputState st)) continue;
+            any = true;
+            buttons |= st.Gamepad.Buttons;
+            if (st.Gamepad.LeftTrigger > lt) lt = st.Gamepad.LeftTrigger;
+            if (st.Gamepad.RightTrigger > rt) rt = st.Gamepad.RightTrigger;
+            if (Math.Abs((int)st.Gamepad.ThumbLX) > Math.Abs((int)lx)) lx = st.Gamepad.ThumbLX;
+            if (Math.Abs((int)st.Gamepad.ThumbLY) > Math.Abs((int)ly)) ly = st.Gamepad.ThumbLY;
+            if (Math.Abs((int)st.Gamepad.ThumbRX) > Math.Abs((int)rx)) rx = st.Gamepad.ThumbRX;
+            if (Math.Abs((int)st.Gamepad.ThumbRY) > Math.Abs((int)ry)) ry = st.Gamepad.ThumbRY;
+        }
+        return any;
+    }
+
+    private static bool TryGetXInputState(uint userIndex, out XInputState state)
+    {
+        try
+        {
+            return XInputGetState14(userIndex, out state) == 0;
+        }
+        catch
+        {
+            try
+            {
+                return XInputGetState910(userIndex, out state) == 0;
+            }
+            catch
+            {
+                state = default;
+                return false;
+            }
+        }
+    }
+
+    [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
+    private static extern uint XInputGetState14(uint dwUserIndex, out XInputState pState);
+
+    [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
+    private static extern uint XInputGetState910(uint dwUserIndex, out XInputState pState);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XInputGamepad
+    {
+        public ushort Buttons;
+        public byte LeftTrigger;
+        public byte RightTrigger;
+        public short ThumbLX;
+        public short ThumbLY;
+        public short ThumbRX;
+        public short ThumbRY;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XInputState
+    {
+        public uint PacketNumber;
+        public XInputGamepad Gamepad;
     }
 
     private void RebuildResolutionOptions(bool widescreen, int preserveIndex)
@@ -420,15 +785,6 @@ public partial class PortWorkspaceView : UserControl
     private void OnToggleAutoSave(object? sender, RoutedEventArgs e)
     {
         if (!_loadingUi) SaveSettingsToDisk();
-    }
-
-    private void OnN64ControlToggleChanged(object? sender, RoutedEventArgs e)
-    {
-        if (!_loadingUi)
-        {
-            PopulatePadMappingTable();
-            SaveSettingsToDisk();
-        }
     }
 
     private void OnCustomResTextChanged(object? sender, TextChangedEventArgs e)
@@ -696,17 +1052,11 @@ public partial class PortWorkspaceView : UserControl
             VolumeSlider.Value = Math.Clamp(GetInt(audio, "volume", 100), 0, 100);
             MuteCheck.IsChecked = GetBool(audio, "mute", false);
 
-            string inputApi = GetStr(ctrl, "input_api", "auto").ToLowerInvariant();
-            InputApiCombo.SelectedItem = inputApi switch
-            {
-                "xinput" => "XInput (Xbox / Standard)",
-                "dinput" => "DirectInput (Legacy / Generic)",
-                _ => "Auto (XInput + DirectInput)"
-            };
-            RumbleCheck.IsChecked = GetBool(ctrl, "rumble", true);
-            DeadzoneSlider.Value = Math.Clamp(GetDouble(ctrl, "deadzone", 0.15) * 100.0, 0.0, 40.0);
-            SwapZAndLCheck.IsChecked = GetBool(ctrl, "swap_z_and_l", false);
-            SwapLeftStickDpadCheck.IsChecked = GetBool(ctrl, "swap_left_stick_and_dpad", false);
+            _controlsConfig = PortControlsTranslator.LoadFromControlsNode(
+                ctrl,
+                _snapshot?.Title ?? "",
+                _snapshot?.PlatformId ?? "");
+            PopulateControlsUi();
 
             PopulateGameSpecificSettings(root);
         }
@@ -724,172 +1074,6 @@ public partial class PortWorkspaceView : UserControl
                 }
             }, DispatcherPriority.Background);
         }
-    }
-
-    private void RefreshPerGameScopeBars()
-    {
-        if (DisplayPerGameBarHost is null || ControlsPerGameBarHost is null || GameSettingsPerGameBarHost is null)
-        {
-            return;
-        }
-
-        bool isPc = string.Equals(_snapshot?.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
-        if (_snapshot is null || isPc)
-        {
-            DisplayPerGameBarHost.Content = null;
-            DisplayPerGameBarHost.IsVisible = false;
-            ControlsPerGameBarHost.Content = null;
-            ControlsPerGameBarHost.IsVisible = false;
-            GameSettingsPerGameBarHost.Content = null;
-            GameSettingsPerGameBarHost.IsVisible = false;
-            return;
-        }
-
-        DisplayPerGameBarHost.IsVisible = true;
-        DisplayPerGameBarHost.Content = BuildPerGameScopeBar(includeResetDefaults: true);
-        ControlsPerGameBarHost.IsVisible = true;
-        ControlsPerGameBarHost.Content = BuildPerGameScopeBar(includeResetDefaults: true);
-        GameSettingsPerGameBarHost.IsVisible = true;
-        GameSettingsPerGameBarHost.Content = BuildPerGameScopeBar(includeResetDefaults: false);
-    }
-
-    private Border BuildPerGameScopeBar(bool includeResetDefaults)
-    {
-        string gameTitle = _snapshot?.Title ?? "Unknown";
-        string? settingsPath = _report.SettingsJsonPath;
-        bool hasPortDir = !string.IsNullOrEmpty(_report.PortDir) && Directory.Exists(_report.PortDir);
-        bool hasFile = !string.IsNullOrEmpty(settingsPath) && File.Exists(settingsPath);
-
-        var leftRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 12, 0)
-        };
-        leftRow.Children.Add(new Border
-        {
-            Background = ParseBrush("#064E3B"),
-            BorderBrush = ParseBrush("#10B981"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(7, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = "PER-GAME",
-                FontSize = 9.5,
-                FontWeight = FontWeight.ExtraBold,
-                LetterSpacing = 0.5,
-                Foreground = ParseBrush("#6EE7B7")
-            }
-        });
-        leftRow.Children.Add(new TextBlock
-        {
-            Text = $"Exclusive to {gameTitle}",
-            FontSize = 12,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = ParseBrush("#F8FAFC"),
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        leftRow.Children.Add(new TextBlock
-        {
-            Text = hasPortDir ? "userdata/settings.json" : "Port folder not created yet",
-            FontFamily = new FontFamily("Cascadia Mono, Consolas, monospace"),
-            FontSize = 11,
-            Foreground = ParseBrush(hasPortDir ? "#64748B" : "#F59E0B"),
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        if (!string.IsNullOrEmpty(settingsPath))
-        {
-            ToolTip.SetTip(leftRow, settingsPath);
-        }
-
-        var rightRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 7,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
-        var openJsonBtn = new Button
-        {
-            Classes = { "secondaryPillBtn" },
-            Content = "Open settings.json",
-            MinHeight = 27,
-            Padding = new Thickness(10, 3),
-            FontSize = 11,
-            IsEnabled = hasPortDir,
-            Opacity = hasPortDir ? 1.0 : 0.45
-        };
-        openJsonBtn.Click += (_, _) =>
-        {
-            try
-            {
-                if (hasFile && !string.IsNullOrEmpty(settingsPath))
-                {
-                    Process.Start(new ProcessStartInfo { FileName = settingsPath, UseShellExecute = true });
-                }
-                else if (hasPortDir)
-                {
-                    Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = _report.PortDir, UseShellExecute = true });
-                }
-            }
-            catch { }
-        };
-        rightRow.Children.Add(openJsonBtn);
-
-        if (includeResetDefaults)
-        {
-            var resetBtn = new Button
-            {
-                Classes = { "secondaryPillBtn" },
-                Content = "Reset Defaults",
-                MinHeight = 27,
-                Padding = new Thickness(10, 3),
-                FontSize = 11,
-                IsEnabled = hasPortDir,
-                Opacity = hasPortDir ? 1.0 : 0.45
-            };
-            resetBtn.Click += (_, _) => ResetBaselineDefaultsForActiveGame();
-            rightRow.Children.Add(resetBtn);
-        }
-
-        var saveBtn = new Button
-        {
-            Classes = { "primaryPillBtn" },
-            Background = ParseBrush("#065F46"),
-            BorderBrush = ParseBrush("#10B981"),
-            Foreground = ParseBrush("#6EE7B7"),
-            Content = "Save",
-            MinHeight = 27,
-            Padding = new Thickness(12, 3),
-            FontSize = 11,
-            IsEnabled = hasPortDir,
-            Opacity = hasPortDir ? 1.0 : 0.45
-        };
-        saveBtn.Click += (_, _) =>
-        {
-            _autoSaveTimer.Stop();
-            SaveSettingsToDisk(explicitSave: true);
-        };
-        rightRow.Children.Add(saveBtn);
-
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(leftRow, 0);
-        Grid.SetColumn(rightRow, 1);
-        grid.Children.Add(leftRow);
-        grid.Children.Add(rightRow);
-
-        return new Border
-        {
-            Background = ParseBrush("#0D1017"),
-            BorderBrush = ParseBrush("#1E293B"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(10, 7),
-            Child = grid
-        };
     }
 
     private void PopulateGameSpecificSettings(JsonObject root)
@@ -964,7 +1148,7 @@ public partial class PortWorkspaceView : UserControl
                         },
                         new TextBlock
                         {
-                            Text = "All baseline Display, Audio, and Controls options save exclusively to this game's own userdata/settings.json. Any extra game-specific keys added to settings.json will appear here automatically.",
+                            Text = "All baseline Display, Audio, and Controls options save automatically for this game. Any extra game-specific keys will appear here automatically.",
                             FontSize = 11.5,
                             Foreground = ParseBrush("#94A3B8"),
                             TextWrapping = TextWrapping.Wrap
@@ -1154,56 +1338,6 @@ public partial class PortWorkspaceView : UserControl
             }
         }
         return string.Join(" ", parts);
-    }
-
-    private void ResetBaselineDefaultsForActiveGame()
-    {
-        if (_snapshot is null) return;
-        bool isN64 = string.Equals(_snapshot.PlatformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase);
-
-        int gen = ++_loadUiGen;
-        _loadingUi = true;
-        try
-        {
-            if (isN64)
-            {
-                GraphicsApiCombo.SelectedItem = "Vulkan (Recommended)";
-            }
-            DisplayModeCombo.SelectedItem = "Borderless Windowed";
-            WidescreenCheck.IsChecked = true;
-            RebuildResolutionOptions(widescreen: true, preserveIndex: 0);
-            CustomWidthBox.Text = "";
-            CustomHeightBox.Text = "";
-            VsyncCheck.IsChecked = true;
-            FpsCombo.SelectedItem = isN64 ? "60" : "Native";
-            MsaaCombo.SelectedItem = "Off (1x)";
-            ScalingCombo.SelectedItem = "Smooth (Bilinear)";
-            SharpenSlider.Value = 0;
-            VolumeSlider.Value = 100;
-            MuteCheck.IsChecked = false;
-            InputApiCombo.SelectedItem = "Auto (XInput + DirectInput)";
-            RumbleCheck.IsChecked = true;
-            DeadzoneSlider.Value = 15;
-            SwapZAndLCheck.IsChecked = false;
-            SwapLeftStickDpadCheck.IsChecked = false;
-            UpdateSliderLabels();
-        }
-        finally
-        {
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (_loadUiGen == gen)
-                {
-                    _loadingUi = false;
-                }
-            }, DispatcherPriority.Background);
-        }
-
-        if (isN64)
-        {
-            PopulatePadMappingTable();
-        }
-        SaveSettingsToDisk(explicitSave: true);
     }
 
     private static int MatchResolutionPresetIndex(int w, int h, bool widescreen)
@@ -1427,10 +1561,9 @@ public partial class PortWorkspaceView : UserControl
 
     private void UpdateSliderLabels()
     {
-        if (SharpenValueText is null || VolumeValueText is null || DeadzoneValueText is null) return;
+        if (SharpenValueText is null || VolumeValueText is null) return;
         SharpenValueText.Text = $"{SharpenSlider.Value / 100.0:0.00}";
         VolumeValueText.Text = $"{VolumeSlider.Value:0}%";
-        DeadzoneValueText.Text = $"{DeadzoneSlider.Value:0}%";
     }
 
     private void SaveSettingsToDisk(bool explicitSave = false)
@@ -1529,19 +1662,19 @@ public partial class PortWorkspaceView : UserControl
             audio["volume"] = (int)Math.Round(VolumeSlider.Value);
             audio["mute"] = MuteCheck.IsChecked == true;
 
-            ctrl["input_api"] = (InputApiCombo.SelectedItem?.ToString()) switch
-            {
-                "XInput (Xbox / Standard)" => "xinput",
-                "DirectInput (Legacy / Generic)" => "dinput",
-                _ => "auto"
-            };
-            ctrl["rumble"] = RumbleCheck.IsChecked == true;
-            ctrl["deadzone"] = Math.Round(DeadzoneSlider.Value / 100.0, 2);
+            ctrl["input_api"] = "auto";
+            ctrl["rumble"] = true;
+            ctrl["deadzone"] = 0.15;
+            ctrl["classic_controls"] = false;
             if (string.Equals(_snapshot?.PlatformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase))
             {
                 if (ctrl["profile"] is null) ctrl["profile"] = "default";
-                ctrl["swap_z_and_l"] = SwapZAndLCheck.IsChecked == true;
-                ctrl["swap_left_stick_and_dpad"] = SwapLeftStickDpadCheck.IsChecked == true;
+                ctrl["swap_z_and_l"] = false;
+                ctrl["swap_left_stick_and_dpad"] = false;
+            }
+            if (_controlsConfig is not null)
+            {
+                PortControlsTranslator.WriteControlsToJsonObject(ctrl, _controlsConfig, writeLegacyPlatformBindings: false);
             }
 
             if (qs["save_key"] is null) qs["save_key"] = "F5";
@@ -1582,6 +1715,7 @@ public partial class PortWorkspaceView : UserControl
                 return;
             }
             File.WriteAllText(path, nextJson);
+            LoadPortVersionUi();
 
             AutoSaveStatusText.Text = explicitSave && _snapshot is not null
                 ? $"Saved to {_snapshot.Title} ✓"
@@ -2068,63 +2202,27 @@ public partial class PortWorkspaceView : UserControl
         }
         if (!hasPort)
         {
-            if (PortVersionBox is not null) PortVersionBox.Text = PortVersionService.DefaultVersion;
-            if (PortVersionNotesBox is not null) PortVersionNotesBox.Text = "";
+            if (GeneralVersionBadgeText is not null) GeneralVersionBadgeText.Text = PortVersionService.FormatDisplay(PortVersionService.DefaultVersion);
             if (PortVersionStatusText is not null) PortVersionStatusText.Text = "";
             return;
         }
 
-        PortVersionInfo info = PortVersionService.LoadOrDefault(portDir);
+        PortVersionInfo info = PortVersionService.EnsureAutoVersioned(portDir);
+        string disp = PortVersionService.FormatDisplay(info.Version);
         if (PortVersionBadgeText is not null)
         {
-            PortVersionBadgeText.Text = PortVersionService.FormatDisplay(info.Version);
+            PortVersionBadgeText.Text = disp;
         }
-        if (PortVersionBox is not null) PortVersionBox.Text = info.Version;
-        if (PortVersionNotesBox is not null) PortVersionNotesBox.Text = info.Notes;
+        if (GeneralVersionBadgeText is not null)
+        {
+            GeneralVersionBadgeText.Text = disp;
+        }
         if (PortVersionStatusText is not null)
         {
             PortVersionStatusText.Text = !string.IsNullOrWhiteSpace(info.UpdatedUtc)
-                ? $"Saved in port_version.json ({info.UpdatedUtc})"
-                : $"Default label ({PortVersionService.FormatDisplay(info.Version)})";
+                ? $"Auto-updated {info.UpdatedUtc}"
+                : $"Auto-version {disp}";
         }
-    }
-
-    private void OnBumpPatchClicked(object? sender, RoutedEventArgs e) => BumpAndSavePortVersion("patch");
-    private void OnBumpMinorClicked(object? sender, RoutedEventArgs e) => BumpAndSavePortVersion("minor");
-    private void OnBumpMajorClicked(object? sender, RoutedEventArgs e) => BumpAndSavePortVersion("major");
-
-    private void BumpAndSavePortVersion(string part)
-    {
-        if (PortVersionBox is null) return;
-        PortVersionBox.Text = PortVersionService.Bump(PortVersionBox.Text, part);
-        SavePortVersionFromUi();
-    }
-
-    private void OnSavePortVersionClicked(object? sender, RoutedEventArgs e) => SavePortVersionFromUi();
-
-    private void SavePortVersionFromUi()
-    {
-        string? portDir = !string.IsNullOrWhiteSpace(_snapshot?.PcPortDir)
-            ? _snapshot.PcPortDir
-            : _report.PortDir;
-        if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir))
-        {
-            if (PortVersionStatusText is not null) PortVersionStatusText.Text = "No PC port folder found.";
-            return;
-        }
-
-        var info = new PortVersionInfo
-        {
-            Version = PortVersionService.Normalize(PortVersionBox?.Text),
-            Notes = (PortVersionNotesBox?.Text ?? "").Trim()
-        };
-        PortVersionService.Save(portDir, info);
-
-        if (PortVersionBox is not null) PortVersionBox.Text = info.Version;
-        if (PortVersionBadgeText is not null) PortVersionBadgeText.Text = PortVersionService.FormatDisplay(info.Version);
-        if (PortVersionBadgeBorder is not null) PortVersionBadgeBorder.IsVisible = true;
-        if (PortVersionStatusText is not null) PortVersionStatusText.Text = $"Saved {PortVersionService.FormatDisplay(info.Version)} to port_version.json.";
-        SettingsSaved?.Invoke();
     }
 
     private static SolidColorBrush ParseBrush(string hex) => new(Color.Parse(hex));

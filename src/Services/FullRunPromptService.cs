@@ -183,9 +183,14 @@ public static class FullRunPromptService
         sb.AppendLine("## Phase 1 — Native Windows PC Port Build & Universal Standards (`agent_docs/PC_PORT_WORKFLOW.md`)");
         sb.AppendLine("Build cleanly inside `pc port/<Game>/` with zero retail media left inside `pc port/` or `releases/`:");
         sb.AppendLine("1. **Architecture & Template Reuse:** Reuse proven Golem `pc port/` HAL/renderer/audio/overlay implementations for this console without copying donor-game gameplay mods or unused ray-tracing passes.");
-        sb.AppendLine("2. **100% Universal Golem Capabilities:** Wire all platform capabilities (`12/12` PS2/N64, `8/8` PS1, or PC deploy/hook standard):");
+        sb.AppendLine("2. **100% Universal Golem Capabilities:** Wire all platform capabilities (`14/14` N64, `13/13` PS2, `9/9` PS1, or PC deploy/hook standard):");
         sb.AppendLine("   - **Default Borderless + Desktop Native:** Launch by default in **Borderless Windowed at Desktop Native Resolution** (`display_mode: \"borderless\"`, `render_width: 0`, `render_height: 0`, `vsync: true`, `frame_rate: \"native\"`), with live mid-game resolution & display-mode switching and VRR-safe swapchains (`VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT`).");
-        sb.AppendLine("   - **Controls & `Custom` Profile:** Provide a **`Custom`** interactive controller/keyboard rebinding profile in `F1 -> Controls` (persisted in `userdata/settings.json`), alongside console-faithful defaults, 1-second idle cursor auto-hide (`ImGuiConfigFlags_NoMouseCursorChange`), and IME-safe `F1` overlay (`SDL_StartTextInput`/`SDL_StopTextInput`, viewport clamping, external windowed overlay when bordered windowed, `ALWAYS_ON_TOP`).");
+        sb.AppendLine("   - **Mouse Menus & Intro Skips (Mandatory for ALL Games — `blueprints/universal-menu-mouse-ux.md`):** Point-and-click menus (`hover >= 1 px`, `LMB` confirm, `RMB` back, scroll wheel) active across all control styles, 1s idle auto-hiding retro pixel cursor (`bool g_has_activity` + padded square cursor, never `SDL_GetTicks() | 1u`), smart relative mouse capture/release, DPI-aware centered `4:3` hitbox projection, AND click/key-to-skip opening logos, intros, Press Start screens, and credits (`FeedIntroKey` scancode filter ignoring modifiers and `F1..F24`, `>= 6`-tick / `>= 200 ms` cooldown, zero accidental mid-level cutscene skips).");
+        if (string.Equals(platformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase))
+        {
+            sb.AppendLine("   - **N64 Controller Pak & Rumble Combo Pak (Mandatory for ALL N64 Games — `blueprints/n64-controller-rumble-pak.md`):** Report `ultramodern::input::Pak::ControllerAndRumblePak` on Port 1 and all connected pads in `get_connected_device_info`, initialize `SDL_INIT_HAPTIC` + `set_rumble` bursts gated by `rumble_enabled`, register persistent `userdata/memcard/controller_pak_p1.pak` via `recomp::register_config_path(...)`, and wire `osPfs*` + `osMotor*` libultra shims & Pattern A/B compatibility hooks.");
+        }
+        sb.AppendLine("   - **Controls & `Custom` Profile:** Provide a **`Custom`** interactive controller/keyboard rebinding profile in `F1 -> Controls` (persisted in `userdata/settings.json`), alongside console-faithful defaults and IME-safe `F1` overlay (`SDL_StartTextInput`/`SDL_StopTextInput`, viewport clamping, external windowed overlay when bordered windowed, `ALWAYS_ON_TOP`).");
         sb.AppendLine("   - **Saves, Fast-Forward & Bug Reports:** True `8 MB` folder memory card (`userdata/memcard/`), true `F5`/`F9` single-slot Quick Save/Load, true HAL-level `F8` Fast-Forward (`3.0x` default with audio), and `F12` Bug Report packager (`userdata/reports/golem_br-<game>-xxxxx.zip`, <= 2 MB JPEG + 24 kHz IMA ADPCM WAV + word-wrapped notes).");
         sb.AppendLine("   - **Single Unified Port + Tracked Siloed `mods/` (`A -> Z` Load Order):** Ship a single unified executable (`out/<Game>Port.exe`) with NO separate Pure Vanilla build (`<Game>Port_Vanilla.exe`) or `--vanilla` mode. Keep base port fixes (HAL, rendering, audio, `F1`-`F12`, Menu Mouse UX, bug fixes, faithful controls) in `port/` clean, and track all mods done to the port inside siloed `mods/<folder>/` directories (`mod.json` + optional `overrides/`), loaded strictly A -> Z (`Z_modname` loads last), registered in Golem's **Mods** workspace, and exposed in `F1 -> Mods` (**Blueprints** on top, **Custom Mods** underneath, checkboxes + `Save & Reload Port` warning that F5/F9 save states do not transfer and players must save normally first).");
         sb.AppendLine("   - **Platform Safeguards:** Apply universal rules in `agent_docs/PC_PORT_WORKFLOW.md` plus platform playbooks: PS2 → `agent_docs/extras/PS2_DECOMP_AND_RENDERING_PLAYBOOK.md` §6 (`PATH 3` 3D widescreen guard, edge wrap-bleed clamp, progressive interlace half-offset & leaked `TEX1` UI guard, surface upload coalescing, movie audio FIFO & IOP heap disjointness); N64 → `agent_docs/extras/codex/n64/300_microcodes_and_porting/304_N64_RECOMP_RT64_MUSYX_SAFEGUARDS.md` (`N64ModernRuntime` + `RT64` Vulkan/SPIR-V, `RefreshRate::Original`, `OS_EVENT_AI` pacing + `musyx_dc_inval`, CPU portal culling/scissor hooks, `ControllerAndRumblePak`, retro pixel cursor).");
@@ -201,7 +206,7 @@ public static class FullRunPromptService
         sb.AppendLine("   - **Visual Quality (inspect every captured screenshot):** Check for missing/corrupted geometry or textures, broken 2D HUD/fonts, 16:9 widescreen portal-culling holes or double-squeezed shadows/terrain, UV wrap-bleed seams, half-line interlace wiggle / `TEX1` filtering flicker, wrong aspect ratio, or clipped/misaligned overlays.");
         sb.AppendLine("   - **Frame Pacing & Timing:** Confirm steady target FPS/VI pacing with no unthrottled turbo menus, no GPU->RDRAM readback stalls, and no interpolation jitter.");
         sb.AppendLine("   - **Audio Health:** Confirm audio opens cleanly with real non-zero PCM output (no silence, `DEVICE_STALL_MS` spam, movie FIFO underruns/chops, or wrong-speed pitch drift).");
-        sb.AppendLine("   - **Controls, Cursor & Settings Sync:** Confirm `userdata/settings.json` loads cleanly, cursor stays hidden at boot and after 1s idle, and `F1`/`F5`/`F8`/`F9`/`F12` hooks behave cleanly.");
+        sb.AppendLine("   - **Controls, Cursor, Menu Mouse, Intro Skips & Saves Sync:** Confirm `userdata/settings.json` loads cleanly, cursor stays hidden at boot and after 1s idle, Mouse Menus hover/click/back works, opening logos/intros skip cleanly via click/key without aborting cutscenes, " + (string.Equals(platformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase) ? "`ControllerAndRumblePak` (`userdata/memcard/controller_pak_p1.pak` + rumble) initializes on Port 1, " : "") + "and `F1`/`F5`/`F8`/`F9`/`F12` hooks behave cleanly.");
         sb.AppendLine("3. **Automate Fixes & Re-Verify:**");
         sb.AppendLine("   - For **anything** that looks, sounds, or paces \"off\", trace the root cause in `port/` or `semantic/<Game>/decomp/` (cross-checking against read-only `recomp/`), fix it cleanly, rebuild, and re-run a **fresh full 30-second capture & inspection pass**.");
         sb.AppendLine("   - Repeat the 30-second test -> fix -> rebuild loop until an entire 30-second run passes with zero visual, audio, timing, or stability anomalies.");
@@ -296,7 +301,7 @@ public static class FullRunPromptService
         sb.AppendLine("## Phase 2 — Standalone Native Windows PC Port");
         sb.AppendLine("Read `agent_docs/PC_PORT_WORKFLOW.md` first. Build the complete port inside `pc port/<Game>/`:");
         sb.AppendLine("1. Reuse proven Golem port patterns (for example existing PS2 `pc port/` ports with paraLLEl-GS Vulkan + ico-audio, or N64 RT64 + N64ModernRuntime, or PC MinHook/SDL2/DXVK) without breaking clean-room staging.");
-        sb.AppendLine("2. Implement all standard Golem PC Port capabilities across Display (windowed/borderless/fullscreen, native resolution default until raised by user, frame rate, VSync), Graphics (hardware PC renderer, MSAA, widescreen fix where applicable), Controls (XInput/DirectInput + keyboard, F1 overlay with proper windowed menu behavior), Saves (folder memory card + F5/F9 quick save), and System (audio volume/mute, portable `userdata/settings.json`, F12 bug-report packager to `userdata/reports/`, standalone `.exe`), **plus tracked Siloed `mods/` (`A -> Z`) in a single unified `<Game>Port.exe`** (no separate `_Vanilla.exe` or `--vanilla` flag; track all mods done to the port under `mods/<folder>/mod.json` loaded A -> Z with `Z_` override naming, register them in Golem's **Mods** workspace, and expose `F1 -> Mods` with **Blueprints** on top, **Custom Mods** underneath, checkboxes + `Save & Reload Port` with the F5/F9 save-state warning).");
+        sb.AppendLine("2. Implement all standard Golem PC Port capabilities across Display (windowed/borderless/fullscreen, native resolution default until raised by user, frame rate, VSync), Graphics (hardware PC renderer, MSAA, widescreen fix where applicable), Controls (XInput/DirectInput + keyboard, F1 overlay with proper windowed menu behavior), Saves (folder memory card + F5/F9 quick save), and System (audio volume/mute, portable `userdata/settings.json`, F12 bug-report packager to `userdata/reports/`, standalone `.exe`), **plus mandatory built-in Mouse Menus & Intro Skips** (`blueprints/universal-menu-mouse-ux.md`: point-and-click menus across all control styles, 1s idle retro pixel cursor, and click/key intro & logo skips without skipping cutscenes), **plus for N64 ports mandatory Virtual Controller Pak & Rumble Combo Pak** (`blueprints/n64-controller-rumble-pak.md`: `ultramodern::input::Pak::ControllerAndRumblePak`, persistent `userdata/memcard/controller_pak_p1.pak`, SDL rumble, `osPfs*` + `osMotor*` shims), **plus tracked Siloed `mods/` (`A -> Z`) in a single unified `<Game>Port.exe`** (no separate `_Vanilla.exe` or `--vanilla` flag; track all mods done to the port under `mods/<folder>/mod.json` loaded A -> Z with `Z_` override naming, register them in Golem's **Mods** workspace, and expose `F1 -> Mods` with **Blueprints** on top, **Custom Mods** underneath, checkboxes + `Save & Reload Port` with the F5/F9 save-state warning).");
         sb.AppendLine("3. Compile cleanly with zero errors, verify semantic C99 bridge linkage, and run real 30-second startup/smoke tests against the built executable.");
         sb.AppendLine("4. **Living Decomp Backport & GDDS Knowledge Harvest:** Cross-check any modified/overridden semantic function against read-only `recomp/` before editing, and whenever porting or debugging proves what an unknown constant (`0xDU`), struct field (`flags_150`), or unnamed global actually controls in-game, backport the confirmed name into `semantic/<Game>/decomp/` (`include/`, `src/game/`, and `config/symbol_addrs.txt`). Harvest any newly solved cross-game runtime, renderer, microcode, audio, input, or crash fixes (`symptom -> root cause -> exact fix`) into `agent_docs/GDDS.md` and the matching GDDS shelf.");
         sb.AppendLine();
@@ -585,6 +590,8 @@ public static class FullRunPromptService
             || !n64Prompt.Contains("Phase 0", StringComparison.Ordinal)
             || !n64Prompt.Contains("Stages 0–5", StringComparison.Ordinal)
             || !n64Prompt.Contains("Native Windows PC Port", StringComparison.Ordinal)
+            || !n64Prompt.Contains("universal-menu-mouse-ux.md", StringComparison.Ordinal)
+            || !n64Prompt.Contains("ControllerAndRumblePak", StringComparison.Ordinal)
             || !n64Prompt.Contains("--strict --require-polish", StringComparison.Ordinal)
             || !n64Prompt.Contains("unresolved", StringComparison.OrdinalIgnoreCase)
             || !n64Prompt.Contains("Evidence-Backed", StringComparison.Ordinal)
@@ -644,12 +651,22 @@ public static class FullRunPromptService
         string portPrompt = BuildPcPortPrompt(ps2Mock, hubRoot, toolchain, "Test 16:9 widescreen.");
         if (!portPrompt.Contains("First 30 Seconds", StringComparison.Ordinal)
             || !portPrompt.Contains("SelfTest PS2 Game", StringComparison.Ordinal)
+            || !portPrompt.Contains("universal-menu-mouse-ux.md", StringComparison.Ordinal)
+            || !portPrompt.Contains("Intro Skips", StringComparison.Ordinal)
             || !portPrompt.Contains("Living Decomp Backport", StringComparison.Ordinal)
             || !portPrompt.Contains("GDDS Knowledge Harvest", StringComparison.Ordinal)
             || !portPrompt.Contains("agent_docs/GDDS.md", StringComparison.Ordinal)
             || !portPrompt.Contains("Test 16:9 widescreen.", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("FullRunPromptService PC Port prompt generation check failed.");
+        }
+
+        string n64PortPrompt = BuildPcPortPrompt(n64Mock, hubRoot, toolchain, null);
+        if (!n64PortPrompt.Contains("universal-menu-mouse-ux.md", StringComparison.Ordinal)
+            || !n64PortPrompt.Contains("n64-controller-rumble-pak.md", StringComparison.Ordinal)
+            || !n64PortPrompt.Contains("ControllerAndRumblePak", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("FullRunPromptService N64 PC Port standards check failed.");
         }
 
         var bpMock = new BlueprintItem
