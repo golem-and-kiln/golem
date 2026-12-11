@@ -73,6 +73,16 @@ public sealed class GolemBuildSyncService : IDisposable
         {
             _cachedCatalog = null;
         }
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                BuildCatalog();
+            }
+            catch
+            {
+            }
+        });
     }
 
     public async Task StartAsync()

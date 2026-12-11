@@ -864,9 +864,17 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            _lastWorkingBuildTarget = null;
             _catalogStatusError = ex.Message;
             _catalogLoadedOnce = true;
-            SetStatus($"Catalog unavailable ({ex.Message}). Library games remain ready.");
+            string reason = ex.Message;
+            if (reason.Contains("refused", StringComparison.OrdinalIgnoreCase)
+                || reason.Contains("canceled", StringComparison.OrdinalIgnoreCase)
+                || reason.Contains("timed out", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "cannot reach Golem on PC — ensure Golem is open on your PC";
+            }
+            SetStatus($"Catalog unavailable ({reason}). Library games remain ready.");
             RenderDownloadsCards();
         }
     }
