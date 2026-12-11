@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
@@ -61,6 +62,12 @@ public partial class MainWindow : Window
     private string? _manualPeerAlias;
     private string? _probedManualHost;
     private (string Host, int Port, string Label)? _lastWorkingBuildTarget;
+    private bool _catalogViaReversePush;
+    private readonly object _pendingReqLock = new();
+    private readonly List<HandheldPendingRequest> _pendingRequests = [];
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<HandheldTransferStatusUpdate>> _pendingTransferWaiters = new(StringComparer.OrdinalIgnoreCase);
+    private TaskCompletionSource<bool>? _catalogPushWaiter;
+    private Action<HandheldTransferStatusUpdate>? _activeTransferProgressCallback;
     private bool _shuttingDown;
 
     public MainWindow() : this(null, null, false) { }
@@ -107,6 +114,14 @@ public partial class MainWindow : Window
                     RenderDetailSaves();
                 }
             });
+            _server.PendingRequestsProvider = DrainPendingRequests;
+            _server.CatalogPushed += env => Dispatcher.UIThread.Post(() => HandleCatalogPushed(env));
+            _server.ArtworkReceived += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (_shuttingDown) return;
+                RefreshLibrary();
+            });
+            _server.TransferStatusReceived += update => Dispatcher.UIThread.Post(() => HandleTransferStatusUpdate(update));
 
             _discovery.PeersChanged += () => Dispatcher.UIThread.Post(() =>
             {
@@ -114,7 +129,7 @@ public partial class MainWindow : Window
                 _ = SyncMissingArtAndMetaFromBuildAsync();
                 if (_activePage == PageLibrary)
                 {
-                    _ = LoadCatalogAsync();
+                    _ = LoadCatalogAsync(forceRefresh: _catalog.Count == 0);
                 }
                 if (!_retriedUpdateOnLanPeer && _storage.Settings.AutoUpdateOnLaunch && _pendingUpdate is null && !Program.SkipAutoUpdateArg && !Program.PostUpdateArg)
                 {
@@ -816,37 +831,49 @@ public partial class MainWindow : Window
 
             foreach (var cand in candidates)
             {
-                for (int attempt = 0; attempt < 2; attempt++)
+                try
                 {
-                    try
-                    {
-                        fetched = await _client.GetBuildCatalogAsync(cand.Host, cand.Port);
-                        workingTarget = cand;
-                        lastEx = null;
-                        break;
-                    }
-                    catch (OperationCanceledException ex)
-                    {
-                        lastEx = ex;
-                        attemptErrors.Add($"{cand.Host}:{cand.Port} (timed out)");
-                        break; // fail fast on timeouts instead of retrying a dead host
-                    }
-                    catch (Exception ex) when (attempt == 0)
-                    {
-                        lastEx = ex;
-                        await Task.Delay(200);
-                    }
-                    catch (Exception ex)
-                    {
-                        lastEx = ex;
-                        attemptErrors.Add($"{cand.Host}:{cand.Port} ({ShortCatalogError(ex)})");
-                    }
+                    using var directCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                    fetched = await _client.GetBuildCatalogAsync(cand.Host, cand.Port, directCts.Token);
+                    workingTarget = cand;
+                    lastEx = null;
+                    break;
                 }
-                if (fetched is not null) break;
+                catch (OperationCanceledException ex)
+                {
+                    lastEx = ex;
+                    attemptErrors.Add($"{cand.Host}:{cand.Port} (timed out)");
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    attemptErrors.Add($"{cand.Host}:{cand.Port} ({ShortCatalogError(ex)})");
+                }
             }
 
             if (fetched is null)
             {
+                if (_catalogViaReversePush && _catalog.Count > 0)
+                {
+                    return;
+                }
+
+                SetStatus("Waiting for PC to push catalog...");
+                var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _catalogPushWaiter = waiter;
+                EnqueuePendingRequest("refresh_catalog");
+                if (_discovery is not null)
+                {
+                    _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
+                }
+
+                await Task.WhenAny(waiter.Task, Task.Delay(TimeSpan.FromSeconds(6)));
+                if (_shuttingDown) return;
+                if (_catalog.Count > 0 && _catalogStatusError is null)
+                {
+                    return;
+                }
+
                 string detail = attemptErrors.Count > 0
                     ? $"Tried {string.Join("; ", attemptErrors.Distinct(StringComparer.Ordinal))}"
                     : (lastEx?.Message ?? "Could not reach Golem Build on LAN.");
@@ -857,6 +884,7 @@ public partial class MainWindow : Window
             _catalog = fetched;
             _catalogStatusError = null;
             _catalogLoadedOnce = true;
+            _catalogViaReversePush = false;
 
             foreach (CatalogGameItem item in _catalog)
             {
@@ -896,6 +924,109 @@ public partial class MainWindow : Window
         if (msg.Contains("refused", StringComparison.OrdinalIgnoreCase)) return "connection refused";
         if (msg.Contains("timed out", StringComparison.OrdinalIgnoreCase) || msg.Contains("canceled", StringComparison.OrdinalIgnoreCase)) return "timed out";
         return msg.Length > 80 ? msg[..80] + "..." : msg;
+    }
+
+    private List<HandheldPendingRequest> DrainPendingRequests()
+    {
+        lock (_pendingReqLock)
+        {
+            if (_pendingRequests.Count == 0) return [];
+            var copy = _pendingRequests.ToList();
+            _pendingRequests.Clear();
+            return copy;
+        }
+    }
+
+    private string EnqueuePendingRequest(string kind, string gameId = "")
+    {
+        string reqId = Guid.NewGuid().ToString("N");
+        lock (_pendingReqLock)
+        {
+            _pendingRequests.RemoveAll(r =>
+                string.Equals(r.Kind, kind, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(r.GameId, gameId, StringComparison.OrdinalIgnoreCase));
+            _pendingRequests.Add(new HandheldPendingRequest
+            {
+                RequestId = reqId,
+                Kind = kind,
+                GameId = gameId,
+                CreatedUtc = DateTime.UtcNow
+            });
+        }
+        return reqId;
+    }
+
+    private async Task<HandheldTransferStatusUpdate> SendReverseRequestAndWaitAsync(
+        string kind,
+        string gameId,
+        Action<HandheldTransferStatusUpdate>? onProgress,
+        TimeSpan timeout)
+    {
+        string reqId = EnqueuePendingRequest(kind, gameId);
+        var tcs = new TaskCompletionSource<HandheldTransferStatusUpdate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingTransferWaiters[reqId] = tcs;
+        _activeTransferProgressCallback = onProgress;
+
+        if (_discovery is not null)
+        {
+            _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
+        }
+
+        try
+        {
+            Task completed = await Task.WhenAny(tcs.Task, Task.Delay(timeout));
+            if (completed != tcs.Task)
+            {
+                throw new TimeoutException($"Timed out waiting for PC to complete '{kind}'.");
+            }
+            return await tcs.Task;
+        }
+        finally
+        {
+            _pendingTransferWaiters.TryRemove(reqId, out _);
+            if (_activeTransferProgressCallback == onProgress)
+            {
+                _activeTransferProgressCallback = null;
+            }
+        }
+    }
+
+    private void HandleCatalogPushed(CatalogPushEnvelope env)
+    {
+        if (_shuttingDown) return;
+        string label = string.IsNullOrWhiteSpace(env.SourceAlias) ? "Build PC" : env.SourceAlias.Trim();
+        _lastWorkingBuildTarget = (env.SourceHost, env.SourcePort, label);
+        _catalog = env.Items ?? [];
+        _catalogStatusError = null;
+        _catalogLoadedOnce = true;
+        _catalogViaReversePush = true;
+
+        foreach (CatalogGameItem item in _catalog)
+        {
+            if (item.Metadata is not null)
+            {
+                _storage.SaveGameMetadata(item.GameId, item.Metadata);
+            }
+        }
+
+        UpdatePeersUi();
+        SetStatus($"Catalog ready ({_catalog.Count} pushed by {label}).");
+        RenderLibraryCards();
+        RenderDownloadsCards();
+        _catalogPushWaiter?.TrySetResult(true);
+    }
+
+    private void HandleTransferStatusUpdate(HandheldTransferStatusUpdate update)
+    {
+        if (_shuttingDown) return;
+        _activeTransferProgressCallback?.Invoke(update);
+        if (update.Phase is "completed" or "failed")
+        {
+            if (_pendingTransferWaiters.TryRemove(update.RequestId, out var tcs))
+            {
+                tcs.TrySetResult(update);
+            }
+        }
     }
 
     private async Task FetchMissingArtworkAsync((string Host, int Port, string Label) target, List<CatalogGameItem> itemsSnapshot)
@@ -1154,6 +1285,11 @@ public partial class MainWindow : Window
         string tmpZip = Path.Combine(_storage.ReleasesDir, $".dl_{Guid.NewGuid():N}.zip");
         try
         {
+            if (_catalogViaReversePush)
+            {
+                return await RequestReverseInstallAsync(item, showCompletionPopup, ToOverallPct);
+            }
+
             bool needsRom = false;
             if (item.HasRom && !string.IsNullOrWhiteSpace(item.RomFileName))
             {
@@ -1182,8 +1318,9 @@ public partial class MainWindow : Window
                 });
                 UpdateProgressOverlayState($"Downloading ROM '{item.RomFileName}'...", ToOverallPct(1));
                 SetStatus($"Downloading ROM '{item.RomFileName}'...");
+                using var romTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
                 var (dlPath, fileName, plat, sha) = await _client.DownloadRomAsync(
-                    target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, romProgress);
+                    target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, romProgress, romTimeoutCts.Token);
                 await using var romStream = File.OpenRead(dlPath);
                 await _storage.ReceiveRomStreamAsync(romStream, plat, fileName, sha, item.GameId);
                 try { File.Delete(dlPath); } catch { }
@@ -1202,7 +1339,8 @@ public partial class MainWindow : Window
 
             UpdateProgressOverlayState($"Downloading {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
             SetStatus($"Downloading {item.DisplayTitle} {verDisp}...");
-            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress);
+            using var dlTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token);
 
             UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
             SetStatus($"Extracting {item.DisplayTitle} ({verDisp})...");
@@ -1223,6 +1361,26 @@ public partial class MainWindow : Window
             }
             return true;
         }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or TimeoutException)
+        {
+            if (!_catalogViaReversePush)
+            {
+                try
+                {
+                    _catalogViaReversePush = true;
+                    return await RequestReverseInstallAsync(item, showCompletionPopup, ToOverallPct);
+                }
+                catch (Exception revEx)
+                {
+                    SetStatus($"Download failed: {revEx.Message}");
+                    if (showCompletionPopup) HideProgressOverlay();
+                    return false;
+                }
+            }
+            SetStatus($"Download failed: {ex.Message}");
+            if (showCompletionPopup) HideProgressOverlay();
+            return false;
+        }
         catch (Exception ex)
         {
             SetStatus($"Download failed: {ex.Message}");
@@ -1238,6 +1396,50 @@ public partial class MainWindow : Window
             _downloading = false;
             try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
         }
+    }
+
+    private async Task<bool> RequestReverseInstallAsync(
+        CatalogGameItem item,
+        bool showCompletionPopup,
+        Func<double, double> toOverallPct)
+    {
+        if (item.Metadata is not null)
+        {
+            _storage.SaveGameMetadata(item.GameId, item.Metadata);
+        }
+
+        string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
+        UpdateProgressOverlayState($"Requesting {item.DisplayTitle} ({verDisp}) from PC...", toOverallPct(2));
+        SetStatus($"Waiting for PC to push {item.DisplayTitle} ({verDisp})...");
+
+        HandheldTransferStatusUpdate result = await SendReverseRequestAndWaitAsync(
+            "install_game",
+            item.GameId,
+            upd =>
+            {
+                double clamped = Math.Clamp(upd.Percentage, 0.0, 100.0);
+                TransferProgressBar.Value = clamped;
+                UpdateProgressOverlayState(string.IsNullOrWhiteSpace(upd.Message) ? $"Transferring {item.DisplayTitle}..." : upd.Message, toOverallPct(clamped));
+                if (!string.IsNullOrWhiteSpace(upd.Message)) SetStatus(upd.Message);
+            },
+            TimeSpan.FromMinutes(10));
+
+        if (!string.Equals(result.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Message) ? "PC reverse push failed." : result.Message);
+        }
+
+        UpdateProgressOverlayState($"Installed {item.DisplayTitle} ({verDisp}).", toOverallPct(100));
+        SetStatus($"Installed {item.DisplayTitle} ({verDisp})!");
+        RefreshLibrary();
+        RenderDownloadsCards();
+
+        if (showCompletionPopup)
+        {
+            HideProgressOverlay();
+            ShowUpdateCompletePopup("Update Complete", $"• {item.DisplayTitle}: installed {verDisp}");
+        }
+        return true;
     }
 
     private async Task SyncMissingArtAndMetaFromBuildAsync()
@@ -1508,6 +1710,19 @@ public partial class MainWindow : Window
         string tmpZip = Path.Combine(_storage.SavesStagingDir, $".push_{Guid.NewGuid():N}.zip");
         try
         {
+            if (_catalogViaReversePush)
+            {
+                StatusFooterText.Text = $"Requesting PC to pull saves for {game.GameTitle}...";
+                var res = await SendReverseRequestAndWaitAsync("push_saves", game.GameId, null, TimeSpan.FromSeconds(60));
+                if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(res.Message);
+                }
+                StatusFooterText.Text = $"PC Save Sync: {res.Message}";
+                RefreshLibrary();
+                return true;
+            }
+
             SaveRevisionState rev = _storage.RefreshSaveRevision(game.GameId, "Golem Play");
             StatusFooterText.Text = $"Packing & pushing saves (r{rev.Revision}) for {game.GameTitle}...";
             await SaveStagingManager.CreateSaveZipAsync(
@@ -1528,6 +1743,32 @@ public partial class MainWindow : Window
             StatusFooterText.Text = resp is null ? "Saves pushed." : $"PC Save Sync: {resp.Status} — {resp.Message}";
             RefreshLibrary();
             return resp is not null && resp.Status == SaveSyncStatus.AutoPromoted;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or TimeoutException)
+        {
+            if (!_catalogViaReversePush)
+            {
+                try
+                {
+                    _catalogViaReversePush = true;
+                    StatusFooterText.Text = $"Requesting PC to pull saves for {game.GameTitle}...";
+                    var res = await SendReverseRequestAndWaitAsync("push_saves", game.GameId, null, TimeSpan.FromSeconds(60));
+                    if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(res.Message);
+                    }
+                    StatusFooterText.Text = $"PC Save Sync: {res.Message}";
+                    RefreshLibrary();
+                    return true;
+                }
+                catch (Exception revEx)
+                {
+                    StatusFooterText.Text = $"Push saves failed: {revEx.Message}";
+                    return false;
+                }
+            }
+            StatusFooterText.Text = $"Push saves failed: {ex.Message}";
+            return false;
         }
         catch (Exception ex)
         {
@@ -1558,6 +1799,19 @@ public partial class MainWindow : Window
         string tmpZip = Path.Combine(_storage.SavesStagingDir, $".pull_{Guid.NewGuid():N}.zip");
         try
         {
+            if (_catalogViaReversePush)
+            {
+                StatusFooterText.Text = $"Requesting PC to push saves for {game.GameTitle}...";
+                var res = await SendReverseRequestAndWaitAsync("pull_saves", game.GameId, null, TimeSpan.FromSeconds(60));
+                if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(res.Message);
+                }
+                StatusFooterText.Text = $"Save Pull: {res.Message}";
+                RefreshLibrary();
+                return true;
+            }
+
             StatusFooterText.Text = $"Pulling saves for {game.GameTitle} from Golem Build...";
             await _client.PullSavesAsync(target.Host, target.Port, game.GameId, tmpZip);
 
@@ -1581,6 +1835,32 @@ public partial class MainWindow : Window
             StatusFooterText.Text = $"Save Pull: {resp.Status} — {resp.Message}";
             RefreshLibrary();
             return resp.Status == SaveSyncStatus.AutoPromoted;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or TimeoutException)
+        {
+            if (!_catalogViaReversePush)
+            {
+                try
+                {
+                    _catalogViaReversePush = true;
+                    StatusFooterText.Text = $"Requesting PC to push saves for {game.GameTitle}...";
+                    var res = await SendReverseRequestAndWaitAsync("pull_saves", game.GameId, null, TimeSpan.FromSeconds(60));
+                    if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(res.Message);
+                    }
+                    StatusFooterText.Text = $"Save Pull: {res.Message}";
+                    RefreshLibrary();
+                    return true;
+                }
+                catch (Exception revEx)
+                {
+                    StatusFooterText.Text = $"Pull saves failed: {revEx.Message}";
+                    return false;
+                }
+            }
+            StatusFooterText.Text = $"Pull saves failed: {ex.Message}";
+            return false;
         }
         catch (Exception ex)
         {

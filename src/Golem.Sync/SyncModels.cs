@@ -291,6 +291,31 @@ public sealed class BugBundleUploadResult
     public string Message { get; set; } = "";
 }
 
+public sealed class CatalogPushEnvelope
+{
+    public string SourceAlias { get; set; } = "";
+    public string SourceHost { get; set; } = "";
+    public int SourcePort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
+    public List<CatalogGameItem> Items { get; set; } = [];
+}
+
+public sealed class HandheldPendingRequest
+{
+    public string RequestId { get; set; } = "";
+    public string Kind { get; set; } = ""; // "refresh_catalog", "install_game", "pull_saves", "push_saves"
+    public string GameId { get; set; } = "";
+    public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class HandheldTransferStatusUpdate
+{
+    public string RequestId { get; set; } = "";
+    public string GameId { get; set; } = "";
+    public string Phase { get; set; } = ""; // "working", "completed", "failed"
+    public string Message { get; set; } = "";
+    public double Percentage { get; set; }
+}
+
 public sealed class TransferProgress
 {
     public string Operation { get; set; } = "";

@@ -307,6 +307,66 @@ public sealed class GolemSyncClient : IDisposable
         return await JsonSerializer.DeserializeAsync<BugBundleUploadResult>(rs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
     }
 
+    public async Task PushCatalogAsync(string host, int port, CatalogPushEnvelope envelope, CancellationToken ct = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        string url = $"{BuildBaseUrl(host, port)}/api/catalog-push";
+        using var content = new StringContent(JsonSerializer.Serialize(envelope, GolemSyncDefaults.CompactJsonOptions), Encoding.UTF8, "application/json");
+        using HttpResponseMessage resp = await _http.PostAsync(url, content, timeoutCts.Token).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task PushArtworkAsync(string host, int port, string gameId, string kind, string filePath, CancellationToken ct = default)
+    {
+        if (!File.Exists(filePath)) return;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+        string url = $"{BuildBaseUrl(host, port)}/api/artwork/{Uri.EscapeDataString(gameId)}/{Uri.EscapeDataString(kind)}";
+        string ext = Path.GetExtension(filePath).ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+        string mediaType = ext switch
+        {
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            _ => "image/png"
+        };
+
+        byte[] bytes = await File.ReadAllBytesAsync(filePath, timeoutCts.Token).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        req.Headers.Add("X-Golem-Ext", ext);
+        req.Content = new ByteArrayContent(bytes);
+        req.Content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
+        using HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
+    public async Task<List<HandheldPendingRequest>> GetPendingRequestsAsync(string host, int port, CancellationToken ct = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+        string url = $"{BuildBaseUrl(host, port)}/api/pending-requests";
+        using HttpResponseMessage resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        await using Stream stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<List<HandheldPendingRequest>>(stream, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false) ?? [];
+    }
+
+    public async Task SendTransferStatusAsync(string host, int port, HandheldTransferStatusUpdate update, CancellationToken ct = default)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
+            string url = $"{BuildBaseUrl(host, port)}/api/transfer-status";
+            using var content = new StringContent(JsonSerializer.Serialize(update, GolemSyncDefaults.CompactJsonOptions), Encoding.UTF8, "application/json");
+            using HttpResponseMessage resp = await _http.PostAsync(url, content, timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
     public void Dispose() => _http.Dispose();
 
     private sealed class ProgressStreamContent : HttpContent

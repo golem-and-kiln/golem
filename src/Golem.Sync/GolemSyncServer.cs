@@ -37,6 +37,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     public event Action? LibraryChanged;
     public event Action<SaveSyncResponse>? SaveSynced;
     public event Action<BugBundleUploadResult>? BugBundleReceived;
+    public event Action<CatalogPushEnvelope>? CatalogPushed;
+    public event Action<string, string>? ArtworkReceived;
+    public event Action<HandheldTransferStatusUpdate>? TransferStatusReceived;
+    public Func<List<HandheldPendingRequest>>? PendingRequestsProvider { get; set; }
 
     public static GolemSyncServer CreatePlayServer(
         int port,
@@ -254,6 +258,61 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             byte[] bytes = await File.ReadAllBytesAsync(tmpZip, ct).ConfigureAwait(false);
             try { File.Delete(tmpZip); } catch { }
             return Results.File(bytes, "application/zip", $"{safeId}_saves.zip");
+        });
+
+        app.MapPost("/api/catalog-push", async (HttpRequest req, CancellationToken ct) =>
+        {
+            CatalogPushEnvelope? env = await JsonSerializer.DeserializeAsync<CatalogPushEnvelope>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (env is null)
+            {
+                return Results.BadRequest(new { error = "Invalid catalog push payload." });
+            }
+            CatalogPushed?.Invoke(env);
+            return Results.Json(new { accepted = true, count = env.Items.Count }, GolemSyncDefaults.JsonOptions);
+        });
+
+        app.MapPost("/api/artwork/{gameId}/{kind}", async (HttpContext ctx, string gameId, string kind, CancellationToken ct) =>
+        {
+            DisableRequestBodyLimit(ctx);
+            string safeId = SyncPathHelper.SanitizeSegment(gameId);
+            using var ms = new MemoryStream();
+            await ctx.Request.Body.CopyToAsync(ms, ct).ConfigureAwait(false);
+            byte[] bytes = ms.ToArray();
+            if (bytes.Length == 0)
+            {
+                return Results.BadRequest(new { error = "Empty artwork payload." });
+            }
+
+            string? headerExt = ctx.Request.Headers["X-Golem-Ext"].FirstOrDefault();
+            string ext = !string.IsNullOrWhiteSpace(headerExt)
+                ? headerExt.Trim()
+                : ctx.Request.ContentType switch
+                {
+                    "image/jpeg" => ".jpg",
+                    "image/webp" => ".webp",
+                    _ => ".png"
+                };
+
+            storage.SaveArtwork(safeId, kind, ext, bytes);
+            ArtworkReceived?.Invoke(safeId, kind);
+            return Results.Ok();
+        });
+
+        app.MapGet("/api/pending-requests", () =>
+        {
+            List<HandheldPendingRequest> list = PendingRequestsProvider?.Invoke() ?? [];
+            return Results.Json(list, GolemSyncDefaults.JsonOptions);
+        });
+
+        app.MapPost("/api/transfer-status", async (HttpRequest req, CancellationToken ct) =>
+        {
+            HandheldTransferStatusUpdate? update = await JsonSerializer.DeserializeAsync<HandheldTransferStatusUpdate>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (update is null)
+            {
+                return Results.BadRequest(new { error = "Invalid transfer status payload." });
+            }
+            TransferStatusReceived?.Invoke(update);
+            return Results.Ok();
         });
     }
 

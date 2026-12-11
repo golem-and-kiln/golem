@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using DecompObserver.Models;
@@ -14,10 +15,16 @@ public sealed class GolemBuildSyncService : IDisposable
     private readonly LanDiscoveryService _discovery;
     private readonly object _projectsLock = new();
     private readonly object _catalogLock = new();
+    private readonly CancellationTokenSource _reverseCts = new();
+    private readonly SemaphoreSlim _reverseWake = new(0, 1);
+    private readonly ConcurrentDictionary<string, (string CatalogSig, DateTime LastPushUtc)> _peerCatalogState = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _peerArtSent = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _handledRequestIds = new(StringComparer.OrdinalIgnoreCase);
     private List<ResolvedProjectRecord> _projects = [];
     private List<UnifiedGameEntry> _unifiedGames = [];
     private List<CatalogGameItem>? _cachedCatalog;
     private DateTime _cachedCatalogUtc;
+    private Task? _reverseLoopTask;
     private bool _started;
     private bool _disposed;
 
@@ -53,10 +60,29 @@ public sealed class GolemBuildSyncService : IDisposable
 
         _discovery = new LanDiscoveryService(BuildAnnouncement);
 
-        _discovery.PeersChanged += () => PeersChanged?.Invoke();
+        _discovery.PeersChanged += () =>
+        {
+            SignalReverseSyncWake();
+            PeersChanged?.Invoke();
+        };
         _server.ActivityLog += msg => ActivityLog?.Invoke(msg);
         _server.SaveSynced += resp => SaveSynced?.Invoke(resp);
         _server.BugBundleReceived += res => BugBundleReceived?.Invoke(res);
+    }
+
+    private void SignalReverseSyncWake()
+    {
+        if (_disposed) return;
+        try
+        {
+            if (_reverseWake.CurrentCount == 0)
+            {
+                _reverseWake.Release();
+            }
+        }
+        catch
+        {
+        }
     }
 
     public void UpdateProjects(List<ResolvedProjectRecord> projects, List<UnifiedGameEntry>? unifiedGames = null)
@@ -82,6 +108,7 @@ public sealed class GolemBuildSyncService : IDisposable
             catch
             {
             }
+            SignalReverseSyncWake();
         });
     }
 
@@ -96,6 +123,8 @@ public sealed class GolemBuildSyncService : IDisposable
             await _server.StartAsync().ConfigureAwait(false);
         }
         _discovery.Start();
+        _reverseLoopTask ??= Task.Run(() => ReverseSyncLoopAsync(_reverseCts.Token));
+        SignalReverseSyncWake();
     }
 
     public IReadOnlyList<PeerAnnouncement> GetPlayPeers()
@@ -587,12 +616,379 @@ public sealed class GolemBuildSyncService : IDisposable
         }
     }
 
+    private async Task ReverseSyncLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && !_disposed)
+        {
+            try
+            {
+                await ReverseSyncTickAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                await _reverseWake.WaitAsync(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private async Task ReverseSyncTickAsync(CancellationToken ct)
+    {
+        IReadOnlyList<PeerAnnouncement> playPeers = GetPlayPeers();
+        if (playPeers.Count == 0) return;
+
+        List<CatalogGameItem> catalog = BuildCatalog();
+        string catalogSig = string.Join("|", catalog.Select(c => $"{c.GameId}:{c.PortVersion}:{c.PortBinaryHash}:{c.SaveRevision}"));
+        string alias = GetDeviceAlias();
+        string hostIp = LanDiscoveryService.GetPrimaryLocalIp();
+        int listenPort = ListenPort;
+
+        foreach (PeerAnnouncement peer in playPeers)
+        {
+            if (ct.IsCancellationRequested) break;
+            if (string.IsNullOrWhiteSpace(peer.HostIp) || peer.HttpPort <= 0) continue;
+
+            string peerKey = string.IsNullOrWhiteSpace(peer.PeerId) ? $"{peer.HostIp}:{peer.HttpPort}" : peer.PeerId;
+            bool needPush = !_peerCatalogState.TryGetValue(peerKey, out var state)
+                || !string.Equals(state.CatalogSig, catalogSig, StringComparison.Ordinal)
+                || (DateTime.UtcNow - state.LastPushUtc) > TimeSpan.FromSeconds(25);
+
+            if (needPush)
+            {
+                try
+                {
+                    await _client.PushCatalogAsync(peer.HostIp, peer.HttpPort, new CatalogPushEnvelope
+                    {
+                        SourceAlias = alias,
+                        SourceHost = hostIp,
+                        SourcePort = listenPort,
+                        Items = catalog
+                    }, ct).ConfigureAwait(false);
+                    _peerCatalogState[peerKey] = (catalogSig, DateTime.UtcNow);
+                    _ = Task.Run(() => PushMissingArtworkToPeerAsync(peer, peerKey, catalog, ct), ct);
+                }
+                catch
+                {
+                }
+            }
+
+            try
+            {
+                List<HandheldPendingRequest> pending = await _client.GetPendingRequestsAsync(peer.HostIp, peer.HttpPort, ct).ConfigureAwait(false);
+                foreach (HandheldPendingRequest req in pending)
+                {
+                    if (string.IsNullOrWhiteSpace(req.RequestId)) continue;
+                    if (_handledRequestIds.TryAdd(req.RequestId, 0))
+                    {
+                        _ = Task.Run(() => HandleHandheldRequestAsync(peer, peerKey, req, ct), ct);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private async Task PushMissingArtworkToPeerAsync(PeerAnnouncement peer, string peerKey, List<CatalogGameItem> catalog, CancellationToken ct)
+    {
+        ConcurrentDictionary<string, byte> sentMap = _peerArtSent.GetOrAdd(peerKey, _ => new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase));
+        using var gate = new SemaphoreSlim(2, 2);
+        var jobs = new List<Task>();
+
+        foreach (CatalogGameItem item in catalog)
+        {
+            foreach (string kind in new[] { "cover", "hero" })
+            {
+                bool hasArt = kind == "cover" ? item.HasCoverArt : item.HasHeroArt;
+                if (!hasArt) continue;
+                string artKey = $"{item.GameId}:{kind}";
+                if (sentMap.ContainsKey(artKey)) continue;
+
+                string? artPath = ResolveArtworkPath(item.GameId, kind);
+                if (string.IsNullOrWhiteSpace(artPath) || !File.Exists(artPath)) continue;
+
+                jobs.Add(Task.Run(async () =>
+                {
+                    await gate.WaitAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        await _client.PushArtworkAsync(peer.HostIp, peer.HttpPort, item.GameId, kind, artPath, ct).ConfigureAwait(false);
+                        sentMap[artKey] = 0;
+                    }
+                    catch
+                    {
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }, ct));
+            }
+        }
+
+        if (jobs.Count > 0)
+        {
+            try { await Task.WhenAll(jobs).ConfigureAwait(false); } catch { }
+        }
+    }
+
+    private async Task HandleHandheldRequestAsync(PeerAnnouncement peer, string peerKey, HandheldPendingRequest req, CancellationToken ct)
+    {
+        string kind = (req.Kind ?? "").Trim().ToLowerInvariant();
+        if (kind == "refresh_catalog")
+        {
+            try
+            {
+                List<CatalogGameItem> catalog = BuildCatalog();
+                string catalogSig = string.Join("|", catalog.Select(c => $"{c.GameId}:{c.PortVersion}:{c.PortBinaryHash}:{c.SaveRevision}"));
+                await _client.PushCatalogAsync(peer.HostIp, peer.HttpPort, new CatalogPushEnvelope
+                {
+                    SourceAlias = GetDeviceAlias(),
+                    SourceHost = LanDiscoveryService.GetPrimaryLocalIp(),
+                    SourcePort = ListenPort,
+                    Items = catalog
+                }, ct).ConfigureAwait(false);
+                _peerCatalogState[peerKey] = (catalogSig, DateTime.UtcNow);
+                _ = Task.Run(() => PushMissingArtworkToPeerAsync(peer, peerKey, catalog, ct), ct);
+            }
+            catch
+            {
+            }
+            return;
+        }
+
+        if (kind == "install_game")
+        {
+            string? zipPath = null;
+            try
+            {
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "working",
+                    Message = "Preparing download on PC...",
+                    Percentage = 5
+                }, ct).ConfigureAwait(false);
+
+                var rom = ResolveRomForDownload(req.GameId);
+                double rcStart = 5.0;
+                double rcSpan = 90.0;
+                if (rom is not null && File.Exists(rom.Value.Path))
+                {
+                    rcStart = 45.0;
+                    rcSpan = 50.0;
+                    int lastReported = -1;
+                    var romProg = new Progress<TransferProgress>(p =>
+                    {
+                        int pctInt = (int)p.Percentage;
+                        if (pctInt != lastReported && (pctInt % 5 == 0 || pctInt >= 99))
+                        {
+                            lastReported = pctInt;
+                            _ = _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                            {
+                                RequestId = req.RequestId,
+                                GameId = req.GameId,
+                                Phase = "working",
+                                Message = $"{p.Operation} ({p.Percentage:0}%)",
+                                Percentage = 5.0 + (p.Percentage / 100.0) * 40.0
+                            }, ct);
+                        }
+                    });
+                    await _client.PushRomAsync(peer.HostIp, peer.HttpPort, rom.Value.Path, rom.Value.Platform, romProg, req.GameId, ct).ConfigureAwait(false);
+                }
+
+                zipPath = await BuildRcZipForDownloadAsync(req.GameId, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+                {
+                    throw new InvalidOperationException($"No build bundle found for '{req.GameId}'.");
+                }
+
+                int lastRcPct = -1;
+                var rcProg = new Progress<TransferProgress>(p =>
+                {
+                    int pctInt = (int)p.Percentage;
+                    if (pctInt != lastRcPct && (pctInt % 5 == 0 || pctInt >= 99))
+                    {
+                        lastRcPct = pctInt;
+                        _ = _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                        {
+                            RequestId = req.RequestId,
+                            GameId = req.GameId,
+                            Phase = "working",
+                            Message = $"Sending PC port ({p.Percentage:0}%)",
+                            Percentage = rcStart + (p.Percentage / 100.0) * rcSpan
+                        }, ct);
+                    }
+                });
+                ReleaseManifest? pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, ct).ConfigureAwait(false);
+                ActivityLog?.Invoke($"Reverse-pushed {pushed?.GameTitle ?? req.GameId} ({pushed?.Version ?? ""}) to {peer.Alias}.");
+
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "completed",
+                    Message = $"Installed {pushed?.GameTitle ?? req.GameId} {pushed?.Version ?? ""}".Trim(),
+                    Percentage = 100
+                }, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "failed",
+                    Message = ex.Message,
+                    Percentage = 0
+                }, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(zipPath))
+                {
+                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                }
+            }
+            return;
+        }
+
+        if (kind == "pull_saves")
+        {
+            string? tmpZip = null;
+            try
+            {
+                SaveLocationInfo? loc = ResolveSaveLocation(req.GameId);
+                if (loc is null) throw new InvalidOperationException($"No PC project found for '{req.GameId}'.");
+                Directory.CreateDirectory(loc.StagingDir);
+                SaveRevisionState revState = SaveRevisionTracker.RefreshAndGetState(loc.MemcardDir, loc.RevisionStatePath, req.GameId, "Golem");
+                tmpZip = Path.Combine(loc.StagingDir, $".rev_out_{Guid.NewGuid():N}.zip");
+                await SaveStagingManager.CreateSaveZipAsync(
+                    loc.MemcardDir,
+                    req.GameId,
+                    loc.GameTitle,
+                    loc.Platform,
+                    GetDeviceAlias(),
+                    tmpZip,
+                    revState.Revision,
+                    revState.LastSyncedRevision,
+                    ct).ConfigureAwait(false);
+
+                SaveSyncResponse? resp = await _client.PushSavesAsync(peer.HostIp, peer.HttpPort, req.GameId, tmpZip, null, ct).ConfigureAwait(false);
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "completed",
+                    Message = resp?.Message ?? "Saves pushed to handheld.",
+                    Percentage = 100
+                }, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "failed",
+                    Message = ex.Message,
+                    Percentage = 0
+                }, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(tmpZip))
+                {
+                    try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                }
+            }
+            return;
+        }
+
+        if (kind == "push_saves")
+        {
+            string? tmpZip = null;
+            try
+            {
+                SaveLocationInfo? loc = ResolveSaveLocation(req.GameId);
+                if (loc is null) throw new InvalidOperationException($"No PC project found for '{req.GameId}'.");
+                Directory.CreateDirectory(loc.StagingDir);
+                tmpZip = Path.Combine(loc.StagingDir, $".rev_in_{Guid.NewGuid():N}.zip");
+                await _client.PullSavesAsync(peer.HostIp, peer.HttpPort, req.GameId, tmpZip, ct).ConfigureAwait(false);
+
+                SaveRevisionState localRev = SaveRevisionTracker.RefreshAndGetState(loc.MemcardDir, loc.RevisionStatePath, req.GameId, "Golem");
+                SaveSyncResponse response = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                    tmpZip,
+                    loc.MemcardDir,
+                    loc.StagingDir,
+                    loc.BackupDir,
+                    req.GameId,
+                    loc.GameTitle,
+                    loc.Platform,
+                    localRev,
+                    loc.RevisionStatePath,
+                    "Golem Play",
+                    ct).ConfigureAwait(false);
+
+                ActivityLog?.Invoke($"Pulled saves from {peer.Alias} for {loc.GameTitle}: {response.Status} — {response.Message}");
+                SaveSynced?.Invoke(response);
+
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "completed",
+                    Message = response.Message,
+                    Percentage = 100
+                }, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "failed",
+                    Message = ex.Message,
+                    Percentage = 0
+                }, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(tmpZip))
+                {
+                    try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                }
+            }
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _reverseCts.Cancel();
+        SignalReverseSyncWake();
         _discovery.Dispose();
         _server.Dispose();
         _client.Dispose();
+        _reverseCts.Dispose();
+        _reverseWake.Dispose();
     }
 }
