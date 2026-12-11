@@ -29,7 +29,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
 
     public GolemPlayUpdaterService()
     {
-        _apiHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        _apiHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
         _apiHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
         _apiHttp.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
@@ -69,23 +69,50 @@ public sealed class GolemPlayUpdaterService : IDisposable
         var candidates = new List<UpdateCheckResult>();
         string? gitHubNote = null;
 
-        if (lanBuildTarget is not null)
+        using var ghCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task<UpdateCheckResult?>? lanTask = lanBuildTarget is not null
+            ? TryCheckLanBuildAsync(lanBuildTarget.Value.Host, lanBuildTarget.Value.Port, ct)
+            : null;
+        Task<(UpdateCheckResult? Candidate, string? Error)> ghTask = TryCheckGitHubAsync(settings, ghCts.Token);
+
+        UpdateCheckResult? lanResult = null;
+        if (lanTask is not null)
         {
-            UpdateCheckResult? lan = await TryCheckLanBuildAsync(lanBuildTarget.Value.Host, lanBuildTarget.Value.Port, ct).ConfigureAwait(false);
-            if (lan is not null)
+            lanResult = await lanTask.ConfigureAwait(false);
+            if (lanResult is not null)
             {
-                candidates.Add(lan);
+                candidates.Add(lanResult);
+                if (lanResult.Manifest is not null && IsNewerBuild(lanResult.Manifest, current))
+                {
+                    if (!ghTask.IsCompleted)
+                    {
+                        await Task.WhenAny(ghTask, Task.Delay(350, ct)).ConfigureAwait(false);
+                    }
+                    if (!ghTask.IsCompleted)
+                    {
+                        try { ghCts.Cancel(); } catch { }
+                    }
+                }
             }
         }
 
-        var (ghCandidate, ghError) = await TryCheckGitHubAsync(settings, ct).ConfigureAwait(false);
-        if (ghCandidate is not null)
+        if (ghTask.IsCompletedSuccessfully)
         {
-            candidates.Add(ghCandidate);
+            var (ghCandidate, ghError) = ghTask.Result;
+            if (ghCandidate is not null) candidates.Add(ghCandidate);
+            else if (!string.IsNullOrWhiteSpace(ghError)) gitHubNote = ghError;
         }
-        else if (!string.IsNullOrWhiteSpace(ghError))
+        else if (!ghTask.IsCompleted || (!ghCts.IsCancellationRequested && lanResult is null))
         {
-            gitHubNote = ghError;
+            try
+            {
+                var (ghCandidate, ghError) = await ghTask.ConfigureAwait(false);
+                if (ghCandidate is not null) candidates.Add(ghCandidate);
+                else if (!string.IsNullOrWhiteSpace(ghError)) gitHubNote = ghError;
+            }
+            catch (OperationCanceledException) when (ghCts.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+            }
         }
 
         var newer = candidates
@@ -122,7 +149,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
 
             string baseUrl = $"http://{host.Trim()}:{port}";
             using HttpResponseMessage resp = await _plainHttp.GetAsync($"{baseUrl}/api/golem-play/manifest", timeoutCts.Token).ConfigureAwait(false);
@@ -168,16 +195,29 @@ public sealed class GolemPlayUpdaterService : IDisposable
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
 
-            JsonDocument? releaseDoc = await FetchGitHubJsonAsync(
-                $"https://api.github.com/repos/{repo}/releases/tags/{Uri.EscapeDataString(tag)}",
+            bool isWin = OperatingSystem.IsWindows();
+            string escapedTag = Uri.EscapeDataString(tag);
+
+            // Fast path for public releases without token: 1 direct HTTP request for golem-play-manifest.json
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                UpdateCheckResult? directPublic = await TryFetchPublicManifestDirectAsync(repo, tag, escapedTag, isWin, timeoutCts.Token).ConfigureAwait(false);
+                if (directPublic is not null)
+                {
+                    return (directPublic, null);
+                }
+            }
+
+            var (releaseDoc, tagStatus) = await FetchGitHubJsonWithStatusAsync(
+                $"https://api.github.com/repos/{repo}/releases/tags/{escapedTag}",
                 token,
                 timeoutCts.Token).ConfigureAwait(false);
 
-            if (releaseDoc is null)
+            if (releaseDoc is null && tagStatus == HttpStatusCode.NotFound)
             {
-                using JsonDocument? listDoc = await FetchGitHubJsonAsync(
+                var (listDoc, _) = await FetchGitHubJsonWithStatusAsync(
                     $"https://api.github.com/repos/{repo}/releases?per_page=10",
                     token,
                     timeoutCts.Token).ConfigureAwait(false);
@@ -193,14 +233,15 @@ public sealed class GolemPlayUpdaterService : IDisposable
                             break;
                         }
                     }
+                    listDoc.Dispose();
                 }
             }
 
             if (releaseDoc is null)
             {
-                string hint = string.IsNullOrWhiteSpace(token)
-                    ? "GitHub release unreachable (repo is private and GH_TOKEN is not set)."
-                    : "GitHub release not found or token lacks repo read access.";
+                string hint = (tagStatus == HttpStatusCode.Unauthorized || tagStatus == HttpStatusCode.Forbidden || string.IsNullOrWhiteSpace(token))
+                    ? "GitHub release unreachable (repo is private and GH_TOKEN is not set or lacks access)."
+                    : "GitHub release not found.";
                 return (null, hint);
             }
 
@@ -235,7 +276,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
                     }
                 }
 
-                bool isWin = OperatingSystem.IsWindows();
                 string? targetNameHint = isWin ? manifest?.WindowsAssetName : manifest?.LinuxAssetName;
                 string suffix = isWin ? "-win-x64.zip" : "-linux-x64.tar.gz";
 
@@ -310,7 +350,54 @@ public sealed class GolemPlayUpdaterService : IDisposable
         }
     }
 
-    private async Task<JsonDocument?> FetchGitHubJsonAsync(string url, string? token, CancellationToken ct)
+    private async Task<UpdateCheckResult?> TryFetchPublicManifestDirectAsync(
+        string repo,
+        string tag,
+        string escapedTag,
+        bool isWin,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var directCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            directCts.CancelAfter(TimeSpan.FromSeconds(3.5));
+
+            string manifestUrl = $"https://github.com/{repo}/releases/download/{escapedTag}/golem-play-manifest.json";
+            using HttpResponseMessage resp = await _plainHttp.GetAsync(manifestUrl, directCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            await using Stream s = await resp.Content.ReadAsStreamAsync(directCts.Token).ConfigureAwait(false);
+            PlayUpdateManifest? manifest = await JsonSerializer.DeserializeAsync<PlayUpdateManifest>(s, GolemSyncDefaults.JsonOptions, directCts.Token).ConfigureAwait(false);
+            if (manifest is null || string.IsNullOrWhiteSpace(manifest.BuildId)) return null;
+
+            string effectiveTag = !string.IsNullOrWhiteSpace(manifest.Tag) ? Uri.EscapeDataString(manifest.Tag.Trim()) : escapedTag;
+            string assetName = isWin ? manifest.WindowsAssetName : manifest.LinuxAssetName;
+            if (string.IsNullOrWhiteSpace(assetName))
+            {
+                assetName = isWin ? "GolemPlay-v0.1.0-beta-win-x64.zip" : "GolemPlay-v0.1.0-beta-linux-x64.tar.gz";
+            }
+
+            string expectedSha = isWin ? manifest.WindowsSha256 : manifest.LinuxSha256;
+            long expectedSize = isWin ? manifest.WindowsSizeBytes : manifest.LinuxSizeBytes;
+
+            return new UpdateCheckResult
+            {
+                Manifest = manifest,
+                Source = "GitHub",
+                DownloadUrl = $"https://github.com/{repo}/releases/download/{effectiveTag}/{Uri.EscapeDataString(assetName)}",
+                AssetName = assetName,
+                RequiresGitHubAuth = false,
+                ExpectedSha256 = expectedSha,
+                ExpectedSizeBytes = expectedSize
+            };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<(JsonDocument? Doc, HttpStatusCode? StatusCode)> FetchGitHubJsonWithStatusAsync(string url, string? token, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         if (!string.IsNullOrWhiteSpace(token))
@@ -318,9 +405,9 @@ public sealed class GolemPlayUpdaterService : IDisposable
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
         using HttpResponseMessage resp = await _apiHttp.SendAsync(req, ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode) return null;
+        if (!resp.IsSuccessStatusCode) return (null, resp.StatusCode);
         await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        return await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+        return (await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false), resp.StatusCode);
     }
 
     /// <summary>

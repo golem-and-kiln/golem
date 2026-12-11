@@ -60,6 +60,7 @@ public partial class MainWindow : Window
     private string? _catalogStatusError;
     private string? _manualPeerAlias;
     private string? _probedManualHost;
+    private (string Host, int Port, string Label)? _lastWorkingBuildTarget;
     private bool _shuttingDown;
 
     public MainWindow() : this(null, null, false) { }
@@ -819,10 +820,15 @@ public partial class MainWindow : Window
                         lastEx = null;
                         break;
                     }
+                    catch (OperationCanceledException ex)
+                    {
+                        lastEx = ex;
+                        break; // fail fast on timeouts instead of retrying a dead host
+                    }
                     catch (Exception ex) when (attempt == 0)
                     {
                         lastEx = ex;
-                        await Task.Delay(450);
+                        await Task.Delay(200);
                     }
                     catch (Exception ex)
                     {
@@ -837,40 +843,24 @@ public partial class MainWindow : Window
                 throw lastEx ?? new HttpRequestException("Could not reach Golem Build on LAN.");
             }
 
+            _lastWorkingBuildTarget = workingTarget;
             _catalog = fetched;
             _catalogStatusError = null;
             _catalogLoadedOnce = true;
 
-            // Fetch & cache cover/hero artwork for catalog entries without failing the catalog on missing art
             foreach (CatalogGameItem item in _catalog)
             {
                 if (item.Metadata is not null)
                 {
                     _storage.SaveGameMetadata(item.GameId, item.Metadata);
                 }
-                if (item.HasCoverArt && _storage.GetArtworkPath(item.GameId, "cover") is null)
-                {
-                    try
-                    {
-                        var art = await _client.DownloadArtworkAsync(workingTarget.Host, workingTarget.Port, item.GameId, "cover");
-                        if (art is not null) _storage.SaveArtwork(item.GameId, "cover", art.Value.Ext, art.Value.Bytes);
-                    }
-                    catch { }
-                }
-                if (item.HasHeroArt && _storage.GetArtworkPath(item.GameId, "hero") is null)
-                {
-                    try
-                    {
-                        var hero = await _client.DownloadArtworkAsync(workingTarget.Host, workingTarget.Port, item.GameId, "hero");
-                        if (hero is not null) _storage.SaveArtwork(item.GameId, "hero", hero.Value.Ext, hero.Value.Bytes);
-                    }
-                    catch { }
-                }
             }
 
             SetStatus($"Catalog ready ({_catalog.Count} available on {workingTarget.Label}).");
             RenderLibraryCards();
             RenderDownloadsCards();
+
+            _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
         }
         catch (Exception ex)
         {
@@ -879,6 +869,56 @@ public partial class MainWindow : Window
             SetStatus($"Catalog unavailable ({ex.Message}). Library games remain ready.");
             RenderDownloadsCards();
         }
+    }
+
+    private async Task FetchMissingArtworkAsync((string Host, int Port, string Label) target, List<CatalogGameItem> itemsSnapshot)
+    {
+        try
+        {
+            var jobs = new List<(string GameId, string Kind)>();
+            foreach (CatalogGameItem item in itemsSnapshot)
+            {
+                if (item.HasCoverArt && _storage.GetArtworkPath(item.GameId, "cover") is null)
+                    jobs.Add((item.GameId, "cover"));
+                if (item.HasHeroArt && _storage.GetArtworkPath(item.GameId, "hero") is null)
+                    jobs.Add((item.GameId, "hero"));
+            }
+            if (jobs.Count == 0 || _shuttingDown) return;
+
+            int savedCount = 0;
+            using var gate = new SemaphoreSlim(4, 4);
+            var tasks = jobs.Select(async job =>
+            {
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_shuttingDown) return;
+                    var art = await _client.DownloadArtworkAsync(target.Host, target.Port, job.GameId, job.Kind).ConfigureAwait(false);
+                    if (art is not null)
+                    {
+                        _storage.SaveArtwork(job.GameId, job.Kind, art.Value.Ext, art.Value.Bytes);
+                        Interlocked.Increment(ref savedCount);
+                    }
+                }
+                catch { }
+                finally
+                {
+                    gate.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            if (savedCount > 0 && !_shuttingDown)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_shuttingDown) return;
+                    RenderLibraryCards();
+                    RenderDownloadsCards();
+                });
+            }
+        }
+        catch { }
     }
 
     private void RenderDownloadsCards()
@@ -1865,6 +1905,15 @@ public partial class MainWindow : Window
         var list = new List<(string Host, int Port, string Label)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        if (_lastWorkingBuildTarget is { } last && !string.IsNullOrWhiteSpace(last.Host))
+        {
+            string lastKey = $"{last.Host}:{last.Port}";
+            if (seen.Add(lastKey))
+            {
+                list.Add(last);
+            }
+        }
+
         if (_discovery is not null)
         {
             foreach (PeerAnnouncement p in _discovery.GetPeers()
@@ -2060,10 +2109,22 @@ public partial class MainWindow : Window
         try
         {
             (string Host, int Port)? buildTarget = ResolveBuildTarget();
+            Task<UpdateCheckResult> appTask = _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
+            Task? catalogTask = buildTarget is not null ? LoadCatalogAsync(forceRefresh: true) : null;
+
+            if (catalogTask is not null)
+            {
+                await Task.WhenAll(appTask, catalogTask).ConfigureAwait(true);
+            }
+            else
+            {
+                await appTask.ConfigureAwait(true);
+            }
+
             UpdateCheckResult appRes;
             try
             {
-                appRes = await _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
+                appRes = appTask.Result;
             }
             catch (Exception ex)
             {
@@ -2074,11 +2135,10 @@ public partial class MainWindow : Window
             var gameUpdates = new List<(InstalledGameState Game, CatalogGameItem Catalog)>();
             var saveSyncs = new List<(InstalledGameState Game, CatalogGameItem Catalog, SaveSyncDirection Direction)>();
 
-            if (buildTarget is not null)
+            if (buildTarget is not null && catalogTask is not null)
             {
                 try
                 {
-                    await LoadCatalogAsync(forceRefresh: true);
                     foreach (InstalledGameState g in _games)
                     {
                         CatalogGameItem? match = _catalog.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));

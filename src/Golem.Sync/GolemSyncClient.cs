@@ -178,7 +178,7 @@ public sealed class GolemSyncClient : IDisposable
     public async Task<List<CatalogGameItem>> GetBuildCatalogAsync(string host, int port, CancellationToken ct = default)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(3.5));
         string url = $"{BuildBaseUrl(host, port)}/api/catalog";
         using HttpResponseMessage resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();

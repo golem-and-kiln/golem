@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -18,6 +19,21 @@ public static class PortVersionService
     public const string FileName = "port_version.json";
     public const string DefaultVersion = "1.0.0";
     private static readonly object _saveLock = new();
+    private static readonly ConcurrentDictionary<string, (long Length, long LastWriteTicks, string Sha256)> _shaCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string ComputeSha256Cached(string path)
+    {
+        var fi = new FileInfo(path);
+        long len = fi.Length;
+        long ticks = fi.LastWriteTimeUtc.Ticks;
+        if (_shaCache.TryGetValue(path, out var entry) && entry.Length == len && entry.LastWriteTicks == ticks)
+        {
+            return entry.Sha256;
+        }
+        string sha = SyncPathHelper.ComputeSha256(path);
+        _shaCache[path] = (len, ticks, sha);
+        return sha;
+    }
 
     public static PortVersionInfo LoadOrDefault(string? portDir)
     {
@@ -268,12 +284,12 @@ public static class PortVersionService
         if (!string.IsNullOrWhiteSpace(targets.LinuxExePath) && File.Exists(targets.LinuxExePath))
         {
             sb.Append("linux:").Append(Path.GetFileName(targets.LinuxExePath)).Append(':')
-              .Append(SyncPathHelper.ComputeSha256(targets.LinuxExePath)).Append('\n');
+              .Append(ComputeSha256Cached(targets.LinuxExePath)).Append('\n');
         }
         if (!string.IsNullOrWhiteSpace(targets.WindowsExePath) && File.Exists(targets.WindowsExePath))
         {
             sb.Append("win:").Append(Path.GetFileName(targets.WindowsExePath)).Append(':')
-              .Append(SyncPathHelper.ComputeSha256(targets.WindowsExePath)).Append('\n');
+              .Append(ComputeSha256Cached(targets.WindowsExePath)).Append('\n');
         }
         if (sb.Length == 0) return "";
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));

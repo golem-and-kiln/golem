@@ -202,7 +202,7 @@ public sealed class GolemBuildSyncService : IDisposable
     {
         lock (_catalogLock)
         {
-            if (_cachedCatalog is not null && (DateTime.UtcNow - _cachedCatalogUtc) < TimeSpan.FromSeconds(2))
+            if (_cachedCatalog is not null && (DateTime.UtcNow - _cachedCatalogUtc) < TimeSpan.FromSeconds(8))
             {
                 return _cachedCatalog.ToList();
             }
