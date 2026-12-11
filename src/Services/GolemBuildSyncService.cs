@@ -13,8 +13,11 @@ public sealed class GolemBuildSyncService : IDisposable
     private readonly GolemSyncServer _server;
     private readonly LanDiscoveryService _discovery;
     private readonly object _projectsLock = new();
+    private readonly object _catalogLock = new();
     private List<ResolvedProjectRecord> _projects = [];
     private List<UnifiedGameEntry> _unifiedGames = [];
+    private List<CatalogGameItem>? _cachedCatalog;
+    private DateTime _cachedCatalogUtc;
     private bool _started;
     private bool _disposed;
 
@@ -65,6 +68,10 @@ public sealed class GolemBuildSyncService : IDisposable
             {
                 _unifiedGames = unifiedGames.ToList();
             }
+        }
+        lock (_catalogLock)
+        {
+            _cachedCatalog = null;
         }
     }
 
@@ -193,133 +200,158 @@ public sealed class GolemBuildSyncService : IDisposable
 
     public List<CatalogGameItem> BuildCatalog()
     {
-        List<ResolvedProjectRecord> projCopy;
-        List<UnifiedGameEntry> unifiedCopy;
-        lock (_projectsLock)
+        lock (_catalogLock)
         {
-            projCopy = _projects.ToList();
-            unifiedCopy = _unifiedGames.ToList();
-        }
-
-        var catalog = new List<CatalogGameItem>();
-        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (UnifiedGameEntry entry in unifiedCopy)
-        {
-            ResolvedProjectRecord? proj = entry.Project ?? FindProjectByIdOrTitle(null, entry.RawTitle);
-            string title = proj?.Snapshot.Title ?? entry.RawTitle;
-            if (string.IsNullOrWhiteSpace(title)) continue;
-
-            string gameId = SyncPathHelper.SlugifyGameId(title);
-            if (!seenIds.Add(gameId)) continue;
-
-            string? portDir = proj?.Snapshot.PcPortDir ?? entry.Snapshot?.PcPortDir;
-            PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
-                ? ReleaseBundlePacker.DiscoverPortTargets(portDir)
-                : new PortTargetDiscovery();
-
-            bool isNativePc = entry.IsNativePc;
-            string? nativeExe = isNativePc ? ResolveNativePcExe(proj, entry) : null;
-            bool hasFinishedPort = (entry.PcPortComplete || targets.HasAnyBinary) && targets.HasAnyBinary;
-            bool hasNativePcOption = isNativePc && !string.IsNullOrWhiteSpace(nativeExe);
-
-            if (!hasFinishedPort && !hasNativePcOption)
+            if (_cachedCatalog is not null && (DateTime.UtcNow - _cachedCatalogUtc) < TimeSpan.FromSeconds(2))
             {
-                continue;
+                return _cachedCatalog.ToList();
             }
 
-            string? romPath = !isNativePc ? (proj?.RomFilePath ?? entry.Snapshot?.RomFilePath) : null;
-            bool hasRom = !string.IsNullOrWhiteSpace(romPath) && File.Exists(romPath);
-            long romSize = hasRom ? new FileInfo(romPath!).Length : 0;
-
-            (string? coverPath, string? heroPath) = ResolveArtworkPaths(entry, proj);
-            GameMetadataPayload? meta = BuildMetadataPayload(entry, proj);
-            PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
-            string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
-            SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
-                ? SaveRevisionTracker.RefreshAndGetState(
-                    Path.Combine(portDir, "userdata", "memcard"),
-                    Path.Combine(portDir, "userdata", "save_revision.json"),
-                    gameId,
-                    "Golem")
-                : new SaveRevisionState { GameId = gameId };
-
-            catalog.Add(new CatalogGameItem
+            List<ResolvedProjectRecord> projCopy;
+            List<UnifiedGameEntry> unifiedCopy;
+            lock (_projectsLock)
             {
-                GameId = gameId,
-                GameKey = entry.GameKey,
-                Title = title,
-                DisplayTitle = !string.IsNullOrWhiteSpace(meta?.DisplayTitle) ? meta!.DisplayTitle! : title,
-                Platform = entry.Platform,
-                PortVersion = portVer.Version,
-                PortVersionNotes = string.IsNullOrWhiteSpace(portVer.Notes) ? null : portVer.Notes,
-                PortBinaryHash = binaryHash,
-                SaveRevision = saveRev.Revision,
-                SaveCompositeSha256 = saveRev.CompositeSha256,
-                IsNativePc = isNativePc,
-                HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
-                HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath) || !string.IsNullOrWhiteSpace(nativeExe),
-                HasRom = hasRom,
-                RomFileName = hasRom ? Path.GetFileName(romPath) : null,
-                RomSizeBytes = romSize,
-                ModFolders = targets.ModFolders,
-                HasCoverArt = !string.IsNullOrWhiteSpace(coverPath) && File.Exists(coverPath),
-                HasHeroArt = !string.IsNullOrWhiteSpace(heroPath) && File.Exists(heroPath),
-                Metadata = meta
-            });
-        }
+                projCopy = _projects.ToList();
+                unifiedCopy = _unifiedGames.ToList();
+            }
 
-        // Also cover any built console project if unified list wasn't built yet
-        foreach (ResolvedProjectRecord proj in projCopy)
-        {
-            string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
-            if (seenIds.Contains(gameId)) continue;
-            string? portDir = proj.Snapshot.PcPortDir;
-            PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
-                ? ReleaseBundlePacker.DiscoverPortTargets(portDir)
-                : new PortTargetDiscovery();
-            if (!targets.HasAnyBinary) continue;
+            var catalog = new List<CatalogGameItem>();
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            seenIds.Add(gameId);
-            bool hasRom = !string.IsNullOrWhiteSpace(proj.RomFilePath) && File.Exists(proj.RomFilePath);
-            (string? coverPath, string? heroPath) = ResolveArtworkPaths(null, proj);
-            GameMetadataPayload? meta = BuildMetadataPayload(null, proj);
-            PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
-            string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
-            SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
-                ? SaveRevisionTracker.RefreshAndGetState(
-                    Path.Combine(portDir, "userdata", "memcard"),
-                    Path.Combine(portDir, "userdata", "save_revision.json"),
-                    gameId,
-                    "Golem")
-                : new SaveRevisionState { GameId = gameId };
-
-            catalog.Add(new CatalogGameItem
+            foreach (UnifiedGameEntry entry in unifiedCopy)
             {
-                GameId = gameId,
-                GameKey = GameLibraryService.BuildGameKey(proj.Snapshot.Title),
-                Title = proj.Snapshot.Title,
-                DisplayTitle = !string.IsNullOrWhiteSpace(meta?.DisplayTitle) ? meta!.DisplayTitle! : proj.Snapshot.Title,
-                Platform = proj.Snapshot.PlatformId,
-                PortVersion = portVer.Version,
-                PortVersionNotes = string.IsNullOrWhiteSpace(portVer.Notes) ? null : portVer.Notes,
-                PortBinaryHash = binaryHash,
-                SaveRevision = saveRev.Revision,
-                SaveCompositeSha256 = saveRev.CompositeSha256,
-                IsNativePc = string.Equals(proj.Snapshot.PlatformId, "pc", StringComparison.OrdinalIgnoreCase),
-                HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
-                HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath),
-                HasRom = hasRom,
-                RomFileName = hasRom ? Path.GetFileName(proj.RomFilePath) : null,
-                RomSizeBytes = hasRom ? new FileInfo(proj.RomFilePath!).Length : 0,
-                ModFolders = targets.ModFolders,
-                HasCoverArt = !string.IsNullOrWhiteSpace(coverPath) && File.Exists(coverPath),
-                HasHeroArt = !string.IsNullOrWhiteSpace(heroPath) && File.Exists(heroPath),
-                Metadata = meta
-            });
-        }
+                try
+                {
+                    ResolvedProjectRecord? proj = entry.Project ?? FindProjectByIdOrTitle(null, entry.RawTitle);
+                    string title = proj?.Snapshot.Title ?? entry.RawTitle;
+                    if (string.IsNullOrWhiteSpace(title)) continue;
 
-        return catalog.OrderBy(c => c.DisplayTitle, StringComparer.OrdinalIgnoreCase).ToList();
+                    string gameId = SyncPathHelper.SlugifyGameId(title);
+                    if (!seenIds.Add(gameId)) continue;
+
+                    string? portDir = proj?.Snapshot.PcPortDir ?? entry.Snapshot?.PcPortDir;
+                    PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
+                        ? ReleaseBundlePacker.DiscoverPortTargets(portDir)
+                        : new PortTargetDiscovery();
+
+                    bool isNativePc = entry.IsNativePc;
+                    string? nativeExe = isNativePc ? ResolveNativePcExe(proj, entry) : null;
+                    bool hasFinishedPort = (entry.PcPortComplete || targets.HasAnyBinary) && targets.HasAnyBinary;
+                    bool hasNativePcOption = isNativePc && !string.IsNullOrWhiteSpace(nativeExe);
+
+                    if (!hasFinishedPort && !hasNativePcOption)
+                    {
+                        continue;
+                    }
+
+                    string? romPath = !isNativePc ? (proj?.RomFilePath ?? entry.Snapshot?.RomFilePath) : null;
+                    bool hasRom = !string.IsNullOrWhiteSpace(romPath) && File.Exists(romPath);
+                    long romSize = hasRom ? new FileInfo(romPath!).Length : 0;
+
+                    (string? coverPath, string? heroPath) = ResolveArtworkPaths(entry, proj);
+                    GameMetadataPayload? meta = BuildMetadataPayload(entry, proj);
+                    PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
+                    string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
+                    SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
+                        ? SaveRevisionTracker.RefreshAndGetState(
+                            Path.Combine(portDir, "userdata", "memcard"),
+                            Path.Combine(portDir, "userdata", "save_revision.json"),
+                            gameId,
+                            "Golem")
+                        : new SaveRevisionState { GameId = gameId };
+
+                    catalog.Add(new CatalogGameItem
+                    {
+                        GameId = gameId,
+                        GameKey = entry.GameKey,
+                        Title = title,
+                        DisplayTitle = !string.IsNullOrWhiteSpace(meta?.DisplayTitle) ? meta!.DisplayTitle! : title,
+                        Platform = entry.Platform,
+                        PortVersion = portVer.Version,
+                        PortVersionNotes = string.IsNullOrWhiteSpace(portVer.Notes) ? null : portVer.Notes,
+                        PortBinaryHash = binaryHash,
+                        SaveRevision = saveRev.Revision,
+                        SaveCompositeSha256 = saveRev.CompositeSha256,
+                        IsNativePc = isNativePc,
+                        HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
+                        HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath) || !string.IsNullOrWhiteSpace(nativeExe),
+                        HasRom = hasRom,
+                        RomFileName = hasRom ? Path.GetFileName(romPath) : null,
+                        RomSizeBytes = romSize,
+                        ModFolders = targets.ModFolders,
+                        HasCoverArt = !string.IsNullOrWhiteSpace(coverPath) && File.Exists(coverPath),
+                        HasHeroArt = !string.IsNullOrWhiteSpace(heroPath) && File.Exists(heroPath),
+                        Metadata = meta
+                    });
+                }
+                catch (Exception ex)
+                {
+                    ActivityLog?.Invoke($"Skipped catalog entry '{entry.RawTitle}': {ex.Message}");
+                }
+            }
+
+            // Also cover any built console project if unified list wasn't built yet
+            foreach (ResolvedProjectRecord proj in projCopy)
+            {
+                try
+                {
+                    string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
+                    if (seenIds.Contains(gameId)) continue;
+                    string? portDir = proj.Snapshot.PcPortDir;
+                    PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
+                        ? ReleaseBundlePacker.DiscoverPortTargets(portDir)
+                        : new PortTargetDiscovery();
+                    if (!targets.HasAnyBinary) continue;
+
+                    seenIds.Add(gameId);
+                    bool hasRom = !string.IsNullOrWhiteSpace(proj.RomFilePath) && File.Exists(proj.RomFilePath);
+                    (string? coverPath, string? heroPath) = ResolveArtworkPaths(null, proj);
+                    GameMetadataPayload? meta = BuildMetadataPayload(null, proj);
+                    PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
+                    string binaryHash = PortVersionService.ComputeBinaryFingerprint(targets);
+                    SaveRevisionState saveRev = !string.IsNullOrWhiteSpace(portDir)
+                        ? SaveRevisionTracker.RefreshAndGetState(
+                            Path.Combine(portDir, "userdata", "memcard"),
+                            Path.Combine(portDir, "userdata", "save_revision.json"),
+                            gameId,
+                            "Golem")
+                        : new SaveRevisionState { GameId = gameId };
+
+                    catalog.Add(new CatalogGameItem
+                    {
+                        GameId = gameId,
+                        GameKey = GameLibraryService.BuildGameKey(proj.Snapshot.Title),
+                        Title = proj.Snapshot.Title,
+                        DisplayTitle = !string.IsNullOrWhiteSpace(meta?.DisplayTitle) ? meta!.DisplayTitle! : proj.Snapshot.Title,
+                        Platform = proj.Snapshot.PlatformId,
+                        PortVersion = portVer.Version,
+                        PortVersionNotes = string.IsNullOrWhiteSpace(portVer.Notes) ? null : portVer.Notes,
+                        PortBinaryHash = binaryHash,
+                        SaveRevision = saveRev.Revision,
+                        SaveCompositeSha256 = saveRev.CompositeSha256,
+                        IsNativePc = string.Equals(proj.Snapshot.PlatformId, "pc", StringComparison.OrdinalIgnoreCase),
+                        HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
+                        HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath),
+                        HasRom = hasRom,
+                        RomFileName = hasRom ? Path.GetFileName(proj.RomFilePath) : null,
+                        RomSizeBytes = hasRom ? new FileInfo(proj.RomFilePath!).Length : 0,
+                        ModFolders = targets.ModFolders,
+                        HasCoverArt = !string.IsNullOrWhiteSpace(coverPath) && File.Exists(coverPath),
+                        HasHeroArt = !string.IsNullOrWhiteSpace(heroPath) && File.Exists(heroPath),
+                        Metadata = meta
+                    });
+                }
+                catch (Exception ex)
+                {
+                    ActivityLog?.Invoke($"Skipped project '{proj.Snapshot.Title}': {ex.Message}");
+                }
+            }
+
+            List<CatalogGameItem> sorted = catalog.OrderBy(c => c.DisplayTitle, StringComparer.OrdinalIgnoreCase).ToList();
+            _cachedCatalog = sorted;
+            _cachedCatalogUtc = DateTime.UtcNow;
+            return sorted.ToList();
+        }
     }
 
     private string? ResolveArtworkPath(string gameId, string kind)

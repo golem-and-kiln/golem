@@ -17,6 +17,7 @@ public static class PortVersionService
 {
     public const string FileName = "port_version.json";
     public const string DefaultVersion = "1.0.0";
+    private static readonly object _saveLock = new();
 
     public static PortVersionInfo LoadOrDefault(string? portDir)
     {
@@ -48,13 +49,30 @@ public static class PortVersionService
     public static void Save(string portDir, PortVersionInfo info)
     {
         if (string.IsNullOrWhiteSpace(portDir)) return;
-        Directory.CreateDirectory(portDir);
         info.Version = Normalize(info.Version);
         info.UpdatedUtc = DateTime.UtcNow.ToString("O");
         info.Notes ??= "";
         info.ContentHash ??= "";
+        string json = JsonSerializer.Serialize(info, GolemSyncDefaults.JsonOptions);
         string path = Path.Combine(portDir, FileName);
-        File.WriteAllText(path, JsonSerializer.Serialize(info, GolemSyncDefaults.JsonOptions));
+        lock (_saveLock)
+        {
+            string? tmp = null;
+            try
+            {
+                Directory.CreateDirectory(portDir);
+                tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch
+            {
+                if (tmp is not null)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
+        }
     }
 
     public static string ComputePortContentHash(string? portDir, PortTargetDiscovery? targets = null)

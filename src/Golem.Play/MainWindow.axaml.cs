@@ -55,9 +55,11 @@ public partial class MainWindow : Window
     private bool _checkingUpdates;
     private bool _installingUpdate;
     private bool _retriedUpdateOnLanPeer;
-    private bool _loadingCatalog;
+    private Task? _activeCatalogTask;
     private bool _catalogLoadedOnce;
     private string? _catalogStatusError;
+    private string? _manualPeerAlias;
+    private string? _probedManualHost;
     private bool _shuttingDown;
 
     public MainWindow() : this(null, null, false) { }
@@ -89,7 +91,7 @@ public partial class MainWindow : Window
 
             _discovery = new LanDiscoveryService(BuildAnnouncement);
 
-            _server.ActivityLog += msg => Dispatcher.UIThread.Post(() => StatusFooterText.Text = msg);
+            _server.ActivityLog += msg => Dispatcher.UIThread.Post(() => SetStatus(msg));
             _server.LibraryChanged += () => Dispatcher.UIThread.Post(() =>
             {
                 RefreshLibrary();
@@ -97,7 +99,7 @@ public partial class MainWindow : Window
             });
             _server.SaveSynced += resp => Dispatcher.UIThread.Post(() =>
             {
-                StatusFooterText.Text = resp.Message;
+                SetStatus(resp.Message);
                 RefreshLibrary();
                 if (_activePage == PageDetail && _activeDetailTab == DetailTabSaves)
                 {
@@ -113,10 +115,10 @@ public partial class MainWindow : Window
                 {
                     _ = LoadCatalogAsync();
                 }
-                if (!_retriedUpdateOnLanPeer && _pendingUpdate is null && !Program.SkipAutoUpdateArg && !Program.PostUpdateArg)
+                if (!_retriedUpdateOnLanPeer && _storage.Settings.AutoUpdateOnLaunch && _pendingUpdate is null && !Program.SkipAutoUpdateArg && !Program.PostUpdateArg)
                 {
                     _retriedUpdateOnLanPeer = true;
-                    _ = RunUpdateCheckAsync(isStartupAuto: _storage.Settings.AutoUpdateOnLaunch);
+                    _ = RunUpdateCheckAsync(isStartupAuto: true);
                 }
             });
             _gamepad.ActionTriggered += action => Dispatcher.UIThread.Post(() => HandleGamepadAction(action));
@@ -143,8 +145,17 @@ public partial class MainWindow : Window
 
         if (_headlessRender)
         {
-            HeaderHostInfoText.Text = "Headless Render Preview";
+            LanStatusBadge.Background = Brush.Parse("#132A1F");
+            LanStatusBadge.BorderBrush = Brush.Parse("#16A34A");
+            LanStatusBadgeText.Foreground = Brush.Parse("#86EFAC");
+            LanStatusBadgeText.Text = "LAN Ready";
+            SetStatus($"HTTP listener active (port {_storage.Settings.HttpPort}).");
             return;
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            _ = Task.Run(() => LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false));
         }
 
         if (_server is not null)
@@ -153,10 +164,10 @@ public partial class MainWindow : Window
         }
         _discovery?.Start();
 
-        string localIp = LanDiscoveryService.GetPrimaryLocalIp();
-        HeaderHostInfoText.Text = _server?.IsRunning == true
-            ? $"LAN Ready · {localIp}:{_storage.Settings.HttpPort}"
-            : $"HTTP Error: {_server?.LastError}";
+        UpdateLanStatusBadge();
+        SetStatus(_server?.IsRunning == true
+            ? $"HTTP listener active (port {_storage.Settings.HttpPort})."
+            : $"HTTP listener error: {_server?.LastError}");
 
         UpdatePeersUi();
         _ = SyncMissingArtAndMetaFromBuildAsync();
@@ -383,14 +394,12 @@ public partial class MainWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis
         });
 
-        string targetTag = game.HasLinuxBinary ? "Native" : "Proton";
-        string romTag = string.IsNullOrWhiteSpace(game.RomFileName)
-            ? targetTag
-            : (game.HasRom ? $"{targetTag} · Ready" : "Missing ROM");
+        string romTag = !string.IsNullOrWhiteSpace(game.RomFileName) && !game.HasRom ? "Missing ROM" : "";
         string verLabel = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
+        string footerLabel = string.IsNullOrEmpty(romTag) ? verLabel : $"{verLabel} · {romTag}";
         footer.Children.Add(new TextBlock
         {
-            Text = $"{verLabel} · {romTag}",
+            Text = footerLabel,
             FontSize = 11,
             Foreground = Brush.Parse(game.HasRom || string.IsNullOrWhiteSpace(game.RomFileName) ? "#94A3B8" : "#FCA5A5"),
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -416,9 +425,10 @@ public partial class MainWindow : Window
             ? game.Metadata!.DisplayTitle!
             : game.GameTitle;
 
+        string verDisplay = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
         DetailTitleText.Text = displayTitle;
         DetailPlatformText.Text = string.IsNullOrWhiteSpace(game.Platform) ? "PORT" : game.Platform.ToUpperInvariant();
-        DetailVersionBadgeText.Text = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
+        DetailVersionText.Text = $"Version {verDisplay}";
 
         CatalogGameItem? catMatch = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
         bool canUpdateGame = catMatch is not null && IsGameUpdateAvailable(game, catMatch);
@@ -439,43 +449,7 @@ public partial class MainWindow : Window
         DetailHeroBgImage.Source = heroBmp;
         DetailHeroBgImage.IsVisible = heroBmp is not null;
 
-        if (string.IsNullOrWhiteSpace(game.RomFileName))
-        {
-            DetailRomBadge.Background = Brush.Parse("#132A1F");
-            DetailRomBadge.BorderBrush = Brush.Parse("#16A34A");
-            DetailRomBadgeText.Foreground = Brush.Parse("#86EFAC");
-            DetailRomBadgeText.Text = "Native PC";
-        }
-        else if (game.HasRom)
-        {
-            DetailRomBadge.Background = Brush.Parse("#132A1F");
-            DetailRomBadge.BorderBrush = Brush.Parse("#16A34A");
-            DetailRomBadgeText.Foreground = Brush.Parse("#86EFAC");
-            DetailRomBadgeText.Text = $"ROM: {game.RomFileName}";
-        }
-        else
-        {
-            DetailRomBadge.Background = Brush.Parse("#3B1219");
-            DetailRomBadge.BorderBrush = Brush.Parse("#EF4444");
-            DetailRomBadgeText.Foreground = Brush.Parse("#FCA5A5");
-            DetailRomBadgeText.Text = $"Missing ROM: {game.RomFileName}";
-        }
-
-        var targets = new List<string>();
-        if (game.HasLinuxBinary) targets.Add("linux-x64 (Primary)");
-        if (game.HasWindowsBinary) targets.Add("win-x64 (Proton fallback)");
-        DetailTargetSummaryText.Text = $"Targets: {string.Join(" · ", targets)}";
-
-        bool showProtonFallback = OperatingSystem.IsLinux() && game.HasWindowsBinary && game.HasLinuxBinary;
-        PlayProtonBtn.IsVisible = showProtonFallback;
-        PlayPrimaryBtn.Content = OperatingSystem.IsLinux() && !game.HasLinuxBinary && game.HasWindowsBinary
-            ? "Play (Proton)"
-            : "Play";
-
-        _loadingUi = true;
-        VersionSelectorBox.ItemsSource = game.InstalledVersions;
-        VersionSelectorBox.SelectedItem = game.ActiveVersion;
-        _loadingUi = false;
+        PlayPrimaryBtn.Content = OperatingSystem.IsLinux() ? "Play (Proton)" : "Play";
 
         UpdateDevModeUi();
     }
@@ -803,29 +777,71 @@ public partial class MainWindow : Window
         RefreshLibrary();
     }
 
-    private async Task LoadCatalogAsync()
+    private Task LoadCatalogAsync(bool forceRefresh = false)
     {
-        if (_headlessRender || _shuttingDown || _loadingCatalog) return;
-        _loadingCatalog = true;
+        if (_headlessRender || _shuttingDown) return Task.CompletedTask;
+        if (!forceRefresh && _activeCatalogTask is { IsCompleted: false } existing)
+        {
+            return existing;
+        }
+        Task t = LoadCatalogCoreAsync();
+        _activeCatalogTask = t;
+        return t;
+    }
+
+    private async Task LoadCatalogCoreAsync()
+    {
         try
         {
-            (string Host, int Port)? target = ResolveBuildTarget();
-            if (target is null)
+            List<(string Host, int Port, string Label)> candidates = ResolveBuildCandidates();
+            if (candidates.Count == 0)
             {
-                _catalog.Clear();
+                if (!_catalogLoadedOnce) _catalog.Clear();
                 _catalogStatusError = null;
                 _catalogLoadedOnce = true;
-                DownloadsSubtitleText.Text = "Finished PC ports and native PC games ready to download over LAN.";
                 RenderDownloadsCards();
                 return;
             }
 
-            DownloadsSubtitleText.Text = $"Fetching available finished PC ports & native PC games from {target.Value.Host}:{target.Value.Port}...";
-            _catalog = await _client.GetBuildCatalogAsync(target.Value.Host, target.Value.Port);
+            SetStatus("Syncing catalog from PC...");
+            Exception? lastEx = null;
+            List<CatalogGameItem>? fetched = null;
+            (string Host, int Port, string Label) workingTarget = ("", 0, "");
+
+            foreach (var cand in candidates)
+            {
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        fetched = await _client.GetBuildCatalogAsync(cand.Host, cand.Port);
+                        workingTarget = cand;
+                        lastEx = null;
+                        break;
+                    }
+                    catch (Exception ex) when (attempt == 0)
+                    {
+                        lastEx = ex;
+                        await Task.Delay(450);
+                    }
+                    catch (Exception ex)
+                    {
+                        lastEx = ex;
+                    }
+                }
+                if (fetched is not null) break;
+            }
+
+            if (fetched is null)
+            {
+                throw lastEx ?? new HttpRequestException("Could not reach Golem Build on LAN.");
+            }
+
+            _catalog = fetched;
             _catalogStatusError = null;
             _catalogLoadedOnce = true;
 
-            // Fetch & cache cover/hero artwork for catalog entries
+            // Fetch & cache cover/hero artwork for catalog entries without failing the catalog on missing art
             foreach (CatalogGameItem item in _catalog)
             {
                 if (item.Metadata is not null)
@@ -834,17 +850,25 @@ public partial class MainWindow : Window
                 }
                 if (item.HasCoverArt && _storage.GetArtworkPath(item.GameId, "cover") is null)
                 {
-                    var art = await _client.DownloadArtworkAsync(target.Value.Host, target.Value.Port, item.GameId, "cover");
-                    if (art is not null) _storage.SaveArtwork(item.GameId, "cover", art.Value.Ext, art.Value.Bytes);
+                    try
+                    {
+                        var art = await _client.DownloadArtworkAsync(workingTarget.Host, workingTarget.Port, item.GameId, "cover");
+                        if (art is not null) _storage.SaveArtwork(item.GameId, "cover", art.Value.Ext, art.Value.Bytes);
+                    }
+                    catch { }
                 }
                 if (item.HasHeroArt && _storage.GetArtworkPath(item.GameId, "hero") is null)
                 {
-                    var hero = await _client.DownloadArtworkAsync(target.Value.Host, target.Value.Port, item.GameId, "hero");
-                    if (hero is not null) _storage.SaveArtwork(item.GameId, "hero", hero.Value.Ext, hero.Value.Bytes);
+                    try
+                    {
+                        var hero = await _client.DownloadArtworkAsync(workingTarget.Host, workingTarget.Port, item.GameId, "hero");
+                        if (hero is not null) _storage.SaveArtwork(item.GameId, "hero", hero.Value.Ext, hero.Value.Bytes);
+                    }
+                    catch { }
                 }
             }
 
-            DownloadsSubtitleText.Text = $"{_catalog.Count} finished PC port(s) & native PC title(s) available from {target.Value.Host}:{target.Value.Port}.";
+            SetStatus($"Catalog ready ({_catalog.Count} available on {workingTarget.Label}).");
             RenderLibraryCards();
             RenderDownloadsCards();
         }
@@ -852,11 +876,8 @@ public partial class MainWindow : Window
         {
             _catalogStatusError = ex.Message;
             _catalogLoadedOnce = true;
+            SetStatus($"Catalog unavailable ({ex.Message}). Library games remain ready.");
             RenderDownloadsCards();
-        }
-        finally
-        {
-            _loadingCatalog = false;
         }
     }
 
@@ -876,20 +897,21 @@ public partial class MainWindow : Window
         if (_catalog.Count == 0)
         {
             DownloadsEmptyState.IsVisible = true;
+            DownloadsRetryBtn.IsVisible = !string.IsNullOrWhiteSpace(_catalogStatusError);
             if (!string.IsNullOrWhiteSpace(_catalogStatusError))
             {
                 DownloadsEmptyTitleText.Text = "Could not load Golem Build catalog";
-                DownloadsEmptyHintText.Text = _catalogStatusError;
+                DownloadsEmptyHintText.Text = $"{_catalogStatusError} Your installed Library games still work normally.";
             }
             else if (ResolveBuildTarget() is null)
             {
                 DownloadsEmptyTitleText.Text = "No Golem Build PC Connected";
-                DownloadsEmptyHintText.Text = "Open Golem on your Windows PC, or enter its IP address in Settings → Manual PC IP.";
+                DownloadsEmptyHintText.Text = "Open Golem on your Windows PC, or configure it in Settings.";
             }
-            else if (!_catalogLoadedOnce || _loadingCatalog)
+            else if (!_catalogLoadedOnce || _activeCatalogTask is { IsCompleted: false })
             {
                 DownloadsEmptyTitleText.Text = "Searching for Golem Build...";
-                DownloadsEmptyHintText.Text = "Make sure Golem is open on your PC (or enter its IP in Settings → Manual PC IP).";
+                DownloadsEmptyHintText.Text = "Looking for Golem on your local network...";
             }
             else
             {
@@ -899,6 +921,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        DownloadsRetryBtn.IsVisible = false;
         if (filtered.Count == 0)
         {
             DownloadsEmptyState.IsVisible = true;
@@ -915,7 +938,7 @@ public partial class MainWindow : Window
         {
             installedById.TryGetValue(item.GameId, out InstalledGameState? installedGame);
             bool installed = installedGame is not null;
-            bool updateAvail = installedGame is not null && IsGameUpdateAvailable(installedGame, item);
+            bool updateAvail = installedGame is not null && IsGameUpdateAvailable(game: installedGame, item);
             string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
             Bitmap? coverBmp = TryLoadBitmap(coverPath);
 
@@ -1004,8 +1027,6 @@ public partial class MainWindow : Window
             });
 
             var tags = new List<string> { PortVersionService.FormatDisplay(item.PortVersion) };
-            if (item.HasLinuxBinary) tags.Add("Linux");
-            if (item.HasWindowsBinary) tags.Add(item.IsNativePc ? "Native PC" : "Win/Proton");
             if (item.HasRom) tags.Add(SyncPathHelper.FormatBytes(item.RomSizeBytes));
             body.Children.Add(new TextBlock
             {
@@ -1035,19 +1056,29 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task<bool> DownloadCatalogItemAsync(CatalogGameItem item, bool showCompletionPopup = true)
+    private async Task<bool> DownloadCatalogItemAsync(
+        CatalogGameItem item,
+        bool showCompletionPopup = true,
+        int stepIndex = 1,
+        int totalSteps = 1)
     {
         if (_downloading) return false;
         (string Host, int Port)? target = ResolveBuildTarget();
         if (target is null)
         {
-            StatusFooterText.Text = "No Golem Build PC connected.";
+            SetStatus("No Golem Build PC connected.");
             return false;
         }
 
         _downloading = true;
         TransferProgressBar.IsVisible = true;
         TransferProgressBar.Value = 0;
+
+        int safeSteps = Math.Max(1, totalSteps);
+        double stepStartPct = ((stepIndex - 1) * 100.0) / safeSteps;
+        double stepSpanPct = 100.0 / safeSteps;
+        double ToOverallPct(double localPct) => stepStartPct + (Math.Clamp(localPct, 0.0, 100.0) / 100.0) * stepSpanPct;
+
         if (showCompletionPopup)
         {
             ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Preparing {PortVersionService.FormatDisplay(item.PortVersion)}...", 0);
@@ -1056,18 +1087,7 @@ public partial class MainWindow : Window
         string tmpZip = Path.Combine(_storage.ReleasesDir, $".dl_{Guid.NewGuid():N}.zip");
         try
         {
-            var progress = new Progress<TransferProgress>(p =>
-            {
-                TransferProgressBar.Value = p.Percentage;
-                UpdateProgressOverlayState($"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)", p.Percentage);
-                StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
-            });
-
-            if (item.Metadata is not null)
-            {
-                _storage.SaveGameMetadata(item.GameId, item.Metadata);
-            }
-
+            bool needsRom = false;
             if (item.HasRom && !string.IsNullOrWhiteSpace(item.RomFileName))
             {
                 RomCheckResponse chk = _storage.CheckRom(new RomCheckRequest
@@ -1076,28 +1096,56 @@ public partial class MainWindow : Window
                     Platform = item.Platform,
                     FileName = item.RomFileName
                 });
-                if (!chk.Exists)
+                needsRom = !chk.Exists;
+            }
+
+            if (item.Metadata is not null)
+            {
+                _storage.SaveGameMetadata(item.GameId, item.Metadata);
+            }
+
+            if (needsRom && !string.IsNullOrWhiteSpace(item.RomFileName))
+            {
+                var romProgress = new Progress<TransferProgress>(p =>
                 {
-                    UpdateProgressOverlayState($"Downloading ROM '{item.RomFileName}'...", 0);
-                    StatusFooterText.Text = $"Downloading ROM '{item.RomFileName}'...";
-                    var (dlPath, fileName, plat, sha) = await _client.DownloadRomAsync(
-                        target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, progress);
-                    await using var romStream = File.OpenRead(dlPath);
-                    await _storage.ReceiveRomStreamAsync(romStream, plat, fileName, sha, item.GameId);
-                    try { File.Delete(dlPath); } catch { }
-                }
+                    double localPct = p.Percentage * 0.45;
+                    TransferProgressBar.Value = localPct;
+                    UpdateProgressOverlayState($"Downloading ROM ({p.Percentage:0}%)...", ToOverallPct(localPct));
+                    SetStatus($"Downloading ROM '{p.FileName}' ({p.Percentage:0}%)");
+                });
+                UpdateProgressOverlayState($"Downloading ROM '{item.RomFileName}'...", ToOverallPct(1));
+                SetStatus($"Downloading ROM '{item.RomFileName}'...");
+                var (dlPath, fileName, plat, sha) = await _client.DownloadRomAsync(
+                    target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, romProgress);
+                await using var romStream = File.OpenRead(dlPath);
+                await _storage.ReceiveRomStreamAsync(romStream, plat, fileName, sha, item.GameId);
+                try { File.Delete(dlPath); } catch { }
             }
 
             string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
-            UpdateProgressOverlayState($"Downloading {item.DisplayTitle} ({verDisp})...", 0);
-            StatusFooterText.Text = $"Downloading {item.DisplayTitle} {verDisp}...";
-            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, progress);
+            double dlStart = needsRom ? 45.0 : 0.0;
+            double dlSpan = needsRom ? 40.0 : 85.0;
+            var rcProgress = new Progress<TransferProgress>(p =>
+            {
+                double localPct = dlStart + (p.Percentage / 100.0) * dlSpan;
+                TransferProgressBar.Value = localPct;
+                UpdateProgressOverlayState($"Downloading {item.DisplayTitle} {verDisp} ({p.Percentage:0}%)...", ToOverallPct(localPct));
+                SetStatus($"Downloading {item.DisplayTitle} {verDisp} ({p.Percentage:0}%)");
+            });
+
+            UpdateProgressOverlayState($"Downloading {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
+            SetStatus($"Downloading {item.DisplayTitle} {verDisp}...");
+            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress);
+
+            UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
+            SetStatus($"Extracting {item.DisplayTitle} ({verDisp})...");
             await using (var rcStream = File.OpenRead(tmpZip))
             {
                 await _storage.ReceiveReleaseZipAsync(rcStream);
             }
 
-            StatusFooterText.Text = $"Installed {item.DisplayTitle} ({verDisp})!";
+            UpdateProgressOverlayState($"Installed {item.DisplayTitle} ({verDisp}).", ToOverallPct(100));
+            SetStatus($"Installed {item.DisplayTitle} ({verDisp})!");
             RefreshLibrary();
             RenderDownloadsCards();
 
@@ -1110,7 +1158,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            StatusFooterText.Text = $"Download failed: {ex.Message}";
+            SetStatus($"Download failed: {ex.Message}");
             if (showCompletionPopup)
             {
                 HideProgressOverlay();
@@ -1255,21 +1303,8 @@ public partial class MainWindow : Window
         StatusFooterText.Text = $"Reset controls for {_selectedGame.GameTitle} to defaults.";
     }
 
-    private void OnVersionSelectionChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_loadingUi || _selectedGame is null) return;
-        if (VersionSelectorBox.SelectedItem is string ver && !string.IsNullOrWhiteSpace(ver))
-        {
-            _storage.SetActiveVersion(_selectedGame.GameId, ver);
-            RefreshLibrary();
-        }
-    }
-
     private async void OnPlayPrimaryClicked(object? sender, RoutedEventArgs e)
-        => await LaunchSelectedAsync(forceProton: false);
-
-    private async void OnPlayProtonClicked(object? sender, RoutedEventArgs e)
-        => await LaunchSelectedAsync(forceProton: true);
+        => await LaunchSelectedAsync(forceProton: OperatingSystem.IsLinux() && _selectedGame?.HasWindowsBinary == true);
 
     private async void OnUpdateSelectedGameClicked(object? sender, RoutedEventArgs e)
     {
@@ -1291,10 +1326,9 @@ public partial class MainWindow : Window
 
         _launching = true;
         PlayPrimaryBtn.IsEnabled = false;
-        PlayProtonBtn.IsEnabled = false;
         string prevPlayText = PlayPrimaryBtn.Content?.ToString() ?? "Play";
         PlayPrimaryBtn.Content = "Running...";
-        StatusFooterText.Text = $"Starting {launchedGame.GameTitle}...";
+        SetStatus($"Starting {launchedGame.GameTitle}...");
 
         try
         {
@@ -1302,9 +1336,9 @@ public partial class MainWindow : Window
                 launchedGame,
                 forceProton,
                 _storage.Settings.DeveloperMode,
-                msg => Dispatcher.UIThread.Post(() => StatusFooterText.Text = msg));
+                msg => Dispatcher.UIThread.Post(() => SetStatus(msg)));
 
-            StatusFooterText.Text = res.Message;
+            SetStatus(res.Message);
             RefreshLibrary();
 
             if (res.NeedsProtonDownload)
@@ -1333,7 +1367,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            StatusFooterText.Text = $"Launch error: {ex.Message}";
+            SetStatus($"Launch error: {ex.Message}");
             ShowPopupModal("LAUNCH FAILED", $"Could Not Launch {launchedGame.GameTitle}", ex.Message, isError: true);
         }
         finally
@@ -1341,7 +1375,6 @@ public partial class MainWindow : Window
             _launching = false;
             PlayPrimaryBtn.Content = prevPlayText;
             PlayPrimaryBtn.IsEnabled = true;
-            PlayProtonBtn.IsEnabled = true;
         }
     }
 
@@ -1556,11 +1589,18 @@ public partial class MainWindow : Window
         _loadingUi = false;
 
         LoadProtonSettingsUi();
+        LinuxDesktopRegPanel.IsVisible = OperatingSystem.IsLinux();
         StoragePathsText.Text = $"Sacred Storage Root: {_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free) · ROMs/<game>/ · Saves/<game>/";
-
-        var (_, tokenLabel) = GolemPlayUpdaterService.GetGitHubTokenInfo();
         UpdateVersionText.Text = $"Installed Version: v{_currentBuild.Version} · build {_currentBuild.BuildId}";
-        UpdateTokenStatusText.Text = $"GitHub Token: {tokenLabel} · Source: {_storage.Settings.UpdateGitHubRepo} ({_storage.Settings.UpdateReleaseTag})";
+    }
+
+    private void OnRegisterLinuxAppClicked(object? sender, RoutedEventArgs e)
+    {
+        var (ok, desktopPath, msg) = LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: true);
+        LinuxDesktopStatusText.Text = ok
+            ? $"Registered: {desktopPath} — restart Steam or open Add a Non-Steam Game to select Golem Play."
+            : msg;
+        SetStatus(msg);
     }
 
     private void LoadProtonSettingsUi()
@@ -1745,6 +1785,21 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetStatus(string message)
+    {
+        StatusFooterText.Text = message;
+        ToolTip.SetTip(StatusFooterText, message);
+    }
+
+    private void UpdateLanStatusBadge()
+    {
+        bool ok = _server?.IsRunning == true;
+        LanStatusBadge.Background = Brush.Parse(ok ? "#132A1F" : "#3B1219");
+        LanStatusBadge.BorderBrush = Brush.Parse(ok ? "#16A34A" : "#EF4444");
+        LanStatusBadgeText.Foreground = Brush.Parse(ok ? "#86EFAC" : "#FCA5A5");
+        LanStatusBadgeText.Text = ok ? "LAN Ready" : "LAN Offline";
+    }
+
     private void UpdatePeersUi()
     {
         List<PeerAnnouncement> buildPeers = _discovery?.GetPeers()
@@ -1754,19 +1809,30 @@ public partial class MainWindow : Window
         if (buildPeers.Count > 0)
         {
             PeerAnnouncement p = buildPeers[0];
+            string alias = string.IsNullOrWhiteSpace(p.Alias) ? "Build PC" : p.Alias.Trim();
             PcPeerBadge.Background = Brush.Parse("#132A1F");
             PcPeerBadge.BorderBrush = Brush.Parse("#16A34A");
             PcPeerBadgeText.Foreground = Brush.Parse("#86EFAC");
-            PcPeerBadgeText.Text = $"PC: {p.Alias} ({p.HostIp}:{p.HttpPort})";
-            DiscoveredPcsText.Text = "Discovered PCs: " + string.Join(", ", buildPeers.Select(b => $"{b.Alias} ({b.HostIp}:{b.HttpPort})"));
+            PcPeerBadgeText.Text = $"PC: {alias}";
+            DiscoveredPcsText.Text = "Discovered PCs: " + string.Join(", ", buildPeers.Select(b => string.IsNullOrWhiteSpace(b.Alias) ? "Build PC" : b.Alias.Trim()));
         }
         else if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
         {
+            string manualHost = _storage.Settings.ManualBuildHost.Trim();
+            if (!string.Equals(_probedManualHost, manualHost, StringComparison.OrdinalIgnoreCase))
+            {
+                _probedManualHost = manualHost;
+                _manualPeerAlias = null;
+                _ = ProbeManualPeerAliasAsync(manualHost, _storage.Settings.ManualBuildPort);
+            }
+
             PcPeerBadge.Background = Brush.Parse("#1E293B");
             PcPeerBadge.BorderBrush = Brush.Parse("#3B82F6");
             PcPeerBadgeText.Foreground = Brush.Parse("#93C5FD");
-            PcPeerBadgeText.Text = $"Manual PC: {_storage.Settings.ManualBuildHost}:{_storage.Settings.ManualBuildPort}";
-            DiscoveredPcsText.Text = "Discovered PCs: none via UDP multicast (using Manual IP fallback).";
+            PcPeerBadgeText.Text = $"PC: {_manualPeerAlias ?? "Connected"}";
+            DiscoveredPcsText.Text = _manualPeerAlias is not null
+                ? $"Discovered PCs: {_manualPeerAlias} (manual fallback)"
+                : "Discovered PCs: connected via manual fallback.";
         }
         else
         {
@@ -1778,19 +1844,60 @@ public partial class MainWindow : Window
         }
     }
 
-    private (string Host, int Port)? ResolveBuildTarget()
+    private async Task ProbeManualPeerAliasAsync(string host, int port)
     {
-        PeerAnnouncement? discovered = _discovery?.GetPeers()
-            .FirstOrDefault(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase));
-        if (discovered is not null)
+        try
         {
-            return (discovered.HostIp, discovered.HttpPort);
+            PeerAnnouncement? info = await _client.ProbePeerAsync(host, port);
+            if (info is not null && !string.IsNullOrWhiteSpace(info.Alias))
+            {
+                _manualPeerAlias = info.Alias.Trim();
+                Dispatcher.UIThread.Post(UpdatePeersUi);
+            }
         }
+        catch
+        {
+        }
+    }
+
+    private List<(string Host, int Port, string Label)> ResolveBuildCandidates()
+    {
+        var list = new List<(string Host, int Port, string Label)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (_discovery is not null)
+        {
+            foreach (PeerAnnouncement p in _discovery.GetPeers()
+                .Where(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (string.IsNullOrWhiteSpace(p.HostIp)) continue;
+                string key = $"{p.HostIp}:{p.HttpPort}";
+                if (seen.Add(key))
+                {
+                    string alias = string.IsNullOrWhiteSpace(p.Alias) ? "Build PC" : p.Alias.Trim();
+                    list.Add((p.HostIp, p.HttpPort, alias));
+                }
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
         {
-            return (_storage.Settings.ManualBuildHost.Trim(), _storage.Settings.ManualBuildPort);
+            string host = _storage.Settings.ManualBuildHost.Trim();
+            int port = _storage.Settings.ManualBuildPort > 0 ? _storage.Settings.ManualBuildPort : GolemSyncDefaults.DefaultBuildPort;
+            string key = $"{host}:{port}";
+            if (seen.Add(key))
+            {
+                list.Add((host, port, _manualPeerAlias ?? "Build PC"));
+            }
         }
-        return null;
+
+        return list;
+    }
+
+    private (string Host, int Port)? ResolveBuildTarget()
+    {
+        List<(string Host, int Port, string Label)> cands = ResolveBuildCandidates();
+        return cands.Count > 0 ? (cands[0].Host, cands[0].Port) : null;
     }
 
     private void OnDevModeToggled(object? sender, RoutedEventArgs e)
@@ -1827,9 +1934,9 @@ public partial class MainWindow : Window
         if (_loadingUi) return;
         _storage.Settings.AutoUpdateOnLaunch = AutoUpdateToggle.IsChecked == true;
         _storage.SaveSettings(_storage.Settings);
-        StatusFooterText.Text = _storage.Settings.AutoUpdateOnLaunch
-            ? "Automatic updates enabled (YES)."
-            : "Automatic updates disabled (NO — will ask before downloading).";
+        SetStatus(_storage.Settings.AutoUpdateOnLaunch
+            ? "Check for updates on launch enabled (YES)."
+            : "Check for updates on launch disabled (NO).");
     }
 
     private async void OnCheckUpdatesClicked(object? sender, RoutedEventArgs e)
@@ -1919,8 +2026,8 @@ public partial class MainWindow : Window
     private async Task RunStartupAutoUpdateAsync()
     {
         await Task.Delay(800).ConfigureAwait(false);
-        if (_shuttingDown || _headlessRender) return;
-        await Dispatcher.UIThread.InvokeAsync(() => RunUpdateCheckAsync(isStartupAuto: _storage.Settings.AutoUpdateOnLaunch));
+        if (_shuttingDown || _headlessRender || !_storage.Settings.AutoUpdateOnLaunch) return;
+        await Dispatcher.UIThread.InvokeAsync(() => RunUpdateCheckAsync(isStartupAuto: true));
     }
 
     private bool HasAnyPendingUpdates()
@@ -1946,12 +2053,22 @@ public partial class MainWindow : Window
         if (_checkingUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
         _checkingUpdates = true;
         CheckUpdatesBtn.IsEnabled = false;
-        UpdateStatusText.Text = "Checking Golem Play, PC port versions, and game saves...";
+        CheckUpdatesBtn.Content = "Checking...";
+        UpdateStatusText.Text = "Checking for Golem Play, PC port, and save updates...";
+        SetStatus("Checking for updates...");
 
         try
         {
             (string Host, int Port)? buildTarget = ResolveBuildTarget();
-            UpdateCheckResult appRes = await _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
+            UpdateCheckResult appRes;
+            try
+            {
+                appRes = await _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
+            }
+            catch (Exception ex)
+            {
+                appRes = new UpdateCheckResult { UpdateAvailable = false, Message = $"App update check skipped ({ex.Message})." };
+            }
             if (_shuttingDown) return;
 
             var gameUpdates = new List<(InstalledGameState Game, CatalogGameItem Catalog)>();
@@ -1961,15 +2078,10 @@ public partial class MainWindow : Window
             {
                 try
                 {
-                    List<CatalogGameItem> cat = await _client.GetBuildCatalogAsync(buildTarget.Value.Host, buildTarget.Value.Port);
-                    _catalog = cat;
-                    _catalogLoadedOnce = true;
-                    _catalogStatusError = null;
-                    DownloadsSubtitleText.Text = $"{_catalog.Count} finished PC port(s) & native PC title(s) available from {buildTarget.Value.Host}:{buildTarget.Value.Port}.";
-
+                    await LoadCatalogAsync(forceRefresh: true);
                     foreach (InstalledGameState g in _games)
                     {
-                        CatalogGameItem? match = cat.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));
+                        CatalogGameItem? match = _catalog.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));
                         if (match is null) continue;
 
                         if (IsGameUpdateAvailable(g, match))
@@ -1997,10 +2109,6 @@ public partial class MainWindow : Window
             _storage.SaveUpdateState(state);
 
             bool appUpdateEligible = appRes.UpdateAvailable && appRes.Manifest is not null;
-            bool recentSameAppAttempt = appUpdateEligible
-                && string.Equals(state.LastAttemptedBuildId, appRes.Manifest!.BuildId, StringComparison.OrdinalIgnoreCase)
-                && DateTimeOffset.TryParse(state.LastAttemptUtc, out DateTimeOffset lastAttempt)
-                && (DateTimeOffset.UtcNow - lastAttempt) < TimeSpan.FromMinutes(5);
 
             _pendingUpdate = appUpdateEligible ? appRes : null;
             _pendingGameUpdates = gameUpdates;
@@ -2012,10 +2120,7 @@ public partial class MainWindow : Window
             if (!anyUpdates)
             {
                 UpdateStatusText.Text = appRes.Message;
-                if (!isStartupAuto)
-                {
-                    StatusFooterText.Text = "Everything (Golem Play, PC ports & saves) is up to date.";
-                }
+                SetStatus($"You're up to date (v{_currentBuild.Version}).");
                 return;
             }
 
@@ -2039,36 +2144,21 @@ public partial class MainWindow : Window
                 summaryLines.Add($"• Golem Play ({_pendingUpdate.Source}): v{_currentBuild.Version} → v{_pendingUpdate.Manifest.Version} (build {_pendingUpdate.Manifest.BuildId})");
             }
 
-            UpdateStatusText.Text = $"{summaryLines.Count} update(s) ready.";
+            UpdateStatusText.Text = $"{summaryLines.Count} update(s) available.";
+            SetStatus($"{summaryLines.Count} update(s) available.");
 
-            bool autoAppAllowed = _pendingUpdate is null || (!AppVersionInfo.IsDevBinDirectory() && !recentSameAppAttempt);
-            if (isStartupAuto && _storage.Settings.AutoUpdateOnLaunch)
-            {
-                if (gameUpdates.Count > 0 || saveSyncs.Count > 0 || (_pendingUpdate is not null && autoAppAllowed))
-                {
-                    if (!autoAppAllowed && gameUpdates.Count == 0 && saveSyncs.Count == 0)
-                    {
-                        ShowUpdatePromptModal(summaryLines);
-                    }
-                    else
-                    {
-                        await ExecuteAllPendingUpdatesAsync(allowAppSelfUpdate: autoAppAllowed);
-                    }
-                }
-            }
-            else
-            {
-                // Ask the user if they'd like to download the updated version(s)
-                ShowUpdatePromptModal(summaryLines);
-            }
+            // Always ask the user before downloading/installing (never silent auto-update)
+            ShowUpdatePromptModal(summaryLines);
         }
         catch (Exception ex)
         {
             UpdateStatusText.Text = $"Update check error: {ex.Message}";
+            SetStatus($"Update check failed: {ex.Message}");
         }
         finally
         {
             _checkingUpdates = false;
+            CheckUpdatesBtn.Content = "Check for Updates";
             CheckUpdatesBtn.IsEnabled = true;
         }
     }
@@ -2078,8 +2168,8 @@ public partial class MainWindow : Window
         _pendingProtonPromptOption = null;
         _pendingLaunchAfterProtonPrompt = null;
         UpdatePromptBadgeText.Text = "UPDATE AVAILABLE";
-        UpdatePromptTitleText.Text = "Updates Available";
-        UpdatePromptSubtitleText.Text = "Would you like to download and install the following updated version(s)?";
+        UpdatePromptTitleText.Text = "Update Available";
+        UpdatePromptSubtitleText.Text = "An update is available, would you like to download/install?";
         UpdatePromptInstallBtn.Content = "Download & Install";
         UpdatePromptListText.Text = string.Join("\n", summaryLines);
         UpdatePromptOverlay.IsVisible = true;
@@ -2088,8 +2178,8 @@ public partial class MainWindow : Window
         UpdateBanner.Background = Brush.Parse("#172554");
         UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
         UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
-        UpdateBannerBadgeText.Text = "UPDATES READY";
-        UpdateBannerText.Text = $"{summaryLines.Count} update(s) ready to download.";
+        UpdateBannerBadgeText.Text = "UPDATE AVAILABLE";
+        UpdateBannerText.Text = "An update is available, would you like to download/install?";
         UpdateBannerProgress.IsVisible = false;
         BannerInstallUpdateBtn.IsVisible = true;
         UpdateBanner.IsVisible = true;
@@ -2137,7 +2227,7 @@ public partial class MainWindow : Window
                 UpdateProgressTitleText.Text = $"Updating {game.GameTitle} ({capturedStep} of {totalSteps})";
                 UpdateProgressOverlayState($"Downloading {PortVersionService.FormatDisplay(cat.PortVersion)}...", ((capturedStep - 1) * 100.0) / totalSteps);
 
-                bool ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false);
+                bool ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps);
                 if (ok)
                 {
                     completed.Add($"{game.GameTitle}: updated to {PortVersionService.FormatDisplay(cat.PortVersion)}");
@@ -2167,6 +2257,7 @@ public partial class MainWindow : Window
                         bool pushed = await PushSavesCoreAsync(game, buildTarget.Value, silentIfEmpty: false);
                         if (pushed) completed.Add($"{game.GameTitle} Saves: synced to Golem (r{game.SaveRevision})");
                     }
+                    UpdateProgressOverlayState($"{game.GameTitle}: saves synced.", (stepIdx * 100.0) / totalSteps);
                 }
             }
 
@@ -2188,13 +2279,8 @@ public partial class MainWindow : Window
 
                 var progress = new Progress<TransferProgress>(p =>
                 {
-                    double overall = (((capturedStep - 1) + (p.Percentage / 100.0)) * 100.0) / totalSteps;
-                    UpdateProgressOverlayState($"{p.Operation}: {p.Percentage:0.0}%", overall);
-                    UpdateBannerProgress.Value = p.Percentage;
                     TransferProgressBar.IsVisible = true;
                     TransferProgressBar.Value = p.Percentage;
-                    UpdateBannerText.Text = $"{p.Operation}: {p.Percentage:0.0}%";
-                    StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
                 });
 
                 bool launchedSwapper = await _updater.DownloadAndInstallAsync(
@@ -2204,10 +2290,19 @@ public partial class MainWindow : Window
                     progress,
                     msg => Dispatcher.UIThread.Post(() =>
                     {
-                        UpdateProgressDetailText.Text = msg;
                         UpdateBannerText.Text = msg;
                         UpdateStatusText.Text = msg;
-                        StatusFooterText.Text = msg;
+                        SetStatus(msg);
+                    }),
+                    (phaseMsg, phasePct) => Dispatcher.UIThread.Post(() =>
+                    {
+                        double overall = (((capturedStep - 1) + (phasePct / 100.0)) * 100.0) / totalSteps;
+                        UpdateProgressOverlayState(phaseMsg, overall);
+                        UpdateBannerProgress.IsVisible = true;
+                        UpdateBannerProgress.Value = overall;
+                        TransferProgressBar.IsVisible = true;
+                        TransferProgressBar.Value = overall;
+                        SetStatus(phaseMsg);
                     }));
 
                 if (launchedSwapper)
@@ -2223,6 +2318,7 @@ public partial class MainWindow : Window
             _pendingUpdate = null;
             InstallUpdateBtn.IsVisible = false;
             UpdateBanner.IsVisible = false;
+            UpdateProgressOverlayState("Finished!", 100);
             HideProgressOverlay();
 
             var lines = new List<string>();
@@ -2236,6 +2332,7 @@ public partial class MainWindow : Window
             string title = lines.Count > 1 ? "Updates Complete" : "Update Complete";
             ShowUpdateCompletePopup(title, string.Join("\n", lines));
             UpdateStatusText.Text = $"{completed.Count} update(s) completed.";
+            SetStatus($"{completed.Count} update(s) completed.");
             RefreshLibrary();
         }
         catch (Exception ex)
@@ -2249,7 +2346,7 @@ public partial class MainWindow : Window
             UpdateBanner.BorderBrush = Brush.Parse("#EF4444");
             UpdateBannerText.Text = $"Update failed: {ex.Message}";
             UpdateStatusText.Text = $"Update failed: {ex.Message}";
-            StatusFooterText.Text = $"Update failed: {ex.Message}";
+            SetStatus($"Update failed: {ex.Message}");
         }
         finally
         {
@@ -2311,22 +2408,26 @@ public partial class MainWindow : Window
         try
         {
             PeerAnnouncement? peer = await _client.ProbePeerAsync(host, port);
-            StatusFooterText.Text = peer is not null
-                ? $"Connected to {peer.Alias} ({peer.Role}) at {host}:{port}."
-                : "No response from peer.";
             if (peer is not null)
             {
+                _probedManualHost = host;
+                _manualPeerAlias = string.IsNullOrWhiteSpace(peer.Alias) ? "Build PC" : peer.Alias.Trim();
+                SetStatus($"Connected to {_manualPeerAlias}.");
                 _storage.Settings.ManualBuildHost = host;
                 _storage.Settings.ManualBuildPort = port;
                 _storage.SaveSettings(_storage.Settings);
                 UpdatePeersUi();
                 _ = SyncMissingArtAndMetaFromBuildAsync();
-                _ = LoadCatalogAsync();
+                _ = LoadCatalogAsync(forceRefresh: true);
+            }
+            else
+            {
+                SetStatus("No response from peer.");
             }
         }
         catch (Exception ex)
         {
-            StatusFooterText.Text = $"Probe failed: {ex.Message}";
+            SetStatus($"Probe failed: {ex.Message}");
         }
     }
 

@@ -261,8 +261,16 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     {
         app.MapGet("/api/catalog", () =>
         {
-            List<CatalogGameItem> items = _buildCatalogProvider?.Invoke() ?? [];
-            return Results.Json(items, GolemSyncDefaults.JsonOptions);
+            try
+            {
+                List<CatalogGameItem> items = _buildCatalogProvider?.Invoke() ?? [];
+                return Results.Json(items, GolemSyncDefaults.JsonOptions);
+            }
+            catch (Exception ex)
+            {
+                ActivityLog?.Invoke($"Catalog generation error: {ex.Message}");
+                return Results.Json(new { error = $"Catalog build failed: {ex.Message}" }, GolemSyncDefaults.JsonOptions, statusCode: StatusCodes.Status500InternalServerError);
+            }
         });
 
         app.MapGet("/api/artwork/{gameId}/{kind}", (string gameId, string kind) =>

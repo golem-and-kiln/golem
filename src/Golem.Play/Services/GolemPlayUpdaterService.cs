@@ -405,12 +405,23 @@ public sealed class GolemPlayUpdaterService : IDisposable
             {
                 await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 done += read;
+                long reportedTotal = total > 0 ? total : Math.Max(done + (512 * 1024), 60L * 1024 * 1024);
                 progress?.Report(new TransferProgress
                 {
                     Operation = "Downloading Update",
                     FileName = displayName,
                     BytesTransferred = done,
-                    TotalBytes = total
+                    TotalBytes = reportedTotal
+                });
+            }
+            if (total <= 0 && done > 0)
+            {
+                progress?.Report(new TransferProgress
+                {
+                    Operation = "Downloading Update",
+                    FileName = displayName,
+                    BytesTransferred = done,
+                    TotalBytes = done
                 });
             }
             await fs.FlushAsync(ct).ConfigureAwait(false);
@@ -423,6 +434,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
         string? explicitDataDir,
         IProgress<TransferProgress>? progress = null,
         Action<string>? onStatus = null,
+        Action<string, double>? onPhaseProgress = null,
         CancellationToken ct = default)
     {
         if (candidate.Manifest is null || string.IsNullOrWhiteSpace(candidate.DownloadUrl))
@@ -450,7 +462,17 @@ public sealed class GolemPlayUpdaterService : IDisposable
         try
         {
             var (token, _) = GetGitHubTokenInfo();
-            onStatus?.Invoke($"Downloading Golem Play v{candidate.Manifest.Version} ({candidate.Source})...");
+            string dlMsg = $"Downloading Golem Play v{candidate.Manifest.Version} ({candidate.Source})...";
+            onStatus?.Invoke(dlMsg);
+            onPhaseProgress?.Invoke(dlMsg, 2.0);
+
+            var scaledDlProgress = new Progress<TransferProgress>(p =>
+            {
+                progress?.Report(p);
+                double pct = Math.Clamp(p.Percentage * 0.75, 0.0, 75.0);
+                onPhaseProgress?.Invoke($"Downloading v{candidate.Manifest.Version}: {p.Percentage:0}%", pct);
+            });
+
             await DownloadAssetToFileAsync(
                 candidate.DownloadUrl,
                 candidate.RequiresGitHubAuth,
@@ -458,21 +480,29 @@ public sealed class GolemPlayUpdaterService : IDisposable
                 archivePath,
                 safeAsset,
                 candidate.ExpectedSizeBytes,
-                progress,
+                scaledDlProgress,
                 ct).ConfigureAwait(false);
 
             if (!string.IsNullOrWhiteSpace(candidate.ExpectedSha256))
             {
                 onStatus?.Invoke("Verifying SHA-256 checksum...");
+                onPhaseProgress?.Invoke("Verifying SHA-256 checksum...", 78.0);
                 string actualSha = await SyncPathHelper.ComputeSha256Async(archivePath, ct).ConfigureAwait(false);
                 if (!string.Equals(actualSha, candidate.ExpectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidDataException($"Update SHA-256 mismatch: expected {candidate.ExpectedSha256}, got {actualSha}.");
                 }
             }
+            onPhaseProgress?.Invoke("Checksum verified.", 82.0);
 
             onStatus?.Invoke("Extracting update package...");
-            string payloadDir = await ExtractAndLocatePayloadAsync(archivePath, extractDir, ct).ConfigureAwait(false);
+            onPhaseProgress?.Invoke("Extracting update package...", 83.0);
+            string payloadDir = await ExtractAndLocatePayloadAsync(
+                archivePath,
+                extractDir,
+                pct => onPhaseProgress?.Invoke($"Extracting update package ({pct:0}%)...", 82.0 + (pct / 100.0) * 13.0),
+                ct).ConfigureAwait(false);
+            onPhaseProgress?.Invoke("Finalizing update package...", 96.0);
 
             // Ensure build_info.json exists in payload so the restarted process knows its exact BuildId
             string payloadBuildInfo = Path.Combine(payloadDir, "build_info.json");
@@ -492,6 +522,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
             storage.SaveUpdateState(state);
 
             onStatus?.Invoke("Applying update and restarting Golem Play...");
+            onPhaseProgress?.Invoke("Applying update and restarting Golem Play...", 100.0);
             SpawnDetachedSwapper(payloadDir, appDir, stageDir, explicitDataDir);
             return true;
         }
@@ -502,14 +533,53 @@ public sealed class GolemPlayUpdaterService : IDisposable
         }
     }
 
-    private static async Task<string> ExtractAndLocatePayloadAsync(string archivePath, string extractDir, CancellationToken ct)
+    private static async Task<string> ExtractAndLocatePayloadAsync(
+        string archivePath,
+        string extractDir,
+        Action<double>? onExtractPercent,
+        CancellationToken ct)
     {
         if (archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            ZipFile.ExtractToDirectory(archivePath, extractDir, overwriteFiles: true);
+            using ZipArchive archive = ZipFile.OpenRead(archivePath);
+            int totalEntries = Math.Max(1, archive.Entries.Count);
+            int done = 0;
+            string fullExtractDir = Path.GetFullPath(extractDir);
+            string rootWithSep = fullExtractDir.EndsWith(Path.DirectorySeparatorChar)
+                ? fullExtractDir
+                : fullExtractDir + Path.DirectorySeparatorChar;
+
+            foreach (ZipArchiveEntry entry in archive.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                string destPath = Path.GetFullPath(Path.Combine(fullExtractDir, entry.FullName));
+                if (!destPath.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(destPath, fullExtractDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException($"Zip entry escapes destination directory: {entry.FullName}");
+                }
+
+                if (string.IsNullOrEmpty(entry.Name))
+                {
+                    Directory.CreateDirectory(destPath);
+                }
+                else
+                {
+                    string? dir = Path.GetDirectoryName(destPath);
+                    if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                    entry.ExtractToFile(destPath, overwrite: true);
+                }
+
+                done++;
+                if (done % 4 == 0 || done == totalEntries)
+                {
+                    onExtractPercent?.Invoke(done * 100.0 / totalEntries);
+                }
+            }
         }
         else if (archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || archivePath.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase))
         {
+            onExtractPercent?.Invoke(15.0);
             var psi = new ProcessStartInfo
             {
                 FileName = "tar",
@@ -530,6 +600,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
             {
                 throw new InvalidOperationException($"Failed to extract update archive (tar exit {proc.ExitCode}): {err}");
             }
+            onExtractPercent?.Invoke(100.0);
         }
         else
         {
@@ -637,7 +708,7 @@ Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
             "done",
             "sleep 0.4",
             "cp -a \"$SRC_DIR/.\" \"$APP_DIR/\"",
-            "chmod +x \"$APP_DIR/Golem.Play\" 2>/dev/null || true",
+            "chmod +x \"$APP_DIR/Golem.Play\" \"$APP_DIR/install_golem_play.sh\" 2>/dev/null || true",
             "if [ -f \"$APP_DIR/launch_golem_play.sh\" ]; then",
             "  chmod +x \"$APP_DIR/launch_golem_play.sh\" 2>/dev/null || true",
             "  LAUNCH_CMD=\"$APP_DIR/launch_golem_play.sh\"",

@@ -25,6 +25,8 @@ public enum SaveSyncDirection
 
 public static class SaveRevisionTracker
 {
+    private static readonly object _saveLock = new();
+
     public static string ComputeCompositeSha256(string memcardDir)
     {
         if (string.IsNullOrWhiteSpace(memcardDir) || !Directory.Exists(memcardDir))
@@ -79,9 +81,26 @@ public static class SaveRevisionTracker
     public static void SaveState(string statePath, SaveRevisionState state)
     {
         if (string.IsNullOrWhiteSpace(statePath)) return;
-        string? parent = Path.GetDirectoryName(statePath);
-        if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
-        File.WriteAllText(statePath, JsonSerializer.Serialize(state, GolemSyncDefaults.JsonOptions));
+        string json = JsonSerializer.Serialize(state, GolemSyncDefaults.JsonOptions);
+        lock (_saveLock)
+        {
+            string? tmp = null;
+            try
+            {
+                string? parent = Path.GetDirectoryName(statePath);
+                if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+                tmp = $"{statePath}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, statePath, overwrite: true);
+            }
+            catch
+            {
+                if (tmp is not null)
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                }
+            }
+        }
     }
 
     public static SaveRevisionState RefreshAndGetState(

@@ -177,17 +177,21 @@ public sealed class GolemSyncClient : IDisposable
 
     public async Task<List<CatalogGameItem>> GetBuildCatalogAsync(string host, int port, CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
         string url = $"{BuildBaseUrl(host, port)}/api/catalog";
-        using HttpResponseMessage resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        using HttpResponseMessage resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
-        await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        return await JsonSerializer.DeserializeAsync<List<CatalogGameItem>>(stream, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false) ?? [];
+        await using Stream stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+        return await JsonSerializer.DeserializeAsync<List<CatalogGameItem>>(stream, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false) ?? [];
     }
 
     public async Task<(byte[] Bytes, string Ext)?> DownloadArtworkAsync(string host, int port, string gameId, string kind, CancellationToken ct = default)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
         string url = $"{BuildBaseUrl(host, port)}/api/artwork/{Uri.EscapeDataString(gameId)}/{Uri.EscapeDataString(kind)}";
-        using HttpResponseMessage resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        using HttpResponseMessage resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound) return null;
         resp.EnsureSuccessStatusCode();
         string? mediaType = resp.Content.Headers.ContentType?.MediaType;
@@ -197,7 +201,7 @@ public sealed class GolemSyncClient : IDisposable
             "image/webp" => ".webp",
             _ => ".png"
         };
-        byte[] bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        byte[] bytes = await resp.Content.ReadAsByteArrayAsync(timeoutCts.Token).ConfigureAwait(false);
         return bytes.Length > 0 ? (bytes, ext) : null;
     }
 
