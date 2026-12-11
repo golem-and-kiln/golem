@@ -232,17 +232,26 @@ public sealed class GameLauncherService
             }
             foreach (string a in args) psi.ArgumentList.Add(a);
 
+            static bool IsNonZeroId(string? v) =>
+                !string.IsNullOrWhiteSpace(v) && !string.Equals(v.Trim(), "0", StringComparison.Ordinal);
+
             string? compatAppId = Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
             string? steamAppId = Environment.GetEnvironmentVariable("SteamAppId");
             string? steamGameId = Environment.GetEnvironmentVariable("SteamGameId");
-            string resolvedAppId = !string.IsNullOrWhiteSpace(compatAppId) ? compatAppId
-                : (!string.IsNullOrWhiteSpace(steamAppId) ? steamAppId
-                : (!string.IsNullOrWhiteSpace(steamGameId) ? steamGameId : "0"));
+            string compatResolved = IsNonZeroId(compatAppId) ? compatAppId!.Trim()
+                : (IsNonZeroId(steamAppId) ? steamAppId!.Trim()
+                : (IsNonZeroId(steamGameId) ? steamGameId!.Trim() : "0"));
             psi.Environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = ProtonManagerService.DiscoverSteamClientRoot();
             psi.Environment["STEAM_COMPAT_DATA_PATH"] = prefixDir;
-            psi.Environment["STEAM_COMPAT_APP_ID"] = resolvedAppId;
-            psi.Environment["SteamAppId"] = resolvedAppId;
-            psi.Environment["SteamGameId"] = resolvedAppId;
+            psi.Environment["STEAM_COMPAT_APP_ID"] = compatResolved;
+            if (string.IsNullOrWhiteSpace(steamAppId))
+            {
+                psi.Environment["SteamAppId"] = compatResolved;
+            }
+            if (string.IsNullOrWhiteSpace(steamGameId))
+            {
+                psi.Environment["SteamGameId"] = compatResolved;
+            }
             psi.Environment["PROTON_LOG"] = developerMode ? "1" : "0";
             psi.Environment["WINEDEBUG"] = developerMode ? "" : "-all";
         }
@@ -257,6 +266,15 @@ public sealed class GameLauncherService
 
         string logPath = _storage.GetGameLogPath(game.GameId);
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
+        string? envSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
+        string? envSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
+        string? envCompatAppId = psi.Environment.TryGetValue("STEAM_COMPAT_APP_ID", out var cid)
+            ? cid
+            : Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
+        string? sdlGcConfig = Environment.GetEnvironmentVariable("SDL_GAMECONTROLLERCONFIG");
+        AppendLogLine(
+            logPath,
+            $"[Env] SteamAppId={envSteamAppId ?? "<unset>"} | SteamGameId={envSteamGameId ?? "<unset>"} | STEAM_COMPAT_APP_ID={envCompatAppId ?? "<unset>"} | SDL_GAMECONTROLLERCONFIG={(string.IsNullOrEmpty(sdlGcConfig) ? "missing" : $"present(len={sdlGcConfig.Length})")}");
 
         _gamepad.Pause();
         int exitCode = -1;

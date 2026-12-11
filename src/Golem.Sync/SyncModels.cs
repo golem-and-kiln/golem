@@ -330,6 +330,7 @@ public sealed class UpdateStateRecord
     public string LastAttemptUtc { get; set; } = "";
     public string LastCheckUtc { get; set; } = "";
     public string LastSource { get; set; } = "";
+    public string PendingPostUpdateBuildId { get; set; } = "";
     public List<string> PendingCompleteItems { get; set; } = [];
 }
 

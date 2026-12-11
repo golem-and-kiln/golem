@@ -21,6 +21,13 @@ public sealed class UpdateCheckResult
     public string Message { get; set; } = "";
 }
 
+public sealed class InstallUpdateResult
+{
+    public bool ShouldExitForSwap { get; set; }
+    public string? LinuxExecPath { get; set; }
+    public string[] LinuxExecArgs { get; set; } = [];
+}
+
 public sealed class GolemPlayUpdaterService : IDisposable
 {
     private readonly HttpClient _apiHttp;
@@ -515,7 +522,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
         }
     }
 
-    public async Task<bool> DownloadAndInstallAsync(
+    public async Task<InstallUpdateResult> DownloadAndInstallAsync(
         UpdateCheckResult candidate,
         HandheldStorageManager storage,
         string? explicitDataDir,
@@ -606,12 +613,41 @@ public sealed class GolemPlayUpdaterService : IDisposable
             }
 
             state.LastInstalledBuildId = candidate.Manifest.BuildId;
+            state.PendingPostUpdateBuildId = candidate.Manifest.BuildId;
             storage.SaveUpdateState(state);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                onStatus?.Invoke("Applying Linux update atomically in-process...");
+                onPhaseProgress?.Invoke("Applying update files atomically...", 98.0);
+                ApplyLinuxPayloadAtomically(payloadDir, appDir);
+                try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true); } catch { }
+                try { LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false); } catch { }
+
+                string launchSh = Path.Combine(appDir, "launch_golem_play.sh");
+                string launchExe = Path.Combine(appDir, "Golem.Play");
+                string launchCmd = File.Exists(launchSh) ? launchSh : launchExe;
+                var execArgs = new List<string> { "--post-update" };
+                if (!string.IsNullOrWhiteSpace(explicitDataDir))
+                {
+                    execArgs.Add("--data-dir");
+                    execArgs.Add(explicitDataDir);
+                }
+
+                onStatus?.Invoke("Restarting Golem Play...");
+                onPhaseProgress?.Invoke("Restarting Golem Play...", 100.0);
+                return new InstallUpdateResult
+                {
+                    ShouldExitForSwap = true,
+                    LinuxExecPath = launchCmd,
+                    LinuxExecArgs = execArgs.ToArray()
+                };
+            }
 
             onStatus?.Invoke("Applying update and restarting Golem Play...");
             onPhaseProgress?.Invoke("Applying update and restarting Golem Play...", 100.0);
             SpawnDetachedSwapper(payloadDir, appDir, stageDir, explicitDataDir);
-            return true;
+            return new InstallUpdateResult { ShouldExitForSwap = true };
         }
         catch
         {
@@ -709,6 +745,50 @@ public sealed class GolemPlayUpdaterService : IDisposable
         }
 
         throw new InvalidDataException($"Update archive did not contain expected binary '{exeName}'.");
+    }
+
+    private static void ApplyLinuxPayloadAtomically(string payloadDir, string appDir)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        foreach (string srcFile in Directory.EnumerateFiles(payloadDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(payloadDir, srcFile);
+            string destPath = SyncPathHelper.GetSafeSubPath(appDir, rel);
+            string? destParent = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrWhiteSpace(destParent))
+            {
+                Directory.CreateDirectory(destParent);
+            }
+
+            string tmpDest = $"{destPath}.upd_tmp.{Guid.NewGuid():N}";
+            try
+            {
+                File.Copy(srcFile, tmpDest, overwrite: true);
+                string fileName = Path.GetFileName(destPath);
+                bool shouldBeExecutable = string.Equals(fileName, "Golem.Play", StringComparison.Ordinal)
+                    || fileName.EndsWith(".sh", StringComparison.OrdinalIgnoreCase)
+                    || SyncPathHelper.IsElfBinary(tmpDest);
+                if (shouldBeExecutable)
+                {
+                    try
+                    {
+                        File.SetUnixFileMode(tmpDest,
+                            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+                            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+                            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+                    }
+                    catch
+                    {
+                    }
+                }
+                File.Move(tmpDest, destPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tmpDest)) File.Delete(tmpDest); } catch { }
+                throw;
+            }
+        }
     }
 
     private static void SpawnDetachedSwapper(string payloadDir, string appDir, string stageDir, string? explicitDataDir)

@@ -38,6 +38,7 @@ public sealed class LanDiscoveryService : IDisposable
         {
             var client = new UdpClient(AddressFamily.InterNetwork);
             client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+            client.EnableBroadcast = true;
             client.ExclusiveAddressUse = false;
             client.Client.Bind(new IPEndPoint(IPAddress.Any, GolemSyncDefaults.DiscoveryPort));
             client.MulticastLoopback = true;
@@ -105,6 +106,50 @@ public sealed class LanDiscoveryService : IDisposable
             byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, GolemSyncDefaults.CompactJsonOptions));
             var endpoint = new IPEndPoint(IPAddress.Parse(GolemSyncDefaults.MulticastAddress), GolemSyncDefaults.DiscoveryPort);
             await client.SendAsync(bytes, bytes.Length, endpoint).ConfigureAwait(false);
+
+            var broadcastTargets = new HashSet<string>(StringComparer.Ordinal);
+            foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                string desc = ni.Description.ToLowerInvariant();
+                if (desc.Contains("virtual", StringComparison.Ordinal) || desc.Contains("hyper-v", StringComparison.Ordinal))
+                    continue;
+                try
+                {
+                    foreach (UnicastIPAddressInformation uni in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (uni.Address.AddressFamily != AddressFamily.InterNetwork || uni.IPv4Mask is null) continue;
+                        byte[] ipBytes = uni.Address.GetAddressBytes();
+                        byte[] maskBytes = uni.IPv4Mask.GetAddressBytes();
+                        if (ipBytes.Length == 4 && maskBytes.Length == 4)
+                        {
+                            byte[] bcastBytes = new byte[4];
+                            for (int i = 0; i < 4; i++)
+                            {
+                                bcastBytes[i] = (byte)(ipBytes[i] | ~maskBytes[i]);
+                            }
+                            broadcastTargets.Add(new IPAddress(bcastBytes).ToString());
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+            broadcastTargets.Add("255.255.255.255");
+
+            foreach (string targetIp in broadcastTargets)
+            {
+                try
+                {
+                    var bcastEp = new IPEndPoint(IPAddress.Parse(targetIp), GolemSyncDefaults.DiscoveryPort);
+                    await client.SendAsync(bytes, bytes.Length, bcastEp).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
         }
         catch (Exception ex)
         {

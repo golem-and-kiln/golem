@@ -174,7 +174,11 @@ public partial class MainWindow : Window
         _ = SyncMissingArtAndMetaFromBuildAsync();
         _ = LoadCatalogAsync();
 
-        if (Program.PostUpdateArg)
+        UpdateStateRecord postUpdateState = _storage.LoadUpdateState();
+        bool matchesPendingBuild = !string.IsNullOrWhiteSpace(postUpdateState.PendingPostUpdateBuildId)
+            && string.Equals(postUpdateState.PendingPostUpdateBuildId, _currentBuild.BuildId, StringComparison.OrdinalIgnoreCase);
+
+        if (Program.PostUpdateArg || matchesPendingBuild)
         {
             ShowPostUpdateBanner();
         }
@@ -808,6 +812,7 @@ public partial class MainWindow : Window
             Exception? lastEx = null;
             List<CatalogGameItem>? fetched = null;
             (string Host, int Port, string Label) workingTarget = ("", 0, "");
+            var attemptErrors = new List<string>();
 
             foreach (var cand in candidates)
             {
@@ -823,6 +828,7 @@ public partial class MainWindow : Window
                     catch (OperationCanceledException ex)
                     {
                         lastEx = ex;
+                        attemptErrors.Add($"{cand.Host}:{cand.Port} (timed out)");
                         break; // fail fast on timeouts instead of retrying a dead host
                     }
                     catch (Exception ex) when (attempt == 0)
@@ -833,6 +839,7 @@ public partial class MainWindow : Window
                     catch (Exception ex)
                     {
                         lastEx = ex;
+                        attemptErrors.Add($"{cand.Host}:{cand.Port} ({ShortCatalogError(ex)})");
                     }
                 }
                 if (fetched is not null) break;
@@ -840,7 +847,10 @@ public partial class MainWindow : Window
 
             if (fetched is null)
             {
-                throw lastEx ?? new HttpRequestException("Could not reach Golem Build on LAN.");
+                string detail = attemptErrors.Count > 0
+                    ? $"Tried {string.Join("; ", attemptErrors.Distinct(StringComparer.Ordinal))}"
+                    : (lastEx?.Message ?? "Could not reach Golem Build on LAN.");
+                throw new HttpRequestException(detail, lastEx);
             }
 
             _lastWorkingBuildTarget = workingTarget;
@@ -877,6 +887,15 @@ public partial class MainWindow : Window
             SetStatus($"Catalog unavailable ({reason}). Library games remain ready.");
             RenderDownloadsCards();
         }
+    }
+
+    private static string ShortCatalogError(Exception ex)
+    {
+        string msg = ex.InnerException?.Message ?? ex.Message;
+        if (string.IsNullOrWhiteSpace(msg)) return ex.GetType().Name;
+        if (msg.Contains("refused", StringComparison.OrdinalIgnoreCase)) return "connection refused";
+        if (msg.Contains("timed out", StringComparison.OrdinalIgnoreCase) || msg.Contains("canceled", StringComparison.OrdinalIgnoreCase)) return "timed out";
+        return msg.Length > 80 ? msg[..80] + "..." : msg;
     }
 
     private async Task FetchMissingArtworkAsync((string Host, int Port, string Label) target, List<CatalogGameItem> itemsSnapshot)
@@ -949,7 +968,7 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(_catalogStatusError))
             {
                 DownloadsEmptyTitleText.Text = "Could not load Golem Build catalog";
-                DownloadsEmptyHintText.Text = $"{_catalogStatusError} Your installed Library games still work normally.";
+                DownloadsEmptyHintText.Text = $"{_catalogStatusError} [build {_currentBuild.BuildId}] — Your installed Library games still work normally.";
             }
             else if (ResolveBuildTarget() is null)
             {
@@ -2057,10 +2076,20 @@ public partial class MainWindow : Window
     {
         UpdateStateRecord state = _storage.LoadUpdateState();
         var items = new List<string>();
+        bool stateDirty = false;
+        if (!string.IsNullOrWhiteSpace(state.PendingPostUpdateBuildId))
+        {
+            state.PendingPostUpdateBuildId = "";
+            stateDirty = true;
+        }
         if (state.PendingCompleteItems is { Count: > 0 })
         {
             items.AddRange(state.PendingCompleteItems);
             state.PendingCompleteItems.Clear();
+            stateDirty = true;
+        }
+        if (stateDirty)
+        {
             _storage.SaveUpdateState(state);
         }
         items.Add($"Golem Play: updated to v{_currentBuild.Version} (build {_currentBuild.BuildId})");
@@ -2351,7 +2380,7 @@ public partial class MainWindow : Window
                     TransferProgressBar.Value = p.Percentage;
                 });
 
-                bool launchedSwapper = await _updater.DownloadAndInstallAsync(
+                InstallUpdateResult installRes = await _updater.DownloadAndInstallAsync(
                     appUpdate,
                     _storage,
                     Program.ExplicitDataDir,
@@ -2373,8 +2402,10 @@ public partial class MainWindow : Window
                         SetStatus(phaseMsg);
                     }));
 
-                if (launchedSwapper)
+                if (installRes.ShouldExitForSwap)
                 {
+                    Program.PendingLinuxExecPath = installRes.LinuxExecPath;
+                    Program.PendingLinuxExecArgs = installRes.LinuxExecArgs;
                     _pendingUpdate = null;
                     Close();
                     return;
