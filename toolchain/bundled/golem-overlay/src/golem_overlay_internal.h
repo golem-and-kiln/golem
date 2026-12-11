@@ -12,6 +12,7 @@ struct GolemResPreset {
 extern const GolemResPreset kGolemResPresets[];
 extern const int kGolemResPresetCount;
 
+unsigned GolemOverlay_DrawQuickMenuPage(GolemOverlayState& st, const GolemPalette& pal);
 unsigned GolemOverlay_DrawDisplayPage(GolemOverlayState& st, const GolemPalette& pal);
 unsigned GolemOverlay_DrawAudioPage(GolemOverlayState& st, const GolemPalette& pal);
 unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette& pal);

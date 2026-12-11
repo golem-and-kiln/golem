@@ -232,11 +232,17 @@ public sealed class GameLauncherService
             }
             foreach (string a in args) psi.ArgumentList.Add(a);
 
+            string? compatAppId = Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
+            string? steamAppId = Environment.GetEnvironmentVariable("SteamAppId");
+            string? steamGameId = Environment.GetEnvironmentVariable("SteamGameId");
+            string resolvedAppId = !string.IsNullOrWhiteSpace(compatAppId) ? compatAppId
+                : (!string.IsNullOrWhiteSpace(steamAppId) ? steamAppId
+                : (!string.IsNullOrWhiteSpace(steamGameId) ? steamGameId : "0"));
             psi.Environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = ProtonManagerService.DiscoverSteamClientRoot();
             psi.Environment["STEAM_COMPAT_DATA_PATH"] = prefixDir;
-            psi.Environment["STEAM_COMPAT_APP_ID"] = "0";
-            psi.Environment["SteamAppId"] = "0";
-            psi.Environment["SteamGameId"] = "0";
+            psi.Environment["STEAM_COMPAT_APP_ID"] = resolvedAppId;
+            psi.Environment["SteamAppId"] = resolvedAppId;
+            psi.Environment["SteamGameId"] = resolvedAppId;
             psi.Environment["PROTON_LOG"] = developerMode ? "1" : "0";
             psi.Environment["WINEDEBUG"] = developerMode ? "" : "-all";
         }
@@ -245,6 +251,9 @@ public sealed class GameLauncherService
             psi.FileName = targetExe;
             foreach (string a in args) psi.ArgumentList.Add(a);
         }
+
+        psi.Environment["SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"] = "1";
+        psi.Environment["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0";
 
         string logPath = _storage.GetGameLogPath(game.GameId);
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");

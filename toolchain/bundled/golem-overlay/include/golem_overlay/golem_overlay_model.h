@@ -12,15 +12,16 @@ enum class GolemPlatform {
 };
 
 enum class GolemOverlayTab {
-    Display = 0,
-    Audio = 1,
-    Controls = 2,
-    Hotkeys = 3,
-    Saves = 4,
-    Mods = 5,
-    System = 6,
-    Debug = 7,
-    Count = 8,
+    QuickMenu = 0,
+    Display = 1,
+    Audio = 2,
+    Controls = 3,
+    Hotkeys = 4,
+    Saves = 5,
+    Mods = 6,
+    System = 7,
+    Debug = 8,
+    Count = 9,
 };
 
 enum class GolemHudMode {
@@ -188,7 +189,7 @@ struct GolemHotkeyEntry {
 
 struct GolemHotkeysState {
     std::vector<GolemHotkeyEntry> entries;
-    int gamepad_chord_idx = 1; /* 0=Off, 1=L3+R3, 2=Select+Start, 3=LB+RB+Start */
+    int gamepad_chord_idx = 2; /* 0=Off, 1=L3+R3, 2=Select+Start, 3=LB+RB+Start */
     std::function<void(int idx)> on_begin_capture;
     std::function<void(int idx)> on_clear_capture;
     std::function<void()> on_cancel_capture;
@@ -324,10 +325,12 @@ enum GolemOverlayActionFlags : unsigned {
     GOLEM_ACT_RELOAD_PORT      = 1u << 6,
     GOLEM_ACT_THEME_CHANGED    = 1u << 7,
     GOLEM_ACT_CLOSE_OVERLAY    = 1u << 8,
+    GOLEM_ACT_RESET_PORT       = 1u << 9,
+    GOLEM_ACT_QUIT_PORT        = 1u << 10,
 };
 
 struct GolemOverlayState {
-    GolemOverlayTab active_tab = GolemOverlayTab::Display;
+    GolemOverlayTab active_tab = GolemOverlayTab::QuickMenu;
     char search_query[128] = {};
     char status_msg[512] = {};
     std::string hovered_help;

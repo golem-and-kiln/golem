@@ -15,14 +15,15 @@ struct TabMeta {
 };
 
 constexpr TabMeta kTabs[] = {
-    {GolemOverlayTab::Display,  "Display",  GolemIcon::Display},
-    {GolemOverlayTab::Audio,    "Audio",    GolemIcon::Audio},
-    {GolemOverlayTab::Controls, "Controls", GolemIcon::Controls},
-    {GolemOverlayTab::Hotkeys,  "Hotkeys",  GolemIcon::Hotkeys},
-    {GolemOverlayTab::Saves,    "Saves",    GolemIcon::Saves},
-    {GolemOverlayTab::Mods,     "Mods",     GolemIcon::Mods},
-    {GolemOverlayTab::System,   "System",   GolemIcon::System},
-    {GolemOverlayTab::Debug,    "Debug",    GolemIcon::Debug},
+    {GolemOverlayTab::QuickMenu, "Quick Menu", GolemIcon::Play},
+    {GolemOverlayTab::Display,   "Display",    GolemIcon::Display},
+    {GolemOverlayTab::Audio,     "Audio",      GolemIcon::Audio},
+    {GolemOverlayTab::Controls,  "Controls",   GolemIcon::Controls},
+    {GolemOverlayTab::Hotkeys,   "Hotkeys",    GolemIcon::Hotkeys},
+    {GolemOverlayTab::Saves,     "Saves",      GolemIcon::Saves},
+    {GolemOverlayTab::Mods,      "Mods",       GolemIcon::Mods},
+    {GolemOverlayTab::System,    "System",     GolemIcon::System},
+    {GolemOverlayTab::Debug,     "Debug",      GolemIcon::Debug},
 };
 
 const char* platform_label(GolemPlatform p) {
@@ -314,7 +315,8 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
             flags |= GolemOverlay_DrawSearchResults(st, pal);
         } else {
             switch (st.active_tab) {
-                case GolemOverlayTab::Display:  flags |= GolemOverlay_DrawDisplayPage(st, pal); break;
+                case GolemOverlayTab::QuickMenu: flags |= GolemOverlay_DrawQuickMenuPage(st, pal); break;
+                case GolemOverlayTab::Display:   flags |= GolemOverlay_DrawDisplayPage(st, pal); break;
                 case GolemOverlayTab::Audio:    flags |= GolemOverlay_DrawAudioPage(st, pal); break;
                 case GolemOverlayTab::Controls: flags |= GolemOverlay_DrawControlsPage(st, pal); break;
                 case GolemOverlayTab::Hotkeys:  flags |= GolemOverlay_DrawHotkeysPage(st, pal); break;

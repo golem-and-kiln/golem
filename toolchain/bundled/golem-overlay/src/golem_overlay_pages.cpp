@@ -52,6 +52,57 @@ bool icontains(const std::string& hay, const char* needle) {
 
 } // namespace
 
+unsigned GolemOverlay_DrawQuickMenuPage(GolemOverlayState& st, const GolemPalette& pal) {
+    unsigned flags = GOLEM_ACT_NONE;
+    const float s = ImGui::GetFontSize() / 16.0f;
+    const float btn_h = 44.0f * s;
+
+    if (GolemUI::BeginCard("CardQuickMenu", "Quick Menu", "Resume, manage save states, reset, or quit this PC port", GolemIcon::Play)) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * s, 10.0f * s));
+
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.28f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.44f));
+        if (ImGui::Button("Continue", ImVec2(-1.0f, btn_h))) {
+            flags |= GOLEM_ACT_CLOSE_OVERLAY;
+        }
+        ImGui::PopStyleColor(2);
+        GolemUI::RegisterHelp("Close the Quick Menu and return to the game.");
+
+        char save_lbl[64];
+        std::snprintf(save_lbl, sizeof(save_lbl), "Save State  (Slot %d)", st.saves.active_slot);
+        if (ImGui::Button(save_lbl, ImVec2(-1.0f, btn_h))) {
+            if (st.saves.on_save) st.saves.on_save(st.saves.active_slot);
+            flags |= GOLEM_ACT_SAVE_SLOT | GOLEM_ACT_CLOSE_OVERLAY;
+        }
+        GolemUI::RegisterHelp("Save the current state into the active slot and resume gameplay.");
+
+        char load_lbl[64];
+        std::snprintf(load_lbl, sizeof(load_lbl), "Load State  (Slot %d)", st.saves.active_slot);
+        if (ImGui::Button(load_lbl, ImVec2(-1.0f, btn_h))) {
+            if (st.saves.on_load) st.saves.on_load(st.saves.active_slot);
+            flags |= GOLEM_ACT_LOAD_SLOT | GOLEM_ACT_CLOSE_OVERLAY;
+        }
+        GolemUI::RegisterHelp("Load the saved state from the active slot and resume gameplay.");
+
+        if (ImGui::Button("Reset", ImVec2(-1.0f, btn_h))) {
+            flags |= GOLEM_ACT_RESET_PORT | GOLEM_ACT_CLOSE_OVERLAY;
+        }
+        GolemUI::RegisterHelp("Restart this PC port cleanly from the beginning (boot/logos).");
+
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.14f, 0.14f, 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.18f, 0.18f, 0.78f));
+        if (ImGui::Button("Quit", ImVec2(-1.0f, btn_h))) {
+            flags |= GOLEM_ACT_QUIT_PORT | GOLEM_ACT_CLOSE_OVERLAY;
+        }
+        ImGui::PopStyleColor(2);
+        GolemUI::RegisterHelp("Close this PC port window cleanly (returns to Golem Play / Golem).");
+
+        ImGui::PopStyleVar();
+    }
+    GolemUI::EndCard();
+    return flags;
+}
+
 unsigned GolemOverlay_DrawDisplayPage(GolemOverlayState& st, const GolemPalette& pal) {
     unsigned flags = GOLEM_ACT_NONE;
     auto& d = st.display;
