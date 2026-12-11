@@ -37,12 +37,19 @@ public static class PublishedWorkspaceService
     {
         ["evergrace-golem"] = ["evergrace"],
         ["jfg64-golem"] = ["jet-force-gemini", "jet-force-gemini-u"],
-        ["twine64-golem"] = ["007-the-world-is-not-enough"]
+        ["twine64-golem"] = ["007-the-world-is-not-enough"],
+        ["armorines64-golem"] = ["armorines-project-s-w-a-r-m", "armorines-project-s-w-a-r-m-u"],
+        ["bodyharvest64-golem"] = ["body-harvest", "body-harvest-u"],
+        ["cvlod64-golem"] = ["castlevania-legacy-of-darkness", "castlevania-legacy-of-darkness-u"],
+        ["kabus22-golem"] = ["kabus-22", "kabus22"],
+        ["mrfhps2-golem"] = ["michigan-report-from-hell", "michigan-report-from-hell-europe-en-fr-es-it"],
+        ["midgard98-golem"] = ["midgard", "midgard-english-v1-0"]
     };
 
     private static readonly HashSet<string> PcPortSkippedDirs = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".git", ".vs", ".vscode", "bin", "obj", "build", "out", "deploy", "releases", "userdata", "roms", "__pycache__"
+        ".git", ".vs", ".vscode", "bin", "obj", "build", "out", "deploy", "releases", "userdata", "roms", "__pycache__",
+        "recomp", "asm", "baserom", "dataset", "assets"
     };
 
     private static readonly HashSet<string> PcPortAllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -184,29 +191,40 @@ public static class PublishedWorkspaceService
         {
             Directory.CreateDirectory(pubDir);
 
-            // Preserve root files from existing git clone (e.g. README.md, LICENSE, root decomp tree)
+            // Stage clean semantic decomp folders at repo root if repo already uses root layout,
+            // or under decomp/ if repo already uses split decomp/ + pc-port/ layout.
             int decompCopied = 0;
             string? decompDir = game.Snapshot?.DecompDir;
             if (!string.IsNullOrWhiteSpace(decompDir) && Directory.Exists(decompDir))
             {
                 bool skipForeignKf4 = !game.DisplayTitle.Contains("King's Field", StringComparison.OrdinalIgnoreCase)
                     && !game.DisplayTitle.Contains("kf4", StringComparison.OrdinalIgnoreCase);
-                string destDecomp = Path.Combine(pubDir, "decomp");
-                CleanDirectoryContents(destDecomp);
+                bool useSplitDecompDir = Directory.Exists(Path.Combine(pubDir, "decomp"));
+                string destDecomp = useSplitDecompDir ? Path.Combine(pubDir, "decomp") : pubDir;
+                if (useSplitDecompDir)
+                {
+                    CleanDirectoryContents(destDecomp);
+                }
 
                 foreach (string sub in new[] { "src", "include", "config", "docs", "bridge" })
                 {
+                    string destSub = Path.Combine(destDecomp, sub);
+                    if (!useSplitDecompDir)
+                    {
+                        CleanDirectoryContents(destSub);
+                    }
                     string srcSub = Path.Combine(decompDir, sub);
                     if (Directory.Exists(srcSub))
                     {
                         decompCopied += PublishSanitizerService.CopyFilteredDirectory(
                             srcSub,
-                            Path.Combine(destDecomp, sub),
+                            destSub,
                             skipGlue: sub == "src",
                             skipForeignKf4);
                     }
                 }
-                Log($"[published] Staged {decompCopied} clean semantic decomp file(s) -> Published/{safeRepoName}/decomp/");
+                string relLabel = useSplitDecompDir ? $"Published/{safeRepoName}/decomp/" : $"Published/{safeRepoName}/";
+                Log($"[published] Staged {decompCopied} clean semantic decomp file(s) -> {relLabel}");
             }
 
             int pcPortCopied = 0;
@@ -386,8 +404,10 @@ public static class PublishedWorkspaceService
     }
 
     private static string BuildUnifiedGitIgnore()
-        => "# Retail ROMs, disc images, and build artifacts (never commit)\n"
+        => "# Local Golem workspace link\n"
+         + ".golem-published.json\n\n"
+         + "# Retail ROMs, disc images, and build artifacts (never commit)\n"
          + "*.z64\n*.v64\n*.n64\n*.iso\n*.bin\n*.cue\n*.chd\n*.rom\n*.elf\n"
          + "*.exe\n*.dll\n*.pdb\n*.obj\n*.o\n*.a\n*.lib\n*.pyc\n"
-         + "build/\nout/\nrecomp/\nuserdata/\nroms/\nasm/\ndataset/\nbaserom/\n";
+         + "build/\nout/\ndist/\nrecomp/\nuserdata/\nroms/\nasm/\ndataset/\nbaserom/\n";
 }
