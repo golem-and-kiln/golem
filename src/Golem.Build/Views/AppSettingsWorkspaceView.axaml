@@ -1,0 +1,597 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DecompObserver.Views.AppSettingsWorkspaceView">
+  <Grid MaxWidth="1040" HorizontalAlignment="Stretch" ColumnDefinitions="196,*">
+
+    <!-- Left Sticky Table of Contents (sheesh.gg Cedar Settings Layout — uses universal topbar Back button) -->
+    <Border x:Name="SettingsTocBar"
+            Grid.Column="0"
+            Width="196"
+            VerticalAlignment="Top"
+            Margin="0,6,22,0"
+            Background="#13151D"
+            BorderBrush="#252834"
+            BorderThickness="1"
+            CornerRadius="12"
+            Padding="10,10">
+      <StackPanel Spacing="4">
+        <Button x:Name="TocToolchainBtn"
+                Classes="settingsTocBtn active"
+                Tag="toolchain"
+                Click="OnTocSectionClicked">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <PathIcon x:Name="TocToolchainIcon"
+                      Width="14"
+                      Height="14"
+                      Foreground="#3B82F6"
+                      Data="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z" />
+            <TextBlock Text="Toolchain" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+
+        <Button x:Name="TocLibraryBtn"
+                Classes="settingsTocBtn"
+                Tag="library"
+                Click="OnTocSectionClicked">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <PathIcon x:Name="TocLibraryIcon"
+                      Width="14"
+                      Height="14"
+                      Foreground="#71717A"
+                      Data="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" />
+            <TextBlock Text="Library &amp; Metadata" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+
+        <Button x:Name="TocScanningBtn"
+                Classes="settingsTocBtn"
+                Tag="scanning"
+                Click="OnTocSectionClicked">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <PathIcon x:Name="TocScanningIcon"
+                      Width="14"
+                      Height="14"
+                      Foreground="#71717A"
+                      Data="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
+            <TextBlock Text="Scanning &amp; Import" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+
+        <Button x:Name="TocSnapshotsBtn"
+                Classes="settingsTocBtn"
+                Tag="snapshots"
+                Click="OnTocSectionClicked">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <PathIcon x:Name="TocSnapshotsIcon"
+                      Width="14"
+                      Height="14"
+                      Foreground="#71717A"
+                      Data="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z" />
+            <TextBlock Text="Snapshots" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+
+        <Button x:Name="TocGolemPlayBtn"
+                Classes="settingsTocBtn"
+                Tag="golemplay"
+                Click="OnTocSectionClicked">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <PathIcon x:Name="TocGolemPlayIcon"
+                      Width="14"
+                      Height="14"
+                      Foreground="#71717A"
+                      Data="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z" />
+            <TextBlock Text="Golem Play" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+
+        <Button x:Name="TocAboutBtn"
+                Classes="settingsTocBtn"
+                Tag="about"
+                Click="OnTocSectionClicked">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <PathIcon x:Name="TocAboutIcon"
+                      Width="14"
+                      Height="14"
+                      Foreground="#71717A"
+                      Data="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
+            <TextBlock Text="About" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </StackPanel>
+    </Border>
+
+    <!-- Right Scrolling Settings Sections -->
+    <ScrollViewer x:Name="SettingsScrollViewer"
+                  Grid.Column="1"
+                  VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled"
+                  ScrollChanged="OnSettingsScrollChanged">
+      <StackPanel x:Name="SettingsContentStack"
+                  MaxWidth="780"
+                  HorizontalAlignment="Stretch"
+                  Spacing="24"
+                  Margin="0,6,6,56">
+
+        <!-- Section 1: Toolchain -->
+        <StackPanel x:Name="ToolchainSection" Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" Margin="4,0,4,0">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+              <PathIcon Width="17"
+                        Height="17"
+                        Foreground="#3B82F6"
+                        Data="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z" />
+              <TextBlock Text="Toolchain"
+                         FontSize="15.5"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock x:Name="SettingsSavedText"
+                       Grid.Column="1"
+                       Text=""
+                       FontSize="11.5"
+                       FontWeight="SemiBold"
+                       Foreground="#6EE7B7"
+                       VerticalAlignment="Center" />
+          </Grid>
+
+          <Border Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="20,4">
+            <StackPanel>
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Text="Download tools as needed"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             Foreground="#F4F4F5" />
+                  <TextBlock Text="When checked (default), you don't need to pre-download the toolchain ahead of time. Before starting a decompilation or port task, Golem automatically downloads, sorts, and installs any required utilities using its built-in downloader."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             LineHeight="17"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <CheckBox x:Name="DownloadToolsAsNeededCheckBox"
+                          Grid.Column="1"
+                          IsChecked="True"
+                          VerticalAlignment="Center"
+                          HorizontalAlignment="Right"
+                          Cursor="Hand"
+                          IsCheckedChanged="OnDownloadToolsAsNeededChanged" />
+              </Grid>
+
+              <Border Height="1" Background="#222634" />
+
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Text="Toolchain Manager"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             Foreground="#F4F4F5" />
+                  <TextBlock Text="Pre-download scopes ahead of time, check for upstream updates, or link existing 3rd-party installs on disk."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             LineHeight="17"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <Button x:Name="OpenToolchainSettingsBtn"
+                        Grid.Column="1"
+                        Classes="secondaryPillBtn"
+                        Content="Open Toolchain"
+                        MinHeight="30"
+                        Padding="12,5"
+                        FontSize="11.5"
+                        VerticalAlignment="Center"
+                        Click="OnOpenToolchainClicked" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Section 2: Library & Metadata (SteamGridDB + Scraper) -->
+        <StackPanel x:Name="LibrarySection" Spacing="10">
+          <Grid ColumnDefinitions="*,Auto" Margin="4,0,4,0">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+              <PathIcon Width="17"
+                        Height="17"
+                        Foreground="#3B82F6"
+                        Data="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" />
+              <TextBlock Text="Library &amp; Metadata"
+                         FontSize="15.5"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+            <TextBlock x:Name="SgdbKeyStatusText"
+                       Grid.Column="1"
+                       Text="Not configured"
+                       FontSize="11.5"
+                       FontWeight="SemiBold"
+                       Foreground="#64748B"
+                       VerticalAlignment="Center" />
+          </Grid>
+
+          <Border Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="20,4">
+            <StackPanel>
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,18,0" VerticalAlignment="Center">
+                  <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="SteamGridDB API Key"
+                               FontSize="13.5"
+                               FontWeight="SemiBold"
+                               Foreground="#F4F4F5"
+                               VerticalAlignment="Center" />
+                    <Button Classes="secondaryPillBtn"
+                            Content="Get free key ↗"
+                            MinHeight="22"
+                            Padding="8,2"
+                            FontSize="10.5"
+                            Click="OnOpenSgdbKeyPageClicked" />
+                  </StackPanel>
+                  <TextBlock Text="Used to scrape 2:3 game covers and hero banners for your Home library. Your key is stored locally in golem_workspace.json."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             LineHeight="17"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBox x:Name="SgdbApiKeyBox"
+                           Width="210"
+                           PasswordChar="•"
+                           Watermark="Paste SteamGridDB key…"
+                           Background="#0D0F14"
+                           Foreground="#F8FAFC"
+                           BorderBrush="#272A35"
+                           CornerRadius="6"
+                           FontSize="12"
+                           Padding="9,5"
+                           MinHeight="30"
+                           VerticalAlignment="Center" />
+                  <Button x:Name="ToggleSgdbKeyVisibilityBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Show"
+                          MinHeight="30"
+                          Padding="10,5"
+                          FontSize="11.5"
+                          VerticalAlignment="Center"
+                          Click="OnToggleSgdbKeyVisibilityClicked" />
+                  <Button x:Name="SaveSgdbApiKeyBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Save"
+                          MinHeight="30"
+                          Padding="12,5"
+                          FontSize="11.5"
+                          VerticalAlignment="Center"
+                          Click="OnSaveSgdbApiKeyClicked" />
+                </StackPanel>
+              </Grid>
+
+              <Border Height="1" Background="#222634" />
+
+              <StackPanel Margin="0,14" Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                    <TextBlock Text="Scrape missing art &amp; metadata"
+                               FontSize="13.5"
+                               FontWeight="SemiBold"
+                               Foreground="#F4F4F5" />
+                    <TextBlock Text="Fetches missing 2:3 cover art and hero banners from SteamGridDB, plus developer, publisher, genre, release date, and summary from Wikipedia/Wikidata. Custom covers and filled fields are preserved."
+                               FontSize="11.5"
+                               Foreground="#94A3B8"
+                               LineHeight="17"
+                               TextWrapping="Wrap" />
+                  </StackPanel>
+                  <Button x:Name="ScrapeMissingBtn"
+                          Grid.Column="1"
+                          Classes="primaryPillBtn"
+                          Content="Scrape Missing Art &amp; Metadata"
+                          MinHeight="32"
+                          Padding="14,5"
+                          FontSize="11.5"
+                          VerticalAlignment="Center"
+                          Click="OnScrapeMissingClicked" />
+                </Grid>
+
+                <StackPanel x:Name="ScrapeProgressPanel" IsVisible="False" Spacing="5">
+                  <ProgressBar x:Name="ScrapeProgressBar"
+                               Minimum="0"
+                               Maximum="100"
+                               Value="0"
+                               Height="6"
+                               CornerRadius="3"
+                               Background="#1A1E2B"
+                               Foreground="#3B82F6" />
+                  <TextBlock x:Name="ScrapeStatusText"
+                             Text=""
+                             FontSize="11.5"
+                             Foreground="#CBD5E1"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Section 3: Scanning & Import -->
+        <StackPanel x:Name="ScanningSection" Spacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
+            <PathIcon Width="17"
+                      Height="17"
+                      Foreground="#3B82F6"
+                      Data="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" />
+            <TextBlock Text="Scanning &amp; Import"
+                       FontSize="15.5"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Border Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="20,4">
+            <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                <TextBlock Text="Search folders recursively"
+                           FontSize="13.5"
+                           FontWeight="SemiBold"
+                           Foreground="#F4F4F5" />
+                <TextBlock Text="When off (default), Connect Game(s) scans only the folder you select (and standard internal subfolders of a single PC game). When on, it recursively scans nested subfolders (up to 4 levels deep) for console ROMs and PC game collections."
+                           FontSize="11.5"
+                           Foreground="#94A3B8"
+                           LineHeight="17"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+              <ToggleSwitch x:Name="RecursiveSearchToggle"
+                            Grid.Column="1"
+                            IsChecked="False"
+                            OnContent="On"
+                            OffContent="Off"
+                            VerticalAlignment="Center"
+                            IsCheckedChanged="OnRecursiveSearchToggleChanged" />
+            </Grid>
+          </Border>
+        </StackPanel>
+
+        <!-- Section 3: Snapshots -->
+        <StackPanel x:Name="SnapshotsSection" Spacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
+            <PathIcon Width="17"
+                      Height="17"
+                      Foreground="#3B82F6"
+                      Data="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z" />
+            <TextBlock Text="Snapshots"
+                       FontSize="15.5"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Border Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="20,4">
+            <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                <TextBlock Text="Remind after (days)"
+                           FontSize="13.5"
+                           FontWeight="SemiBold"
+                           Foreground="#F4F4F5" />
+                <TextBlock Text="Remind you to log a fresh mod snapshot after this many days of unsaved changes (1–365 days)."
+                           FontSize="11.5"
+                           Foreground="#94A3B8"
+                           LineHeight="17"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <TextBox x:Name="SnapshotReminderDaysBox"
+                         Width="58"
+                         Text="3"
+                         Background="#0D0F14"
+                         Foreground="#F8FAFC"
+                         BorderBrush="#272A35"
+                         CornerRadius="6"
+                         FontSize="12"
+                         Padding="8,5"
+                         MinHeight="30"
+                         VerticalAlignment="Center" />
+                <TextBlock Text="days"
+                           FontSize="12"
+                           Foreground="#94A3B8"
+                           VerticalAlignment="Center" />
+                <Button x:Name="SaveSnapshotReminderDaysBtn"
+                        Classes="secondaryPillBtn"
+                        Content="Save"
+                        MinHeight="30"
+                        Padding="12,5"
+                        FontSize="11.5"
+                        VerticalAlignment="Center"
+                        Click="OnSaveSnapshotReminderDaysClicked" />
+              </StackPanel>
+            </Grid>
+          </Border>
+        </StackPanel>
+
+        <!-- Section 4: Golem Play Pairing & Connection PIN -->
+        <StackPanel x:Name="GolemPlaySection" Spacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
+            <PathIcon Width="17"
+                      Height="17"
+                      Foreground="#3B82F6"
+                      Data="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z" />
+            <TextBlock Text="Golem Play"
+                       FontSize="15.5"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Border Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="20,4">
+            <StackPanel>
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Text="Require Device Linking (PIN)"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             Foreground="#F4F4F5" />
+                  <TextBlock Text="Require each Golem Play handheld to be linked once using its 6-digit PIN from the Handheld tab before downloading or syncing saves."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             LineHeight="17"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <ToggleSwitch x:Name="RequireConnectionPinToggle"
+                              Grid.Column="1"
+                              IsChecked="True"
+                              OnContent="On"
+                              OffContent="Off"
+                              VerticalAlignment="Center"
+                              IsCheckedChanged="OnRequireConnectionPinChanged" />
+              </Grid>
+
+              <Border Height="1" Background="#222634" />
+
+              <StackPanel Margin="0,14" Spacing="4">
+                <TextBlock Text="How to Link a Device"
+                           FontSize="13.5"
+                           FontWeight="SemiBold"
+                           Foreground="#F4F4F5" />
+                <TextBlock Text="Open Downloads on Golem Play and click Link Catalog Now to reveal its 6-digit PIN. Then open the Handheld tab in Golem, click Link Device, enter a device name, and type that PIN."
+                           FontSize="11.5"
+                           Foreground="#94A3B8"
+                           LineHeight="17"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+
+              <Border Height="1" Background="#222634" />
+
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Text="Paired Golem Play Devices"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             Foreground="#F4F4F5" />
+                  <TextBlock x:Name="PairedDevicesSummaryText"
+                             Text="No paired devices yet."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             LineHeight="17"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <Button x:Name="UnpairAllDevicesBtn"
+                        Grid.Column="1"
+                        Classes="secondaryPillBtn"
+                        BorderBrush="#7F1D1D"
+                        Foreground="#FCA5A5"
+                        Content="Unpair All"
+                        MinHeight="30"
+                        Padding="12,5"
+                        FontSize="11.5"
+                        VerticalAlignment="Center"
+                        Click="OnUnpairAllPlayDevicesClicked" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Section 5: About -->
+        <StackPanel x:Name="AboutSection" Spacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
+            <PathIcon Width="17"
+                      Height="17"
+                      Foreground="#3B82F6"
+                      Data="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
+            <TextBlock Text="About"
+                       FontSize="15.5"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Border Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="20,4">
+            <StackPanel>
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Text="Golem"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             Foreground="#F4F4F5" />
+                  <TextBlock Text="Clean-room semantic decompilation studio, smoke-tested native Windows PC port workbench, and mod workspace manager."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             LineHeight="17"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <Border Grid.Column="1"
+                        Background="#0D0F14"
+                        BorderBrush="#252834"
+                        BorderThickness="1"
+                        CornerRadius="999"
+                        Padding="10,4"
+                        VerticalAlignment="Center">
+                  <TextBlock Text="v1.0.0"
+                             FontFamily="Cascadia Mono, Consolas, monospace"
+                             FontSize="11"
+                             Foreground="#CBD5E1" />
+                </Border>
+              </Grid>
+
+              <Border Height="1" Background="#222634" />
+
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Text="Workspace Folder"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             Foreground="#F4F4F5" />
+                  <TextBlock x:Name="WorkspaceRootPathText"
+                             Text="R:\Golem"
+                             FontFamily="Cascadia Mono, Consolas, monospace"
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <Button x:Name="OpenWorkspaceFolderBtn"
+                        Grid.Column="1"
+                        Classes="secondaryPillBtn"
+                        Content="Open Folder"
+                        MinHeight="30"
+                        Padding="12,5"
+                        FontSize="11.5"
+                        VerticalAlignment="Center"
+                        Click="OnOpenWorkspaceFolderClicked" />
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+
+        <!-- Version Footer -->
+        <TextBlock Text="Golem v1.0.0"
+                   FontFamily="Cascadia Mono, Consolas, monospace"
+                   FontSize="11"
+                   Foreground="#52525B"
+                   HorizontalAlignment="Center"
+                   Margin="0,4,0,0" />
+
+      </StackPanel>
+    </ScrollViewer>
+
+  </Grid>
+</UserControl>

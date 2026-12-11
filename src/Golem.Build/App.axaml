@@ -1,0 +1,613 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="DecompObserver.App"
+             RequestedThemeVariant="Dark">
+  <Application.Styles>
+    <FluentTheme />
+    <Style Selector="ComboBox.gameDropdown">
+      <Setter Property="Background" Value="#16181F" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+      <Setter Property="BorderBrush" Value="#272A35" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="11,5" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ComboBox.gameDropdown:pointerover /template/ Border#Background">
+      <Setter Property="Background" Value="#1E212B" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+    </Style>
+    <Style Selector="ComboBox.gameTitleDropdown">
+      <Setter Property="Background" Value="#16181F" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+      <Setter Property="BorderBrush" Value="#272A35" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="Width" Value="260" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="ComboBox.gameTitleDropdown:pointerover /template/ Border#Background">
+      <Setter Property="Background" Value="#1E212B" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+    </Style>
+    <Style Selector="ComboBox.gameTitleDropdown /template/ Border#PopupBorder">
+      <Setter Property="Background" Value="#16181F" />
+      <Setter Property="BorderBrush" Value="#272A35" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Width" Value="260" />
+      <Setter Property="MinWidth" Value="260" />
+      <Setter Property="MaxWidth" Value="260" />
+      <Setter Property="Padding" Value="3" />
+    </Style>
+    <Style Selector="ComboBox.gameTitleDropdown ComboBoxItem">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="9,6" />
+    </Style>
+    <Style Selector="ComboBox.gameTitleDropdown ComboBoxItem:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#222634" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="ComboBox.gameTitleDropdown ComboBoxItem:selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="#272D3E" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <!-- Header & Action Buttons (Always Dead-Center Content) -->
+    <Style Selector="Button.chromeBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#94A3B8" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="8,2" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.chromeBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#222530" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+    </Style>
+    <Style Selector="Button.closeBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#DC2626" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.topbarGearBtn">
+      <Setter Property="Width" Value="32" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Background" Value="#181A22" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+      <Setter Property="BorderBrush" Value="#2A2D39" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="16" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.topbarGearBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#242733" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.primaryPillBtn">
+      <Setter Property="Background" Value="#1D4ED8" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="14,5" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.primaryPillBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#2563EB" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.secondaryPillBtn">
+      <Setter Property="Background" Value="#181B24" />
+      <Setter Property="Foreground" Value="#E2E8F0" />
+      <Setter Property="BorderBrush" Value="#2C303D" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="12,5" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.secondaryPillBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#232734" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <!-- sheesh.gg Sidebar Navigation Styles -->
+    <Style Selector="Button.sidebarNavBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#D4D4D8" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="Margin" Value="8,2" />
+      <Setter Property="MinHeight" Value="34" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.sidebarNavBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D1F27" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.sidebarSubNavBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="8,1" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.sidebarSubNavBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D1F27" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.topbarPromptBtn">
+      <Setter Property="Background" Value="#172554" />
+      <Setter Property="Foreground" Value="#DBEAFE" />
+      <Setter Property="BorderBrush" Value="#2563EB" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="30" />
+      <Setter Property="Height" Value="30" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.topbarPromptBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1E3A8A" />
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.decompPromptBtn">
+      <Setter Property="Background" Value="#064E3B" />
+      <Setter Property="Foreground" Value="#D1FAE5" />
+      <Setter Property="BorderBrush" Value="#10B981" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="12,4" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="Height" Value="32" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.decompPromptBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#047857" />
+      <Setter Property="BorderBrush" Value="#34D399" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.sidebarMiniBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="2,8" />
+      <Setter Property="Margin" Value="6,3" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.sidebarMiniBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D1F27" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <Style Selector="Button.sidebarToggleBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="10,7" />
+      <Setter Property="MinHeight" Value="32" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.sidebarToggleBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D1F27" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+    </Style>
+
+    <Style Selector="Button.platformTabBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="10,5" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="Bold" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.platformTabBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1E212B" />
+    </Style>
+
+    <Style Selector="Button.filterBtn">
+      <Setter Property="Background" Value="#16181F" />
+      <Setter Property="Foreground" Value="#94A3B8" />
+      <Setter Property="BorderBrush" Value="#272A35" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="Padding" Value="10,3" />
+      <Setter Property="MinHeight" Value="26" />
+      <Setter Property="FontSize" Value="10.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+
+    <Style Selector="Button.stepCardBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <Style Selector="Button.tableHeaderBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="38" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.tableHeaderBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1C2130" />
+    </Style>
+    <Style Selector="Button.tableHeaderBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#23293B" />
+    </Style>
+
+    <Style Selector="Button.projectRowBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.projectRowBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.projectRowBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <Style Selector="Border.projectRowSurface">
+      <Setter Property="Background" Value="#11131B" />
+    </Style>
+    <Style Selector="Border.projectRowSurface.alt">
+      <Setter Property="Background" Value="#141722" />
+    </Style>
+    <Style Selector="Border.projectRowSurface.disconnected">
+      <Setter Property="Background" Value="#1B1115" />
+    </Style>
+    <Style Selector="Button.projectRowBtn:pointerover Border.projectRowSurface">
+      <Setter Property="Background" Value="#1B2132" />
+    </Style>
+    <Style Selector="Button.projectRowBtn:pointerover Border.projectRowSurface.disconnected">
+      <Setter Property="Background" Value="#26151C" />
+    </Style>
+    <Style Selector="Button.projectRowBtn:pressed Border.projectRowSurface">
+      <Setter Property="Background" Value="#22293E" />
+    </Style>
+
+    <Style Selector="Button.projectPortCellBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Padding" Value="12,8" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.projectPortCellBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1E2B48" />
+    </Style>
+    <Style Selector="Button.projectPortCellBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="#25365C" />
+    </Style>
+
+    <Style Selector="Button.projectCardBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.projectCardBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.projectCardBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <Style Selector="Border.projectCardSurface">
+      <Setter Property="Background" Value="#13151D" />
+      <Setter Property="BorderBrush" Value="#252834" />
+    </Style>
+    <Style Selector="Border.projectCardSurface.completed-decomp">
+      <Setter Property="BorderBrush" Value="#1E3A2F" />
+    </Style>
+    <Style Selector="Border.projectCardSurface.completed-port">
+      <Setter Property="BorderBrush" Value="#1E3A5F" />
+    </Style>
+    <Style Selector="Border.projectCardSurface.inprogress">
+      <Setter Property="Background" Value="#11131B" />
+      <Setter Property="BorderBrush" Value="#232736" />
+    </Style>
+    <Style Selector="Border.projectCardSurface.reference">
+      <Setter Property="Background" Value="#13151D" />
+      <Setter Property="BorderBrush" Value="#2E2048" />
+    </Style>
+    <Style Selector="Button.projectCardBtn:pointerover Border.projectCardSurface">
+      <Setter Property="Background" Value="#191E2C" />
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+    </Style>
+    <Style Selector="Button.projectCardBtn:pointerover Border.projectCardSurface.completed-decomp">
+      <Setter Property="Background" Value="#172125" />
+      <Setter Property="BorderBrush" Value="#10B981" />
+    </Style>
+    <Style Selector="Button.projectCardBtn:pointerover Border.projectCardSurface.completed-port">
+      <Setter Property="Background" Value="#171E2E" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+    </Style>
+    <Style Selector="Button.projectCardBtn:pointerover Border.projectCardSurface.reference">
+      <Setter Property="Background" Value="#1A1626" />
+      <Setter Property="BorderBrush" Value="#A855F7" />
+    </Style>
+    <Style Selector="Button.projectCardBtn:pressed Border.projectCardSurface">
+      <Setter Property="Background" Value="#20273A" />
+    </Style>
+
+    <Style Selector="Border.missingDepsBanner">
+      <Setter Property="Background" Value="#23190B" />
+      <Setter Property="BorderBrush" Value="#D97706" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pointerover Border.missingDepsBanner">
+      <Setter Property="Background" Value="#2D200E" />
+      <Setter Property="BorderBrush" Value="#F59E0B" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pressed Border.missingDepsBanner">
+      <Setter Property="Background" Value="#342510" />
+      <Setter Property="BorderBrush" Value="#FBBF24" />
+    </Style>
+
+    <Style Selector="Border.modalChoiceCard">
+      <Setter Property="Background" Value="#0D0F14" />
+      <Setter Property="BorderBrush" Value="#1E2230" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pointerover Border.modalChoiceCard">
+      <Setter Property="Background" Value="#151926" />
+      <Setter Property="BorderBrush" Value="#3B82F6" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pressed Border.modalChoiceCard">
+      <Setter Property="Background" Value="#1B2133" />
+      <Setter Property="BorderBrush" Value="#60A5FA" />
+    </Style>
+
+    <Style Selector="Border.guideRow">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pointerover Border.guideRow">
+      <Setter Property="Background" Value="#141824" />
+    </Style>
+    <Style Selector="Button.stepCardBtn:pressed Border.guideRow">
+      <Setter Property="Background" Value="#191F2E" />
+    </Style>
+
+    <!-- sheesh.gg Cedar-Style Settings TOC Buttons -->
+    <Style Selector="Button.settingsTocBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#A1A1AA" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Padding" Value="10,8" />
+      <Setter Property="MinHeight" Value="34" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.settingsTocBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D1F27" />
+      <Setter Property="Foreground" Value="#F4F4F5" />
+    </Style>
+    <Style Selector="Button.settingsTocBtn.active">
+      <Setter Property="Background" Value="#172544" />
+      <Setter Property="BorderBrush" Value="#2E5AA8" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.settingsTocBtn.active:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D2F57" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+
+    <!-- Game Library 2:3 Cover Card Styles -->
+    <Style Selector="Button.gameCoverCardBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+
+    <Style Selector="Border.gameCoverSurface">
+      <Setter Property="Background" Value="#131620" />
+      <Setter Property="BorderBrush" Value="#252938" />
+    </Style>
+    <Style Selector="Border.gameCoverSurface.disconnected">
+      <Setter Property="Background" Value="#1B1115" />
+      <Setter Property="BorderBrush" Value="#7F1D1D" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pointerover Border.gameCoverSurface">
+      <Setter Property="Background" Value="#1A1F2E" />
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+    </Style>
+    <Style Selector="Button.gameCoverCardBtn:pressed Border.gameCoverSurface">
+      <Setter Property="Background" Value="#202638" />
+    </Style>
+
+    <!-- Handheld "Add New Device" Dotted Card Styles -->
+    <Style Selector="Button.addDeviceCardBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.addDeviceCardBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Button.addDeviceCardBtn:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Border.addDeviceSurface">
+      <Setter Property="Background" Value="#0E111A" />
+    </Style>
+    <Style Selector="Rectangle.addDeviceDashedBorder">
+      <Setter Property="Stroke" Value="#3B4662" />
+    </Style>
+    <Style Selector="Button.addDeviceCardBtn:pointerover Border.addDeviceSurface">
+      <Setter Property="Background" Value="#151B2B" />
+    </Style>
+    <Style Selector="Button.addDeviceCardBtn:pointerover Rectangle.addDeviceDashedBorder">
+      <Setter Property="Stroke" Value="#38BDF8" />
+    </Style>
+    <Style Selector="Button.addDeviceCardBtn:pressed Border.addDeviceSurface">
+      <Setter Property="Background" Value="#1B2236" />
+    </Style>
+    <Style Selector="Button.addDeviceCardBtn:pressed Rectangle.addDeviceDashedBorder">
+      <Setter Property="Stroke" Value="#60A5FA" />
+    </Style>
+
+    <!-- Game Detail 4-Tab Bar Styles -->
+    <Style Selector="Button.gameDetailTabBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#94A3B8" />
+      <Setter Property="BorderThickness" Value="0,0,0,2" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="CornerRadius" Value="0" />
+      <Setter Property="Padding" Value="14,9" />
+      <Setter Property="MinHeight" Value="38" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.gameDetailTabBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1A1E2B" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+    </Style>
+    <Style Selector="Button.gameDetailTabBtn.active">
+      <Setter Property="Foreground" Value="#FFFFFF" />
+      <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+  </Application.Styles>
+</Application>

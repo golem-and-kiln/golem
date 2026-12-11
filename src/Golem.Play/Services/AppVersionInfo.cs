@@ -20,7 +20,7 @@ public static class AppVersionInfo
                 {
                     if (string.IsNullOrWhiteSpace(parsed.Version))
                     {
-                        parsed.Version = ReadAssemblyMetadata("GolemPlayVersion") ?? "0.1.7-beta";
+                        parsed.Version = ReadAssemblyMetadata("GolemPlayVersion") ?? "0.1.13-beta";
                     }
                     return parsed;
                 }
@@ -42,7 +42,7 @@ public static class AppVersionInfo
 
         return new LocalBuildInfo
         {
-            Version = !string.IsNullOrWhiteSpace(metaVer) ? metaVer : (!string.IsNullOrWhiteSpace(infoVer) ? infoVer : "0.1.7-beta"),
+            Version = !string.IsNullOrWhiteSpace(metaVer) ? metaVer : (!string.IsNullOrWhiteSpace(infoVer) ? infoVer : "0.1.13-beta"),
             BuildId = !string.IsNullOrWhiteSpace(metaBuild) ? metaBuild : "dev",
             BuildUtc = "",
             Tag = "golem-play-v0.1.0-beta"

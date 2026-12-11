@@ -9,12 +9,23 @@ public sealed class GolemSyncClient : IDisposable
 {
     private readonly HttpClient _http;
 
+    public string? AuthToken { get; set; }
+
     public GolemSyncClient()
     {
         _http = new HttpClient
         {
             Timeout = TimeSpan.FromMinutes(30)
         };
+    }
+
+    private void ApplyAuth(HttpRequestMessage req, string? authTokenOverride = null)
+    {
+        string? token = !string.IsNullOrWhiteSpace(authTokenOverride) ? authTokenOverride : AuthToken;
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            req.Headers.TryAddWithoutValidation("X-Golem-Pair-Token", token.Trim());
+        }
     }
 
     private static string BuildBaseUrl(string host, int port)
@@ -44,10 +55,12 @@ public sealed class GolemSyncClient : IDisposable
         return info;
     }
 
-    public async Task<List<InstalledGameState>> GetRemoteGamesAsync(string host, int port, CancellationToken ct = default)
+    public async Task<List<InstalledGameState>> GetRemoteGamesAsync(string host, int port, CancellationToken ct = default, string? authToken = null)
     {
         string url = $"{BuildBaseUrl(host, port)}/api/games";
-        using HttpResponseMessage resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(req, authToken);
+        using HttpResponseMessage resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         return await JsonSerializer.DeserializeAsync<List<InstalledGameState>>(stream, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false) ?? [];
@@ -60,7 +73,8 @@ public sealed class GolemSyncClient : IDisposable
         string platform,
         IProgress<TransferProgress>? progress = null,
         string? gameId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? authToken = null)
     {
         if (!File.Exists(romPath))
             throw new FileNotFoundException("ROM file not found.", romPath);
@@ -79,9 +93,11 @@ public sealed class GolemSyncClient : IDisposable
             Sha256 = sha256,
             SizeBytes = size
         };
-        using (var content = new StringContent(JsonSerializer.Serialize(checkReq, GolemSyncDefaults.JsonOptions), Encoding.UTF8, "application/json"))
-        using (HttpResponseMessage checkResp = await _http.PostAsync(checkUrl, content, ct).ConfigureAwait(false))
+        using (var checkHttpReq = new HttpRequestMessage(HttpMethod.Post, checkUrl))
         {
+            ApplyAuth(checkHttpReq, authToken);
+            checkHttpReq.Content = new StringContent(JsonSerializer.Serialize(checkReq, GolemSyncDefaults.JsonOptions), Encoding.UTF8, "application/json");
+            using HttpResponseMessage checkResp = await _http.SendAsync(checkHttpReq, ct).ConfigureAwait(false);
             checkResp.EnsureSuccessStatusCode();
             await using Stream cs = await checkResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             RomCheckResponse? result = await JsonSerializer.DeserializeAsync<RomCheckResponse>(cs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
@@ -94,6 +110,7 @@ public sealed class GolemSyncClient : IDisposable
 
         string pushUrl = $"{BuildBaseUrl(host, port)}/api/roms";
         using var req = new HttpRequestMessage(HttpMethod.Post, pushUrl);
+        ApplyAuth(req, authToken);
         req.Headers.Add("X-Golem-Filename", WebUtility.UrlEncode(fileName));
         req.Headers.Add("X-Golem-Sha256", sha256);
         req.Headers.Add("X-Golem-Platform", platform);
@@ -117,13 +134,15 @@ public sealed class GolemSyncClient : IDisposable
         int port,
         string rcZipPath,
         IProgress<TransferProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? authToken = null)
     {
         string fileName = Path.GetFileName(rcZipPath);
         long size = new FileInfo(rcZipPath).Length;
         string url = $"{BuildBaseUrl(host, port)}/api/releases";
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        ApplyAuth(req, authToken);
         await using var fs = new FileStream(rcZipPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 128, useAsync: true);
         req.Content = new ProgressStreamContent(fs, "Uploading RC Build", fileName, size, progress);
 
@@ -139,13 +158,15 @@ public sealed class GolemSyncClient : IDisposable
         string gameId,
         string saveZipPath,
         IProgress<TransferProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? authToken = null)
     {
         string fileName = Path.GetFileName(saveZipPath);
         long size = new FileInfo(saveZipPath).Length;
         string url = $"{BuildBaseUrl(host, port)}/api/saves/{Uri.EscapeDataString(gameId)}";
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        ApplyAuth(req, authToken);
         await using var fs = new FileStream(saveZipPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, useAsync: true);
         req.Content = new ProgressStreamContent(fs, "Syncing Saves", fileName, size, progress);
 
@@ -160,10 +181,13 @@ public sealed class GolemSyncClient : IDisposable
         int port,
         string gameId,
         string destZipPath,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? authToken = null)
     {
         string url = $"{BuildBaseUrl(host, port)}/api/saves/{Uri.EscapeDataString(gameId)}";
-        using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(req, authToken);
+        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
         string? parent = Path.GetDirectoryName(destZipPath);
@@ -175,23 +199,27 @@ public sealed class GolemSyncClient : IDisposable
         return destZipPath;
     }
 
-    public async Task<List<CatalogGameItem>> GetBuildCatalogAsync(string host, int port, CancellationToken ct = default)
+    public async Task<List<CatalogGameItem>> GetBuildCatalogAsync(string host, int port, CancellationToken ct = default, string? authToken = null)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
         string url = $"{BuildBaseUrl(host, port)}/api/catalog";
-        using HttpResponseMessage resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(req, authToken);
+        using HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         await using Stream stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
         return await JsonSerializer.DeserializeAsync<List<CatalogGameItem>>(stream, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false) ?? [];
     }
 
-    public async Task<(byte[] Bytes, string Ext)?> DownloadArtworkAsync(string host, int port, string gameId, string kind, CancellationToken ct = default)
+    public async Task<(byte[] Bytes, string Ext)?> DownloadArtworkAsync(string host, int port, string gameId, string kind, CancellationToken ct = default, string? authToken = null)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
         string url = $"{BuildBaseUrl(host, port)}/api/artwork/{Uri.EscapeDataString(gameId)}/{Uri.EscapeDataString(kind)}";
-        using HttpResponseMessage resp = await _http.GetAsync(url, timeoutCts.Token).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(req, authToken);
+        using HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound) return null;
         resp.EnsureSuccessStatusCode();
         string? mediaType = resp.Content.Headers.ContentType?.MediaType;
@@ -211,10 +239,13 @@ public sealed class GolemSyncClient : IDisposable
         string gameId,
         string destZipPath,
         IProgress<TransferProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? authToken = null)
     {
         string url = $"{BuildBaseUrl(host, port)}/api/download/rc/{Uri.EscapeDataString(gameId)}";
-        using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(req, authToken);
+        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
         long total = resp.Content.Headers.ContentLength ?? 0;
@@ -233,10 +264,13 @@ public sealed class GolemSyncClient : IDisposable
         string gameId,
         string destDir,
         IProgress<TransferProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? authToken = null)
     {
         string url = $"{BuildBaseUrl(host, port)}/api/download/rom/{Uri.EscapeDataString(gameId)}";
-        using HttpResponseMessage resp = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(req, authToken);
+        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
 
         string fileName = WebUtility.UrlDecode(resp.Headers.TryGetValues("X-Golem-Filename", out var fVals) ? fVals.FirstOrDefault() ?? $"{gameId}.bin" : $"{gameId}.bin");
@@ -287,13 +321,15 @@ public sealed class GolemSyncClient : IDisposable
         string gameTitle,
         string zipPath,
         IProgress<TransferProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? authToken = null)
     {
         string fileName = Path.GetFileName(zipPath);
         long size = new FileInfo(zipPath).Length;
         string url = $"{BuildBaseUrl(host, port)}/api/bug-bundles";
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        ApplyAuth(req, authToken);
         req.Headers.Add("X-Golem-Game-Id", gameId);
         req.Headers.Add("X-Golem-Game-Title", WebUtility.UrlEncode(gameTitle));
         req.Headers.Add("X-Golem-FileName", WebUtility.UrlEncode(fileName));
@@ -307,17 +343,19 @@ public sealed class GolemSyncClient : IDisposable
         return await JsonSerializer.DeserializeAsync<BugBundleUploadResult>(rs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
     }
 
-    public async Task PushCatalogAsync(string host, int port, CatalogPushEnvelope envelope, CancellationToken ct = default)
+    public async Task PushCatalogAsync(string host, int port, CatalogPushEnvelope envelope, CancellationToken ct = default, string? authToken = null)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
         string url = $"{BuildBaseUrl(host, port)}/api/catalog-push";
-        using var content = new StringContent(JsonSerializer.Serialize(envelope, GolemSyncDefaults.CompactJsonOptions), Encoding.UTF8, "application/json");
-        using HttpResponseMessage resp = await _http.PostAsync(url, content, timeoutCts.Token).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        ApplyAuth(req, authToken);
+        req.Content = new StringContent(JsonSerializer.Serialize(envelope, GolemSyncDefaults.CompactJsonOptions), Encoding.UTF8, "application/json");
+        using HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
     }
 
-    public async Task PushArtworkAsync(string host, int port, string gameId, string kind, string filePath, CancellationToken ct = default)
+    public async Task PushArtworkAsync(string host, int port, string gameId, string kind, string filePath, CancellationToken ct = default, string? authToken = null)
     {
         if (!File.Exists(filePath)) return;
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -334,6 +372,7 @@ public sealed class GolemSyncClient : IDisposable
 
         byte[] bytes = await File.ReadAllBytesAsync(filePath, timeoutCts.Token).ConfigureAwait(false);
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        ApplyAuth(req, authToken);
         req.Headers.Add("X-Golem-Ext", ext);
         req.Content = new ByteArrayContent(bytes);
         req.Content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
@@ -352,14 +391,77 @@ public sealed class GolemSyncClient : IDisposable
         return await JsonSerializer.DeserializeAsync<List<HandheldPendingRequest>>(stream, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false) ?? [];
     }
 
-    public async Task SendTransferStatusAsync(string host, int port, HandheldTransferStatusUpdate update, CancellationToken ct = default)
+    public async Task SendTransferStatusAsync(string host, int port, HandheldTransferStatusUpdate update, CancellationToken ct = default, string? authToken = null)
     {
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
             string url = $"{BuildBaseUrl(host, port)}/api/transfer-status";
-            using var content = new StringContent(JsonSerializer.Serialize(update, GolemSyncDefaults.CompactJsonOptions), Encoding.UTF8, "application/json");
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            ApplyAuth(req, authToken);
+            req.Content = new StringContent(JsonSerializer.Serialize(update, GolemSyncDefaults.CompactJsonOptions), Encoding.UTF8, "application/json");
+            using HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    public async Task<PairConfirmResponse> PairWithBuildAsync(string host, int port, PairConfirmRequest request, CancellationToken ct = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        string url = $"{BuildBaseUrl(host, port)}/api/pair";
+        using var content = new StringContent(JsonSerializer.Serialize(request, GolemSyncDefaults.JsonOptions), Encoding.UTF8, "application/json");
+        using HttpResponseMessage resp = await _http.PostAsync(url, content, timeoutCts.Token).ConfigureAwait(false);
+        string json = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                PairConfirmResponse? parsed = JsonSerializer.Deserialize<PairConfirmResponse>(json, GolemSyncDefaults.JsonOptions);
+                if (parsed is not null) return parsed;
+            }
+            catch
+            {
+            }
+        }
+        resp.EnsureSuccessStatusCode();
+        return new PairConfirmResponse { Success = false, Message = "Empty pairing response." };
+    }
+
+    public async Task<DeviceLinkResponse> LinkPlayDeviceAsync(string host, int port, DeviceLinkRequest request, CancellationToken ct = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        string url = $"{BuildBaseUrl(host, port)}/api/pair-complete";
+        using var content = new StringContent(JsonSerializer.Serialize(request, GolemSyncDefaults.JsonOptions), Encoding.UTF8, "application/json");
+        using HttpResponseMessage resp = await _http.PostAsync(url, content, timeoutCts.Token).ConfigureAwait(false);
+        string json = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                DeviceLinkResponse? parsed = JsonSerializer.Deserialize<DeviceLinkResponse>(json, GolemSyncDefaults.JsonOptions);
+                if (parsed is not null) return parsed;
+            }
+            catch
+            {
+            }
+        }
+        resp.EnsureSuccessStatusCode();
+        return new DeviceLinkResponse { Success = false, Message = "Empty device link response." };
+    }
+
+    public async Task SendPairResultAsync(string host, int port, PairConfirmResponse response, CancellationToken ct = default)
+    {
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
+            string url = $"{BuildBaseUrl(host, port)}/api/pair-result";
+            using var content = new StringContent(JsonSerializer.Serialize(response, GolemSyncDefaults.CompactJsonOptions), Encoding.UTF8, "application/json");
             using HttpResponseMessage resp = await _http.PostAsync(url, content, timeoutCts.Token).ConfigureAwait(false);
         }
         catch

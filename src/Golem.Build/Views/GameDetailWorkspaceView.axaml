@@ -1,0 +1,905 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="using:DecompObserver.Views"
+             x:Class="DecompObserver.Views.GameDetailWorkspaceView">
+  <Panel>
+    <Grid RowDefinitions="Auto,*">
+
+      <!-- Row 0: Compact Game Banner + 3-Tab Strip (Info | Decomp | PC Port) -->
+      <Border Grid.Row="0"
+              Background="#13151D"
+              BorderBrush="#252834"
+              BorderThickness="1"
+              CornerRadius="10"
+              ClipToBounds="True"
+              Margin="0,0,0,10">
+        <Panel>
+          <!-- Optional Hero Banner Backdrop -->
+          <Image x:Name="HeroBannerImage"
+                 IsVisible="False"
+                 Stretch="UniformToFill"
+                 Opacity="0.22"
+                 MaxHeight="138"
+                 HorizontalAlignment="Stretch"
+                 VerticalAlignment="Center" />
+          <Border IsHitTestVisible="False">
+            <Border.Background>
+              <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
+                <GradientStop Color="#9913151D" Offset="0.0" />
+                <GradientStop Color="#F013151D" Offset="0.72" />
+                <GradientStop Color="#FA13151D" Offset="1.0" />
+              </LinearGradientBrush>
+            </Border.Background>
+          </Border>
+
+          <StackPanel Spacing="0">
+            <!-- Game Header Row -->
+            <Grid ColumnDefinitions="Auto,*,Auto" Margin="14,11,14,10">
+              <!-- Mini 2:3 Cover Thumbnail (38x57 = exact 2:3) -->
+              <Border x:Name="MiniCoverHost"
+                      Grid.Column="0"
+                      Width="38"
+                      Height="57"
+                      Background="#0D1018"
+                      BorderBrush="#2C3244"
+                      BorderThickness="1"
+                      CornerRadius="5"
+                      ClipToBounds="True"
+                      Margin="0,0,12,0"
+                      VerticalAlignment="Center">
+                <Panel>
+                  <Border x:Name="MiniCoverFallback" Background="#161B29">
+                    <TextBlock x:Name="MiniCoverFallbackText"
+                               Text="G"
+                               FontSize="13"
+                               FontWeight="ExtraBold"
+                               Foreground="#94A3B8"
+                               HorizontalAlignment="Center"
+                               VerticalAlignment="Center" />
+                  </Border>
+                  <Image x:Name="MiniCoverImage"
+                         IsVisible="False"
+                         Stretch="UniformToFill"
+                         RenderOptions.BitmapInterpolationMode="HighQuality" />
+                </Panel>
+              </Border>
+
+              <!-- Title + Platform + Release/Dev Subtitle -->
+              <StackPanel Grid.Column="1" Spacing="4" VerticalAlignment="Center" Margin="0,0,12,0">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                  <TextBlock x:Name="GameTitleText"
+                             Text="Game Title"
+                             FontSize="17"
+                             FontWeight="Bold"
+                             Foreground="#F8FAFC"
+                             TextTrimming="CharacterEllipsis"
+                             VerticalAlignment="Center" />
+                  <Border x:Name="PlatformBadgeBorder"
+                          Background="#172033"
+                          BorderBrush="#3B82F6"
+                          BorderThickness="1"
+                          CornerRadius="4"
+                          Padding="7,1.5"
+                          VerticalAlignment="Center">
+                    <TextBlock x:Name="PlatformBadgeText"
+                               Text="N64"
+                               FontSize="9.5"
+                               FontWeight="ExtraBold"
+                               Foreground="#F8FAFC"
+                               LetterSpacing="0.5" />
+                  </Border>
+                  <Border x:Name="PublishedGithubBadge"
+                          IsVisible="False"
+                          Background="#064E3B"
+                          BorderBrush="#10B981"
+                          BorderThickness="1"
+                          CornerRadius="4"
+                          Padding="7,1.5"
+                          VerticalAlignment="Center">
+                    <TextBlock Text="Published on GitHub"
+                               FontSize="9.5"
+                               FontWeight="ExtraBold"
+                               Foreground="#6EE7B7"
+                               LetterSpacing="0.4" />
+                  </Border>
+                </StackPanel>
+                <TextBlock x:Name="HeaderMetaSubtitleText"
+                           Text=""
+                           FontSize="11.5"
+                           Foreground="#94A3B8"
+                           TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+
+              <!-- Header Right: Context-Sensitive Primary Action Button -->
+              <StackPanel Grid.Column="2"
+                          Orientation="Horizontal"
+                          Spacing="10"
+                          HorizontalAlignment="Right"
+                          VerticalAlignment="Top">
+                <TextBlock x:Name="HeaderQuickStatusText"
+                           Text=""
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Foreground="#6EE7B7"
+                           VerticalAlignment="Center" />
+                <Button x:Name="HeaderPrimaryActionBtn"
+                        Classes="primaryPillBtn"
+                        IsVisible="False"
+                        MinHeight="32"
+                        Padding="14,6"
+                        FontSize="12"
+                        FontWeight="SemiBold"
+                        Content="Launch Game"
+                        Click="OnHeaderPrimaryActionClicked" />
+              </StackPanel>
+            </Grid>
+
+            <Border Height="1" Background="#242836" />
+
+            <!-- Strictly Ordered 3-Tab Bar: Info | Decomp | PC Port -->
+            <StackPanel x:Name="GameTabsBar"
+                        Orientation="Horizontal"
+                        Spacing="2"
+                        Margin="10,0,10,0">
+              <Button x:Name="TabInfoBtn"
+                      Classes="gameDetailTabBtn active"
+                      Tag="info"
+                      Click="OnGameTabClicked">
+                <TextBlock Text="Info" VerticalAlignment="Center" />
+              </Button>
+
+              <Button x:Name="TabDecompBtn"
+                      Classes="gameDetailTabBtn"
+                      Tag="decomp"
+                      Click="OnGameTabClicked">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Text="Decomp" VerticalAlignment="Center" />
+                  <Border x:Name="TabDecompBadge"
+                          IsVisible="False"
+                          Background="#0B291E"
+                          BorderBrush="#10B981"
+                          BorderThickness="1"
+                          CornerRadius="4"
+                          Padding="5,1"
+                          VerticalAlignment="Center">
+                    <TextBlock x:Name="TabDecompBadgeText"
+                               Text="0%"
+                               FontSize="10"
+                               FontWeight="Bold"
+                               Foreground="#34D399" />
+                  </Border>
+                </StackPanel>
+              </Button>
+
+              <Button x:Name="TabPcPortBtn"
+                      Classes="gameDetailTabBtn"
+                      Tag="pcport"
+                      Click="OnGameTabClicked">
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBlock Text="PC Port" VerticalAlignment="Center" />
+                  <Border x:Name="TabPcPortBadge"
+                          IsVisible="False"
+                          Background="#111D35"
+                          BorderBrush="#3B82F6"
+                          BorderThickness="1"
+                          CornerRadius="4"
+                          Padding="5,1"
+                          VerticalAlignment="Center">
+                    <TextBlock x:Name="TabPcPortBadgeText"
+                               Text="0%"
+                               FontSize="10"
+                               FontWeight="Bold"
+                               Foreground="#60A5FA" />
+                  </Border>
+                </StackPanel>
+              </Button>
+            </StackPanel>
+          </StackPanel>
+        </Panel>
+      </Border>
+
+      <!-- Row 1: Tab Content Host -->
+      <Panel Grid.Row="1">
+
+        <!-- Tab 1: Info (Cover Art + Editable Metadata + Quick Overview) -->
+        <ScrollViewer x:Name="InfoTabPanel"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+          <Grid ColumnDefinitions="234,18,*" Margin="0,2,0,18">
+
+            <!-- Left Column: 2:3 Cover Art + Art Controls + Workspace Summary -->
+            <StackPanel Grid.Column="0" Spacing="12">
+              <Border Background="#13151D"
+                      BorderBrush="#252834"
+                      BorderThickness="1"
+                      CornerRadius="10"
+                      Padding="11">
+                <StackPanel Spacing="10">
+                  <!-- Strict 2:3 Cover Preview (210x315 = exact 2:3) -->
+                  <Border x:Name="InfoCoverHost"
+                          Width="210"
+                          Height="315"
+                          Background="#0D1018"
+                          BorderBrush="#2C3244"
+                          BorderThickness="1"
+                          CornerRadius="8"
+                          ClipToBounds="True"
+                          HorizontalAlignment="Center">
+                    <Panel>
+                      <Border x:Name="InfoCoverFallback">
+                        <StackPanel VerticalAlignment="Center"
+                                    HorizontalAlignment="Center"
+                                    Margin="16"
+                                    Spacing="10">
+                          <TextBlock x:Name="InfoCoverFallbackText"
+                                     Text="NO COVER"
+                                     FontSize="12"
+                                     FontWeight="Bold"
+                                     Foreground="#64748B"
+                                     HorizontalAlignment="Center" />
+                          <TextBlock Text="2:3 Aspect Ratio (600×900)"
+                                     FontSize="10.5"
+                                     Foreground="#475569"
+                                     TextAlignment="Center" />
+                        </StackPanel>
+                      </Border>
+                      <Image x:Name="InfoCoverImage"
+                             IsVisible="False"
+                             Stretch="UniformToFill"
+                             RenderOptions.BitmapInterpolationMode="HighQuality" />
+                      <Border x:Name="InfoCustomCoverBadge"
+                              IsVisible="False"
+                              Background="#CC0B0E15"
+                              BorderBrush="#38BDF8"
+                              BorderThickness="1"
+                              CornerRadius="4"
+                              Padding="6,2"
+                              Margin="8"
+                              HorizontalAlignment="Right"
+                              VerticalAlignment="Bottom">
+                        <TextBlock Text="CUSTOM"
+                                   FontSize="9"
+                                   FontWeight="Bold"
+                                   Foreground="#7DD3FC" />
+                      </Border>
+                    </Panel>
+                  </Border>
+
+                  <StackPanel Spacing="6">
+                    <Button x:Name="UploadCoverBtn"
+                            Classes="secondaryPillBtn"
+                            Content="Upload Custom Cover…"
+                            HorizontalAlignment="Stretch"
+                            MinHeight="30"
+                            Click="OnUploadCustomCoverClicked" />
+                    <Button x:Name="PickSgdbCoverBtn"
+                            Classes="secondaryPillBtn"
+                            Content="Choose Cover from SGDB…"
+                            HorizontalAlignment="Stretch"
+                            MinHeight="30"
+                            Click="OnOpenCoverPickerClicked" />
+                    <Button x:Name="ClearInfoBtn"
+                            Classes="secondaryPillBtn"
+                            BorderBrush="#7F1D1D"
+                            Foreground="#FCA5A5"
+                            Content="Clear Info"
+                            HorizontalAlignment="Stretch"
+                            MinHeight="28"
+                            ToolTip.Tip="Clear cover, hero banner, and all metadata — stays cleared unless you manually scrape again"
+                            Click="OnClearInfoClicked" />
+                  </StackPanel>
+
+                  <TextBlock x:Name="InfoScrapeStatusText"
+                             IsVisible="False"
+                             Text=""
+                             FontSize="11"
+                             Foreground="#CBD5E1"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </Border>
+            </StackPanel>
+
+            <!-- Right Column: Editable Game Metadata Form + Published Workspace Card -->
+            <StackPanel Grid.Column="2" Spacing="14" VerticalAlignment="Top">
+            <Border Background="#13151D"
+                    BorderBrush="#252834"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="18,16">
+              <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Grid.Column="0"
+                             Text="GAME METADATA"
+                             FontSize="11"
+                             FontWeight="Bold"
+                             LetterSpacing="0.8"
+                             Foreground="#38BDF8"
+                             VerticalAlignment="Center" />
+                  <TextBlock x:Name="MetadataSaveStatusText"
+                             Grid.Column="1"
+                             Text=""
+                             FontSize="11.5"
+                             FontWeight="SemiBold"
+                             Foreground="#6EE7B7"
+                             VerticalAlignment="Center" />
+                </Grid>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Display Title" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                  <TextBox x:Name="MetaDisplayTitleBox"
+                           Background="#0D0F14"
+                           Foreground="#F8FAFC"
+                           BorderBrush="#272A35"
+                           CornerRadius="6"
+                           FontSize="12.5"
+                           Padding="10,7" />
+                </StackPanel>
+
+                <Grid ColumnDefinitions="*,12,*">
+                  <StackPanel Grid.Column="0" Spacing="4">
+                    <TextBlock Text="Release Date / Year" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                    <TextBox x:Name="MetaReleaseDateBox"
+                             Watermark="e.g. 2000-10-17 or 2000"
+                             Background="#0D0F14"
+                             Foreground="#F8FAFC"
+                             BorderBrush="#272A35"
+                             CornerRadius="6"
+                             FontSize="12"
+                             Padding="10,7" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Spacing="4">
+                    <TextBlock Text="Platform" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                    <TextBox x:Name="MetaPlatformBox"
+                             Watermark="e.g. Nintendo 64"
+                             Background="#0D0F14"
+                             Foreground="#F8FAFC"
+                             BorderBrush="#272A35"
+                             CornerRadius="6"
+                             FontSize="12"
+                             Padding="10,7" />
+                  </StackPanel>
+                </Grid>
+
+                <Grid ColumnDefinitions="*,12,*">
+                  <StackPanel Grid.Column="0" Spacing="4">
+                    <TextBlock Text="Developer" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                    <TextBox x:Name="MetaDeveloperBox"
+                             Watermark="e.g. Eurocom"
+                             Background="#0D0F14"
+                             Foreground="#F8FAFC"
+                             BorderBrush="#272A35"
+                             CornerRadius="6"
+                             FontSize="12"
+                             Padding="10,7" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Spacing="4">
+                    <TextBlock Text="Publisher" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                    <TextBox x:Name="MetaPublisherBox"
+                             Watermark="e.g. Electronic Arts"
+                             Background="#0D0F14"
+                             Foreground="#F8FAFC"
+                             BorderBrush="#272A35"
+                             CornerRadius="6"
+                             FontSize="12"
+                             Padding="10,7" />
+                  </StackPanel>
+                </Grid>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Genre(s)" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                  <TextBox x:Name="MetaGenreBox"
+                           Watermark="e.g. First-person shooter, Action-adventure"
+                           Background="#0D0F14"
+                           Foreground="#F8FAFC"
+                           BorderBrush="#272A35"
+                           CornerRadius="6"
+                           FontSize="12"
+                           Padding="10,7" />
+                </StackPanel>
+
+                <StackPanel Spacing="4">
+                  <TextBlock Text="Summary / Description" FontSize="11.5" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                  <TextBox x:Name="MetaSummaryBox"
+                           AcceptsReturn="True"
+                           TextWrapping="Wrap"
+                           MinHeight="110"
+                           MaxHeight="220"
+                           Watermark="Game synopsis or overview…"
+                           Background="#0D0F14"
+                           Foreground="#E2E8F0"
+                           BorderBrush="#272A35"
+                           CornerRadius="6"
+                           FontSize="12"
+                           Padding="10,8" />
+                </StackPanel>
+
+                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4,0,0">
+                  <Button x:Name="OpenWikipediaBtn"
+                          Grid.Column="0"
+                          Classes="secondaryPillBtn"
+                          Content="Open Wikipedia ↗"
+                          IsVisible="False"
+                          MinHeight="32"
+                          Click="OnOpenWikipediaClicked" />
+                  <Button x:Name="SaveMetadataBtn"
+                          Grid.Column="2"
+                          Classes="primaryPillBtn"
+                          Content="Save Metadata"
+                          MinHeight="32"
+                          Padding="18,6"
+                          Click="OnSaveMetadataClicked" />
+                </Grid>
+              </StackPanel>
+            </Border>
+
+            <!-- Unified Published Workspace Card (shown when game has Published/<repo>-golem/) -->
+            <Border x:Name="PublishedRepoPanel"
+                    IsVisible="False"
+                    Background="#101816"
+                    BorderBrush="#059669"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="18,14">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Grid.Column="0"
+                             Text="PUBLISHED ON GITHUB (UNIFIED WORKSPACE)"
+                             FontSize="11"
+                             FontWeight="Bold"
+                             LetterSpacing="0.8"
+                             Foreground="#34D399"
+                             VerticalAlignment="Center" />
+                  <TextBlock x:Name="PublishedRepoSyncStatusText"
+                             Grid.Column="1"
+                             Text=""
+                             FontSize="11.5"
+                             FontWeight="SemiBold"
+                             Foreground="#6EE7B7"
+                             VerticalAlignment="Center" />
+                </Grid>
+
+                <TextBlock x:Name="PublishedRepoUrlText"
+                           Text=""
+                           FontSize="12.5"
+                           FontWeight="SemiBold"
+                           Foreground="#F8FAFC"
+                           TextWrapping="Wrap" />
+
+                <TextBlock x:Name="PublishedFolderPathText"
+                           Text=""
+                           FontFamily="Cascadia Mono, Consolas, monospace"
+                           FontSize="11.5"
+                           Foreground="#CBD5E1"
+                           TextWrapping="Wrap" />
+
+                <TextBlock x:Name="PublishedForkNoteText"
+                           IsVisible="False"
+                           Text=""
+                           FontSize="11.5"
+                           Foreground="#FCD34D"
+                           TextWrapping="Wrap" />
+
+                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
+                  <Button x:Name="OpenPublishedFolderBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Open Published Folder"
+                          MinHeight="30"
+                          Click="OnOpenPublishedFolderClicked" />
+                  <Button x:Name="SyncPublishedWorkspaceBtn"
+                          Classes="primaryPillBtn"
+                          Background="#047857"
+                          BorderBrush="#10B981"
+                          Content="Sync Decomp + PC Port"
+                          MinHeight="30"
+                          Click="OnSyncPublishedWorkspaceClicked" />
+                  <Button x:Name="OpenPublishedGitHubBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Open on GitHub ↗"
+                          MinHeight="30"
+                          Click="OnOpenPublishedGitHubClicked" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            </StackPanel>
+
+          </Grid>
+        </ScrollViewer>
+
+        <!-- Tab 2: Decomp -->
+        <Panel x:Name="DecompTabPanel" IsVisible="False">
+          <ContentControl x:Name="PlatformViewHost" />
+          <Grid x:Name="SourceLeakPanel"
+                IsVisible="False"
+                RowDefinitions="Auto,*"
+                Margin="0,2,0,4">
+            <Border Grid.Row="0"
+                    Background="#13151D"
+                    BorderBrush="#252834"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="16,13">
+              <Grid ColumnDefinitions="*,Auto">
+                <StackPanel Grid.Column="0" Spacing="6" Margin="0,0,14,0">
+                  <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="#064E3B"
+                            BorderBrush="#10B981"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="7,2"
+                            Margin="0,0,9,0"
+                            VerticalAlignment="Center">
+                      <TextBlock Text="SOURCE LEAK"
+                                 FontSize="10"
+                                 FontWeight="Bold"
+                                 Foreground="#6EE7B7" />
+                    </Border>
+                    <TextBlock x:Name="SourceLeakTitleText"
+                               Text="Source Reference"
+                               FontSize="16"
+                               FontWeight="Bold"
+                               Foreground="#F8FAFC"
+                               VerticalAlignment="Center"
+                               Margin="0,0,9,0" />
+                    <Border Background="#181B26"
+                            BorderBrush="#2D3244"
+                            BorderThickness="1"
+                            CornerRadius="5"
+                            Padding="7,2"
+                            VerticalAlignment="Center">
+                      <TextBlock Text="Read-Only Reference"
+                                 FontSize="10"
+                                 Foreground="#94A3B8" />
+                    </Border>
+                  </WrapPanel>
+                  <TextBlock x:Name="SourceLeakSummaryText"
+                             Text="Full reference source available — no decompilation needed."
+                             FontSize="12"
+                             Foreground="#94A3B8"
+                             TextWrapping="Wrap" />
+                  <TextBlock x:Name="SourceLeakPathText"
+                             Text=""
+                             FontFamily="Cascadia Mono, Consolas, monospace"
+                             FontSize="10.5"
+                             Foreground="#64748B"
+                             TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            Spacing="8"
+                            VerticalAlignment="Center">
+                  <Button x:Name="SourceLeakOpenExplorerBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Open in Explorer"
+                          MinHeight="30"
+                          Padding="11,4"
+                          FontSize="11.5"
+                          Click="OnSourceLeakOpenExplorerClicked" />
+                  <Button x:Name="SourceLeakCopyPathBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Copy Path"
+                          MinHeight="30"
+                          Padding="11,4"
+                          FontSize="11.5"
+                          Click="OnSourceLeakCopyPathClicked" />
+                  <Button x:Name="SourceLeakOpenRefBtn"
+                          Classes="primaryPillBtn"
+                          Content="Reference Appraisal →"
+                          MinHeight="30"
+                          Padding="12,4"
+                          FontSize="11.5"
+                          Click="OnSourceLeakOpenReferenceClicked" />
+                </StackPanel>
+              </Grid>
+            </Border>
+
+            <Grid Grid.Row="1"
+                  ColumnDefinitions="320,12,*"
+                  Margin="0,12,0,0">
+              <Border Grid.Column="0"
+                      Background="#13151D"
+                      BorderBrush="#252834"
+                      BorderThickness="1"
+                      CornerRadius="10"
+                      Padding="10">
+                <Grid RowDefinitions="Auto,Auto,*">
+                  <Grid Grid.Row="0"
+                        ColumnDefinitions="Auto,*"
+                        Margin="0,0,0,8">
+                    <Button x:Name="SourceLeakUpBtn"
+                            Grid.Column="0"
+                            Classes="secondaryPillBtn"
+                            Content="↑ Up"
+                            MinHeight="26"
+                            Padding="8,2"
+                            FontSize="11"
+                            Margin="0,0,8,0"
+                            Click="OnSourceLeakUpClicked" />
+                    <TextBlock x:Name="SourceLeakCurrentRelText"
+                               Grid.Column="1"
+                               Text="/"
+                               FontFamily="Cascadia Mono, Consolas, monospace"
+                               FontSize="11"
+                               Foreground="#CBD5E1"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                  </Grid>
+
+                  <TextBox x:Name="SourceLeakSearchBox"
+                           Grid.Row="1"
+                           Watermark="Filter folder or search files…"
+                           Background="#0B0D14"
+                           BorderBrush="#272A35"
+                           CornerRadius="6"
+                           FontSize="11.5"
+                           Padding="9,6"
+                           Margin="0,0,0,8"
+                           TextChanged="OnSourceLeakSearchChanged" />
+
+                  <ScrollViewer Grid.Row="2"
+                                VerticalScrollBarVisibility="Auto"
+                                HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="SourceLeakListPanel" Spacing="2" />
+                  </ScrollViewer>
+                </Grid>
+              </Border>
+
+              <Border Grid.Column="2"
+                      Background="#13151D"
+                      BorderBrush="#252834"
+                      BorderThickness="1"
+                      CornerRadius="10"
+                      Padding="12">
+                <Grid RowDefinitions="Auto,Auto,*">
+                  <Grid Grid.Row="0"
+                        ColumnDefinitions="*,Auto"
+                        Margin="0,0,0,8">
+                    <StackPanel Grid.Column="0" Spacing="2" Margin="0,0,10,0">
+                      <TextBlock x:Name="SourcePreviewFileText"
+                                 Text="Select a file to preview"
+                                 FontFamily="Cascadia Mono, Consolas, monospace"
+                                 FontSize="12.5"
+                                 FontWeight="Bold"
+                                 Foreground="#F8FAFC"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock x:Name="SourcePreviewMetaText"
+                                 Text=""
+                                 FontSize="10.5"
+                                 Foreground="#64748B" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1"
+                                Orientation="Horizontal"
+                                Spacing="6"
+                                VerticalAlignment="Center">
+                      <Button x:Name="SourcePreviewCopyBtn"
+                              Classes="secondaryPillBtn"
+                              Content="Copy Path"
+                              MinHeight="28"
+                              Padding="9,3"
+                              FontSize="11"
+                              Click="OnSourcePreviewCopyPathClicked" />
+                      <Button x:Name="SourcePreviewRevealBtn"
+                              Classes="secondaryPillBtn"
+                              Content="Reveal"
+                              MinHeight="28"
+                              Padding="9,3"
+                              FontSize="11"
+                              Click="OnSourcePreviewRevealClicked" />
+                      <Button x:Name="SourcePreviewOpenEditorBtn"
+                              Classes="primaryPillBtn"
+                              Content="Open in Editor ↗"
+                              MinHeight="28"
+                              Padding="10,3"
+                              FontSize="11"
+                              Click="OnSourcePreviewOpenEditorClicked" />
+                    </StackPanel>
+                  </Grid>
+
+                  <Border x:Name="SourcePreviewNoticeBorder"
+                          Grid.Row="1"
+                          IsVisible="False"
+                          Background="#1A2234"
+                          BorderBrush="#334155"
+                          BorderThickness="1"
+                          CornerRadius="6"
+                          Padding="10,6"
+                          Margin="0,0,0,8">
+                    <TextBlock x:Name="SourcePreviewNoticeText"
+                               Text=""
+                               FontSize="11"
+                               Foreground="#93C5FD"
+                               TextWrapping="Wrap" />
+                  </Border>
+
+                  <Border Grid.Row="2"
+                          Background="#0B0D14"
+                          BorderBrush="#1F2433"
+                          BorderThickness="1"
+                          CornerRadius="6"
+                          Padding="4">
+                    <TextBox x:Name="SourcePreviewTextBox"
+                             IsReadOnly="True"
+                             AcceptsReturn="True"
+                             TextWrapping="NoWrap"
+                             Background="Transparent"
+                             BorderThickness="0"
+                             FontFamily="Cascadia Mono, Consolas, monospace"
+                             FontSize="11.5"
+                             Foreground="#E2E8F0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                             ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                  </Border>
+                </Grid>
+              </Border>
+            </Grid>
+          </Grid>
+          <Border x:Name="DecompEmptyStateBorder"
+                  IsVisible="False"
+                  Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="26,24"
+                  MaxWidth="540"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Top"
+                  Margin="0,28,0,0">
+            <StackPanel Spacing="10" HorizontalAlignment="Center">
+              <TextBlock Text="No Golem semantic decomp linked"
+                         FontSize="15.5"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC"
+                         HorizontalAlignment="Center" />
+              <TextBlock x:Name="DecompEmptyDescText"
+                         Text="This entry is linked via a mod or community port without a semantic/ decomp project in Golem yet."
+                         FontSize="12"
+                         Foreground="#94A3B8"
+                         TextWrapping="Wrap"
+                         TextAlignment="Center"
+                         MaxWidth="420" />
+              <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center" Margin="0,4,0,0">
+                <Button x:Name="DecompEmptyOpenFolderBtn"
+                        Classes="secondaryPillBtn"
+                        Content="Open External Decomp Folder"
+                        IsVisible="False"
+                        Click="OnDecompEmptyOpenFolderClicked" />
+                <Button Classes="primaryPillBtn"
+                        Content="Connect Game / ROM…"
+                        Click="OnDecompEmptyConnectGameClicked" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+        </Panel>
+
+        <!-- Tab 3: PC Port -->
+        <Panel x:Name="PcPortTabPanel" IsVisible="False">
+          <views:PortWorkspaceView x:Name="PortWorkspaceHost" />
+          <Border x:Name="PcPortEmptyStateBorder"
+                  IsVisible="False"
+                  Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="26,24"
+                  MaxWidth="580"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Top"
+                  Margin="0,28,0,0">
+            <StackPanel Spacing="10" HorizontalAlignment="Center">
+              <TextBlock x:Name="PcPortEmptyTitleText"
+                         Text="No Golem PC Port linked"
+                         FontSize="15.5"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC"
+                         HorizontalAlignment="Center" />
+              <TextBlock x:Name="PcPortEmptyDescText"
+                         Text="This game does not have a Golem pc port/ workspace yet. You can register an existing community port or connect the base game."
+                         FontSize="12"
+                         Foreground="#94A3B8"
+                         TextWrapping="Wrap"
+                         TextAlignment="Center"
+                         MaxWidth="460" />
+              <StackPanel x:Name="PcPortEmptyActionsPanel"
+                          Orientation="Horizontal"
+                          Spacing="8"
+                          HorizontalAlignment="Center"
+                          Margin="0,4,0,0" />
+            </StackPanel>
+          </Border>
+        </Panel>
+
+      </Panel>
+    </Grid>
+
+    <!-- In-View SteamGridDB 2:3 Cover Picker Overlay -->
+    <Grid x:Name="CoverPickerOverlay"
+          IsVisible="False"
+          Background="#CC07090E">
+      <Border Background="#13151D"
+              BorderBrush="#2E3548"
+              BorderThickness="1"
+              CornerRadius="12"
+              Padding="20,18"
+              Width="680"
+              MaxHeight="620"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center">
+        <Grid RowDefinitions="Auto,Auto,Auto,*,Auto">
+          <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Text="Choose 2:3 Cover from SteamGridDB"
+                         FontSize="15.5"
+                         FontWeight="Bold"
+                         Foreground="#F8FAFC" />
+              <TextBlock Text="Search SteamGridDB, pick a game match, and click any 2:3 cover to apply it."
+                         FontSize="11.5"
+                         Foreground="#94A3B8" />
+            </StackPanel>
+            <Button Grid.Column="1"
+                    Classes="secondaryPillBtn"
+                    Content="Close"
+                    MinHeight="28"
+                    Padding="12,4"
+                    Click="OnCloseCoverPickerClicked" />
+          </Grid>
+
+          <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+            <TextBox x:Name="CoverPickerSearchBox"
+                     Grid.Column="0"
+                     Background="#0D0F14"
+                     Foreground="#F8FAFC"
+                     BorderBrush="#2E3548"
+                     CornerRadius="6"
+                     FontSize="12"
+                     Padding="10,6"
+                     Margin="0,0,8,0"
+                     Watermark="Search game title on SteamGridDB…" />
+            <Button x:Name="CoverPickerSearchBtn"
+                    Grid.Column="1"
+                    Classes="primaryPillBtn"
+                    Content="Search SGDB"
+                    MinHeight="30"
+                    Padding="14,4"
+                    Click="OnCoverPickerSearchClicked" />
+          </Grid>
+
+          <Grid Grid.Row="2" ColumnDefinitions="Auto,*" Margin="0,0,0,10">
+            <TextBlock Grid.Column="0"
+                       Text="Matched Game:"
+                       FontSize="11.5"
+                       FontWeight="SemiBold"
+                       Foreground="#CBD5E1"
+                       VerticalAlignment="Center"
+                       Margin="0,0,10,0" />
+            <ComboBox x:Name="CoverPickerMatchCombo"
+                      Grid.Column="1"
+                      Classes="gameDropdown"
+                      HorizontalAlignment="Stretch"
+                      MinHeight="30"
+                      SelectionChanged="OnCoverPickerMatchChanged" />
+          </Grid>
+
+          <Border Grid.Row="3"
+                  Background="#0D0F14"
+                  BorderBrush="#222634"
+                  BorderThickness="1"
+                  CornerRadius="8"
+                  Padding="10"
+                  Margin="0,0,0,10">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <WrapPanel x:Name="CoverPickerGridPanel" Orientation="Horizontal" />
+            </ScrollViewer>
+          </Border>
+
+          <TextBlock x:Name="CoverPickerStatusText"
+                     Grid.Row="4"
+                     Text=""
+                     FontSize="11.5"
+                     Foreground="#94A3B8"
+                     TextWrapping="Wrap" />
+        </Grid>
+      </Border>
+    </Grid>
+  </Panel>
+</UserControl>

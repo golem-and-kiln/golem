@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
@@ -9,8 +10,10 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using DecompObserver.Views;
 using Golem.Play.Services;
 using Golem.Sync;
+using Microsoft.AspNetCore.Http;
 
 namespace Golem.Play;
 
@@ -19,10 +22,23 @@ public partial class MainWindow : Window
     private const int PageLibrary = 0;
     private const int PageSettings = 1;
     private const int PageDetail = 2;
+    private const int PageCatalog = 3;
 
-    private const int DetailTabInfo = 0;
-    private const int DetailTabControls = 1;
-    private const int DetailTabSaves = 2;
+    private static bool IsBrowsePage(int page) => page is PageLibrary or PageCatalog;
+
+    private const string SettingsSecConnection = "connection";
+    private const string SettingsSecDevice = "device";
+    private const string SettingsSecProton = "proton";
+    private const string SettingsSecUpdates = "updates";
+    private const string SettingsSecAbout = "about";
+
+    private enum PendingUpdatePromptKind
+    {
+        None,
+        AppUpdate,
+        GameUpdates,
+        Proton
+    }
 
     private readonly HandheldStorageManager _storage;
     private readonly GolemSyncClient _client;
@@ -38,9 +54,11 @@ public partial class MainWindow : Window
     private List<InstalledGameState> _games = [];
     private List<CatalogGameItem> _catalog = [];
     private InstalledGameState? _selectedGame;
-    private UpdateCheckResult? _pendingUpdate;
+    private UpdateCheckResult? _pendingAppUpdate;
     private List<(InstalledGameState Game, CatalogGameItem Catalog)> _pendingGameUpdates = [];
     private List<(InstalledGameState Game, CatalogGameItem Catalog, SaveSyncDirection Direction)> _pendingSaveSyncs = [];
+    private PendingUpdatePromptKind _activePromptKind;
+    private PendingUpdatePromptKind _bannerUpdateKind;
     private CatalogGameItem? _selectedGameCatalogUpdate;
     private List<ProtonReleaseOption> _availableProtonReleases = [];
     private ProtonReleaseOption? _pendingProtonPromptOption;
@@ -48,28 +66,60 @@ public partial class MainWindow : Window
     private (InstalledGameState Game, bool ForceProton)? _relaunchGameAfterCompleteOk;
     private bool _downloadingProton;
     private int _activePage = PageLibrary; // Library opens first thing on load
-    private int _activeDetailTab = DetailTabInfo;
+    private string _librarySortMode = "title";
+    private bool _librarySortAscending = true;
+    private string _activeSettingsSection = SettingsSecUpdates;
+    private bool _suppressSettingsScrollSpy;
+    private GameControlsConfig? _controlsConfig;
+    private ControlBindingEntry? _capturingEntry;
+    private bool _capturingIsController;
+    private Button? _capturingButton;
+    private bool _captureReadyForPointer;
+    private int _captureSecondsRemaining;
+    private readonly DispatcherTimer _captureCountdownTimer;
+    private CancellationTokenSource? _controllerCaptureCts;
+    private bool _kbmCaptureHandlersAttached;
+    private bool _pausedGamepadForCapture;
     private bool _loadingUi;
     private bool _launching;
     private bool _downloading;
     private bool _syncingCatalog;
-    private bool _checkingUpdates;
+    private bool _checkingAppUpdates;
+    private bool _checkingGameUpdates;
     private bool _installingUpdate;
     private bool _retriedUpdateOnLanPeer;
-    private Task? _activeCatalogTask;
+    private Task<bool>? _activeCatalogTask;
     private bool _catalogLoadedOnce;
+    private bool _catalogNeedsLink;
     private string? _catalogStatusError;
     private string? _manualPeerAlias;
+    private bool _manualPeerRequiresPin;
     private string? _probedManualHost;
+    private readonly object _linkPinLock = new();
+    private string? _activePairingPin;
     private (string Host, int Port, string Label)? _lastWorkingBuildTarget;
+    private (string Host, int Port, string Alias)? _wiredPushBuildTarget;
+    private DateTime _lastWiredPushUtc;
     private bool _catalogViaReversePush;
     private readonly Stack<int> _pageHistory = new();
+    private Vector _savedLibraryScrollOffset = Vector.Zero;
+    private Vector _savedCatalogScrollOffset = Vector.Zero;
+    private int _cardCols = 5;
+    private double _cardWidth = 200;
+    private double _cardPosterHeight = 284;
+    private double _cardGap = 16;
+    private double _outerPad = 32;
     private readonly object _pendingReqLock = new();
     private readonly List<HandheldPendingRequest> _pendingRequests = [];
     private readonly ConcurrentDictionary<string, TaskCompletionSource<HandheldTransferStatusUpdate>> _pendingTransferWaiters = new(StringComparer.OrdinalIgnoreCase);
     private TaskCompletionSource<bool>? _catalogPushWaiter;
     private Action<HandheldTransferStatusUpdate>? _activeTransferProgressCallback;
+    private readonly CancellationTokenSource _wiredMonitorCts = new();
+    private bool _enablingWiredLink;
+    private bool _runningSelfTest;
     private bool _shuttingDown;
+
+    private bool IsWiredLinkConfigured => _storage.Settings.WiredLinkEnabled;
 
     public MainWindow() : this(null, null, false) { }
 
@@ -77,6 +127,10 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _headlessRender = headlessRender;
+        UpdateLibrarySortButtonVisuals();
+
+        _captureCountdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _captureCountdownTimer.Tick += OnCaptureCountdownTick;
 
         _storage = new HandheldStorageManager(explicitDataDir);
         if (explicitPort is int p && p > 0)
@@ -84,7 +138,10 @@ public partial class MainWindow : Window
             _storage.Settings.HttpPort = p;
         }
 
-        _client = new GolemSyncClient();
+        _client = new GolemSyncClient
+        {
+            AuthToken = _storage.Settings.PairedAuthToken
+        };
         _updater = new GolemPlayUpdaterService();
         _protonManager = new ProtonManagerService();
         _currentBuild = AppVersionInfo.LoadCurrent();
@@ -96,9 +153,11 @@ public partial class MainWindow : Window
             _server = GolemSyncServer.CreatePlayServer(
                 _storage.Settings.HttpPort,
                 BuildAnnouncement,
-                _storage);
+                _storage,
+                ValidateIncomingPlayAuth,
+                HandleIncomingDeviceLink);
 
-            _discovery = new LanDiscoveryService(BuildAnnouncement);
+            _discovery = new LanDiscoveryService(BuildAnnouncement, _storage.Settings.DevicePeerId);
 
             _server.ActivityLog += msg => Dispatcher.UIThread.Post(() => SetStatus(msg));
             _server.LibraryChanged += () => Dispatcher.UIThread.Post(() =>
@@ -110,7 +169,7 @@ public partial class MainWindow : Window
             {
                 SetStatus(resp.Message);
                 RefreshLibrary();
-                if (_activePage == PageDetail && _activeDetailTab == DetailTabSaves)
+                if (_activePage == PageDetail)
                 {
                     RenderDetailSaves();
                 }
@@ -127,22 +186,161 @@ public partial class MainWindow : Window
             _discovery.PeersChanged += () => Dispatcher.UIThread.Post(() =>
             {
                 UpdatePeersUi();
-                _ = SyncMissingArtAndMetaFromBuildAsync();
-                if (_activePage == PageLibrary)
+                UpdateLanStatusBadge();
+                if (IsWiredConnected || IsLatchedToBuild)
                 {
-                    _ = LoadCatalogAsync(forceRefresh: _catalog.Count == 0);
+                    _ = SyncMissingArtAndMetaFromBuildAsync();
+                    if (IsBrowsePage(_activePage))
+                    {
+                        _ = LoadCatalogAsync(forceRefresh: _catalog.Count == 0);
+                    }
                 }
-                if (!_retriedUpdateOnLanPeer && _storage.Settings.AutoUpdateOnLaunch && _pendingUpdate is null && !Program.SkipAutoUpdateArg && !Program.PostUpdateArg)
+                else
+                {
+                    RenderDownloadsCards();
+                }
+                if (!_retriedUpdateOnLanPeer && _storage.Settings.AutoUpdateOnLaunch && !Program.SkipAutoUpdateArg && !Program.PostUpdateArg)
                 {
                     _retriedUpdateOnLanPeer = true;
-                    _ = RunUpdateCheckAsync(isStartupAuto: true);
+                    if (_pendingAppUpdate is null)
+                    {
+                        _ = RunAppUpdateCheckAsync(isStartupAuto: true);
+                    }
+                    if (ResolveBuildTarget() is not null)
+                    {
+                        _ = RunGameUpdateCheckAsync(isStartupAuto: true);
+                    }
                 }
             });
             _gamepad.ActionTriggered += action => Dispatcher.UIThread.Post(() => HandleGamepadAction(action));
+            _ = Task.Run(() => WiredMonitorLoopAsync(_wiredMonitorCts.Token));
         }
 
         Opened += OnWindowOpened;
         Closed += OnWindowClosed;
+        SizeChanged += (_, _) => ApplyResponsiveLayout();
+        if (BrowseScrollViewer is not null)
+        {
+            BrowseScrollViewer.SizeChanged += (_, _) => ApplyResponsiveLayout();
+        }
+        KeyDown += OnWindowKeyDown;
+    }
+
+    private bool ValidateIncomingPlayAuth(HttpContext ctx)
+    {
+        System.Net.IPAddress? remoteIp = ctx.Connection.RemoteIpAddress;
+        if (LanDiscoveryService.IsLinkLocalIpv4(remoteIp) || LanDiscoveryService.IsOnDirectWiredSubnet(remoteIp))
+        {
+            return true;
+        }
+        if (remoteIp is not null)
+        {
+            string remoteStr = remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4().ToString() : remoteIp.ToString();
+            if (GetActiveWiredBuildPeer() is { } wired && string.Equals(wired.Host, remoteStr, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildPeerId)
+            || string.IsNullOrWhiteSpace(_storage.Settings.PairedAuthToken))
+        {
+            return true;
+        }
+        string? token = ctx.Request.Headers["X-Golem-Pair-Token"].FirstOrDefault();
+        return !string.IsNullOrWhiteSpace(token)
+            && string.Equals(token.Trim(), _storage.Settings.PairedAuthToken, StringComparison.Ordinal);
+    }
+
+    private (string Host, int Port, string Alias)? GetActiveWiredBuildPeer()
+    {
+        PeerAnnouncement? wiredDisc = _discovery?.GetPeers()
+            .FirstOrDefault(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase) && p.IsDirectWired);
+        if (wiredDisc is not null && !string.IsNullOrWhiteSpace(wiredDisc.HostIp))
+        {
+            int port = wiredDisc.HttpPort > 0 ? wiredDisc.HttpPort : GolemSyncDefaults.DefaultBuildPort;
+            string alias = string.IsNullOrWhiteSpace(wiredDisc.Alias) ? "Build PC" : wiredDisc.Alias.Trim();
+            return (wiredDisc.HostIp.Trim(), port, alias);
+        }
+
+        if (_wiredPushBuildTarget is { } pushed && (DateTime.UtcNow - _lastWiredPushUtc) < TimeSpan.FromSeconds(35))
+        {
+            return pushed;
+        }
+
+        return null;
+    }
+
+    private bool IsWiredConnected => GetActiveWiredBuildPeer() is not null;
+
+    private async Task WiredMonitorLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                List<string> candidates = LanDiscoveryService.GetWiredNeighborIps();
+                foreach (string ip in candidates)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    try
+                    {
+                        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        probeCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
+                        PeerAnnouncement? info = await _client.ProbePeerAsync(ip, GolemSyncDefaults.DefaultBuildPort, probeCts.Token).ConfigureAwait(false);
+                        if (info is not null && string.Equals(info.Role, "build", StringComparison.OrdinalIgnoreCase))
+                        {
+                            info.HostIp = ip;
+                            if (info.HttpPort <= 0) info.HttpPort = GolemSyncDefaults.DefaultBuildPort;
+                            info.Transport = "wired";
+                            info.LastSeenUtc = DateTime.UtcNow;
+                            _discovery?.InjectOrRefreshPeer(info);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (_wiredPushBuildTarget is not null && (DateTime.UtcNow - _lastWiredPushUtc) >= TimeSpan.FromSeconds(35))
+                {
+                    bool hasDiscWired = _discovery?.GetPeers().Any(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase) && p.IsDirectWired) == true;
+                    if (!hasDiscWired)
+                    {
+                        _wiredPushBuildTarget = null;
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (_shuttingDown) return;
+                            if (_catalogViaReversePush && !IsLatchedToBuild)
+                            {
+                                _catalog.Clear();
+                                _catalogViaReversePush = false;
+                                _catalogNeedsLink = true;
+                            }
+                            UpdatePeersUi();
+                            UpdateLanStatusBadge();
+                            RenderDownloadsCards();
+                        });
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+        }
+    }
+
+    private bool IsLatchedToBuild => !string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildPeerId);
+
+    private string? GetActivePairingPin()
+    {
+        lock (_linkPinLock)
+        {
+            return _activePairingPin;
+        }
     }
 
     private PeerAnnouncement BuildAnnouncement() => new()
@@ -151,8 +349,74 @@ public partial class MainWindow : Window
         Role = "play",
         HttpPort = _server?.IsRunning == true ? _server.ListenPort : _storage.Settings.HttpPort,
         DeveloperMode = _storage.Settings.DeveloperMode,
+        AwaitingPair = !string.IsNullOrEmpty(GetActivePairingPin()),
         FreeSpaceBytes = _storage.GetFreeSpaceBytes()
     };
+
+    private DeviceLinkResponse HandleIncomingDeviceLink(DeviceLinkRequest req)
+    {
+        string cleanPin = new string((req.Pin ?? "").Where(char.IsDigit).ToArray());
+        lock (_linkPinLock)
+        {
+            if (string.IsNullOrEmpty(_activePairingPin)
+                || !string.Equals(cleanPin, _activePairingPin, StringComparison.Ordinal))
+            {
+                return new DeviceLinkResponse
+                {
+                    Success = false,
+                    Message = "Incorrect 6-digit PIN or Link Catalog popup is not open on Golem Play."
+                };
+            }
+            _activePairingPin = null;
+        }
+
+        string buildAlias = string.IsNullOrWhiteSpace(req.BuildAlias) ? "Build PC" : req.BuildAlias.Trim();
+        string buildHost = (req.BuildHost ?? "").Trim();
+        int buildPort = req.BuildPort > 0 ? req.BuildPort : GolemSyncDefaults.DefaultBuildPort;
+        string assignedName = (req.AssignedDeviceName ?? "").Trim();
+
+        _storage.Settings.PairedBuildPeerId = (req.BuildPeerId ?? "").Trim();
+        _storage.Settings.PairedBuildAlias = buildAlias;
+        _storage.Settings.PairedBuildHost = buildHost;
+        _storage.Settings.PairedBuildPort = buildPort;
+        _storage.Settings.PairedAuthToken = (req.AuthToken ?? "").Trim();
+        if (!string.IsNullOrWhiteSpace(assignedName))
+        {
+            _storage.Settings.DeviceAlias = assignedName;
+        }
+        _storage.SaveSettings(_storage.Settings);
+        _client.AuthToken = _storage.Settings.PairedAuthToken;
+
+        string localIp = LanDiscoveryService.GetPrimaryLocalIp();
+        int localPort = _server?.IsRunning == true ? _server.ListenPort : _storage.Settings.HttpPort;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            _catalogNeedsLink = false;
+            _catalogStatusError = null;
+            LinkPinOverlay.IsVisible = false;
+            DeviceAliasBox.Text = _storage.Settings.DeviceAlias;
+            PairStatusText.Foreground = Brush.Parse("#6EE7B7");
+            PairStatusText.Text = $"Linked to {buildAlias} ({buildHost}:{buildPort}).";
+            PairStatusText.IsVisible = true;
+            SetStatus($"Linked to {buildAlias}. Loading catalog...");
+            UpdatePeersUi();
+            RenderDownloadsCards();
+            _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+            _ = LoadCatalogAsync(forceRefresh: true);
+            _ = SyncMissingArtAndMetaFromBuildAsync();
+        });
+
+        return new DeviceLinkResponse
+        {
+            Success = true,
+            Message = $"Linked to {_storage.Settings.DeviceAlias}.",
+            DevicePeerId = _storage.Settings.DevicePeerId,
+            DeviceAlias = _storage.Settings.DeviceAlias,
+            DeviceHost = localIp,
+            DevicePort = localPort
+        };
+    }
 
     private async void OnWindowOpened(object? sender, EventArgs e)
     {
@@ -174,6 +438,17 @@ public partial class MainWindow : Window
         if (OperatingSystem.IsLinux())
         {
             _ = Task.Run(() => LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false));
+            if (!_storage.Settings.WiredLinkEnabled)
+            {
+                _ = Task.Run(() =>
+                {
+                    if (WiredLinkSetupService.IsHelperInstalledOnLinux())
+                    {
+                        Dispatcher.UIThread.Post(() =>
+                            ApplyWiredLinkEnabled("USB-C Direct-Link helper detected.", showPopup: false, triggerDiscovery: false));
+                    }
+                });
+            }
         }
 
         if (_server is not null)
@@ -213,14 +488,28 @@ public partial class MainWindow : Window
         }
         RefreshLibrary();
         string v = (viewArg ?? "").Trim().ToLowerInvariant();
-        if (v == "downloads")
+        if (v is "downloads" or "catalog")
         {
-            SwitchPage(PageLibrary);
+            SwitchPage(PageCatalog);
+            if (Program.ShowLinkPinArg)
+            {
+                OnLinkCatalogNowClicked(this, new RoutedEventArgs());
+            }
             return;
         }
         if (v == "settings")
         {
             SwitchPage(PageSettings);
+            if (!string.IsNullOrWhiteSpace(detailTabArg))
+            {
+                UpdateLayout();
+                SelectSettingsSection(detailTabArg);
+                UpdateLayout();
+            }
+            if (Program.ShowLinkPinArg)
+            {
+                OnLinkCatalogNowClicked(this, new RoutedEventArgs());
+            }
             return;
         }
         if (v == "detail" && _games.Count > 0)
@@ -230,22 +519,33 @@ public partial class MainWindow : Window
                 : _games[0];
             if (target is not null)
             {
-                int tab = (detailTabArg ?? "").Trim().ToLowerInvariant() switch
+                OpenGameDetail(target, detailTabArg);
+                string sec = (detailTabArg ?? "").Trim().ToLowerInvariant();
+                if (sec is "saves" or "controls")
                 {
-                    "controls" => DetailTabControls,
-                    "saves" => DetailTabSaves,
-                    _ => DetailTabInfo
-                };
-                OpenGameDetail(target, tab);
+                    UpdateLayout();
+                    if (sec == "saves")
+                        DetailSavesPanel.BringIntoView();
+                    else if (sec == "controls")
+                        DetailControlsPanel.BringIntoView();
+                    UpdateLayout();
+                }
                 return;
             }
         }
         SwitchPage(PageLibrary);
+        if (Program.ShowLinkPinArg)
+        {
+            OnLinkCatalogNowClicked(this, new RoutedEventArgs());
+        }
     }
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         _shuttingDown = true;
+        try { _wiredMonitorCts.Cancel(); } catch { }
+        _wiredMonitorCts.Dispose();
+        CancelActiveCapture();
         _gamepad?.Dispose();
         _discovery?.Dispose();
         _server?.Dispose();
@@ -257,7 +557,10 @@ public partial class MainWindow : Window
     private void RefreshLibrary()
     {
         if (_shuttingDown) return;
-        _games = _storage.GetInstalledGames();
+        if (!_runningSelfTest)
+        {
+            _games = _storage.GetInstalledGames();
+        }
         if (_selectedGame is not null)
         {
             _selectedGame = _games.FirstOrDefault(g => string.Equals(g.GameId, _selectedGame.GameId, StringComparison.OrdinalIgnoreCase));
@@ -268,9 +571,227 @@ public partial class MainWindow : Window
         if (_activePage == PageDetail && _selectedGame is not null)
         {
             RenderDetailHeader(_selectedGame);
-            RenderDetailSubTab();
+            RenderDetailSections(includeControls: _capturingEntry is null);
         }
         UpdateDevModeUi();
+    }
+
+    private void OnLibrarySortButtonClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string rawMode }) return;
+        string mode = rawMode.Trim().ToLowerInvariant();
+        if (string.Equals(_librarySortMode, mode, StringComparison.OrdinalIgnoreCase))
+        {
+            _librarySortAscending = !_librarySortAscending;
+        }
+        else
+        {
+            _librarySortMode = mode;
+            _librarySortAscending = mode is "title" or "console";
+        }
+
+        UpdateLibrarySortButtonVisuals();
+        RenderLibraryCards();
+        RenderDownloadsCards();
+    }
+
+    private void UpdateLibrarySortButtonVisuals()
+    {
+        if (SortTitleBtn is null) return;
+
+        IBrush activeBg = Brush.Parse("#1E293B");
+        IBrush activeBorder = Brush.Parse("#3B82F6");
+        IBrush activeLabel = Brush.Parse("#F8FAFC");
+        IBrush activeArrow = Brush.Parse("#60A5FA");
+
+        IBrush idleBg = Brush.Parse("#13151D");
+        IBrush idleBorder = Brush.Parse("#252834");
+        IBrush idleLabel = Brush.Parse("#94A3B8");
+        IBrush idleArrow = Brush.Parse("#475569");
+
+        string dirArrow = _librarySortAscending ? "↑" : "↓";
+
+        void ApplyButton(string mode, Button btn, TextBlock labelTb, TextBlock arrowTb)
+        {
+            bool active = string.Equals(_librarySortMode, mode, StringComparison.OrdinalIgnoreCase);
+            btn.Background = active ? activeBg : idleBg;
+            btn.BorderBrush = active ? activeBorder : idleBorder;
+            labelTb.Foreground = active ? activeLabel : idleLabel;
+            arrowTb.Text = active ? dirArrow : "↕";
+            arrowTb.Foreground = active ? activeArrow : idleArrow;
+            arrowTb.FontWeight = active ? FontWeight.Bold : FontWeight.SemiBold;
+        }
+
+        ApplyButton("title", SortTitleBtn, SortTitleText, SortTitleArrow);
+        ApplyButton("console", SortConsoleBtn, SortConsoleText, SortConsoleArrow);
+        ApplyButton("recent", SortRecentBtn, SortRecentText, SortRecentArrow);
+        ApplyButton("version", SortVersionBtn, SortVersionText, SortVersionArrow);
+    }
+
+    private static string GetDisplayTitle(InstalledGameState game)
+        => !string.IsNullOrWhiteSpace(game.Metadata?.DisplayTitle) ? game.Metadata!.DisplayTitle! : game.GameTitle;
+
+    private static string GetEffectivePortVersion(InstalledGameState game)
+        => !string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion;
+
+    private static long ParseLaunchTicks(string? utc)
+        => DateTimeOffset.TryParse(utc, out DateTimeOffset dt) ? dt.UtcTicks : 0L;
+
+    private List<InstalledGameState> SortInstalledGames(IEnumerable<InstalledGameState> items)
+    {
+        var catalogById = _catalog.ToDictionary(c => c.GameId, StringComparer.OrdinalIgnoreCase);
+        List<InstalledGameState> list = items.ToList();
+        list.Sort((a, b) =>
+        {
+            int cmp = 0;
+            if (_librarySortMode == "console")
+            {
+                cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Platform, b.Platform);
+            }
+            else if (_librarySortMode == "recent")
+            {
+                cmp = ParseLaunchTicks(a.LastLaunchUtc).CompareTo(ParseLaunchTicks(b.LastLaunchUtc));
+            }
+            else if (_librarySortMode == "version")
+            {
+                bool aUpd = catalogById.TryGetValue(a.GameId, out var ac) && IsGameUpdateAvailable(a, ac);
+                bool bUpd = catalogById.TryGetValue(b.GameId, out var bc) && IsGameUpdateAvailable(b, bc);
+                cmp = aUpd.CompareTo(bUpd);
+                if (cmp == 0)
+                {
+                    cmp = PortVersionService.CompareVersions(GetEffectivePortVersion(a), GetEffectivePortVersion(b));
+                }
+            }
+
+            if (cmp == 0)
+            {
+                cmp = StringComparer.OrdinalIgnoreCase.Compare(GetDisplayTitle(a), GetDisplayTitle(b));
+            }
+
+            return _librarySortAscending ? cmp : -cmp;
+        });
+        return list;
+    }
+
+    private List<CatalogGameItem> SortCatalogGames(IEnumerable<CatalogGameItem> items)
+    {
+        var installedById = _games.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
+        List<CatalogGameItem> list = items.ToList();
+        list.Sort((a, b) =>
+        {
+            int cmp = 0;
+            if (_librarySortMode == "console")
+            {
+                cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Platform, b.Platform);
+            }
+            else if (_librarySortMode == "recent")
+            {
+                bool aInst = installedById.TryGetValue(a.GameId, out var ag);
+                bool bInst = installedById.TryGetValue(b.GameId, out var bg);
+                int aRank = aInst ? (IsGameUpdateAvailable(ag!, a) ? 2 : 1) : 0;
+                int bRank = bInst ? (IsGameUpdateAvailable(bg!, b) ? 2 : 1) : 0;
+                cmp = aRank.CompareTo(bRank);
+            }
+            else if (_librarySortMode == "version")
+            {
+                cmp = PortVersionService.CompareVersions(a.PortVersion, b.PortVersion);
+            }
+
+            if (cmp == 0)
+            {
+                cmp = StringComparer.OrdinalIgnoreCase.Compare(a.DisplayTitle, b.DisplayTitle);
+            }
+
+            return _librarySortAscending ? cmp : -cmp;
+        });
+        return list;
+    }
+
+    private (int Cols, double CardWidth, double PosterHeight, double Gap, double OuterPad) ComputeResponsiveCardMetrics(double viewportWidth)
+    {
+        double w = viewportWidth > 100 ? viewportWidth : (Bounds.Width > 100 ? Bounds.Width : Width);
+        double outerPad = Math.Clamp(Math.Round(w * 0.028), 20, 56);
+        double gap = Math.Clamp(Math.Round(w * 0.014 / 2.0) * 2.0, 14, 28);
+        double usableW = Math.Max(320, w - 18 - (outerPad * 2.0));
+        const double idealCardW = 196.0;
+        const double minCardW = 168.0;
+        const double maxCardW = 244.0;
+
+        int cols = Math.Max(2, (int)Math.Round(usableW / (idealCardW + gap)));
+        double cardW = Math.Floor(usableW / cols) - gap;
+        while (cols > 2 && cardW < minCardW)
+        {
+            cols--;
+            cardW = Math.Floor(usableW / cols) - gap;
+        }
+        while (cols < 12 && cardW > maxCardW)
+        {
+            cols++;
+            cardW = Math.Floor(usableW / cols) - gap;
+        }
+        cardW = Math.Clamp(cardW, minCardW, maxCardW);
+        double posterH = Math.Round(cardW * 1.42);
+        return (cols, cardW, posterH, gap, outerPad);
+    }
+
+    private void ApplyResponsiveLayout(bool forcePanelWidthUpdate = false)
+    {
+        if (BrowseScrollViewer is null || BrowseToolbarGrid is null || BrowseContentStack is null) return;
+
+        double viewportW = BrowseScrollViewer.Bounds.Width > 100
+            ? BrowseScrollViewer.Bounds.Width
+            : (Bounds.Width > 100 ? Bounds.Width : Width);
+        if (viewportW <= 100) return;
+
+        var (cols, cardW, posterH, gap, outerPad) = ComputeResponsiveCardMetrics(viewportW);
+        bool metricsChanged = forcePanelWidthUpdate
+            || cols != _cardCols
+            || Math.Abs(cardW - _cardWidth) > 0.5
+            || Math.Abs(gap - _cardGap) > 0.5
+            || Math.Abs(outerPad - _outerPad) > 0.5;
+
+        _cardCols = cols;
+        _cardWidth = cardW;
+        _cardPosterHeight = posterH;
+        _cardGap = gap;
+        _outerPad = outerPad;
+
+        BrowseToolbarGrid.Margin = new Thickness(outerPad, 16, outerPad, 10);
+        BrowseContentStack.Margin = new Thickness(outerPad, 8, outerPad, 28);
+
+        double innerW = Math.Max(600, viewportW - (outerPad * 2.0));
+        double sortW = SortButtonsStack?.Bounds.Width > 50 ? SortButtonsStack.Bounds.Width : 296.0;
+        double sideW = (innerW - sortW) / 2.0;
+        if (LibrarySearchBox is not null)
+        {
+            LibrarySearchBox.Width = Math.Clamp(Math.Floor(sideW - 16.0), 140.0, 340.0);
+        }
+
+        if (metricsChanged)
+        {
+            ApplyCardMetricsToWrap(LibraryCardsWrap);
+            ApplyCardMetricsToWrap(DownloadsCardsWrap);
+        }
+    }
+
+    private void ApplyCardMetricsToWrap(WrapPanel? wrap)
+    {
+        if (wrap is null) return;
+        double halfGap = _cardGap / 2.0;
+
+        foreach (Control child in wrap.Children)
+        {
+            child.Width = _cardWidth;
+            child.Margin = new Thickness(halfGap);
+            if (child is ContentControl { Content: StackPanel root } && root.Children.Count > 0 && root.Children[0] is Border posterBox)
+            {
+                posterBox.Height = _cardPosterHeight;
+            }
+        }
+
+        int count = wrap.Children.Count;
+        int rowCols = count > 0 ? Math.Min(count, _cardCols) : _cardCols;
+        wrap.Width = Math.Ceiling(rowCols * (_cardWidth + _cardGap)) + 1.0;
     }
 
     private void RenderLibraryCards()
@@ -278,25 +799,23 @@ public partial class MainWindow : Window
         LibraryCardsWrap.Children.Clear();
         string query = (LibrarySearchBox.Text ?? "").Trim();
 
-        var filtered = _games
+        var filtered = SortInstalledGames(_games
             .Where(g => string.IsNullOrEmpty(query)
                 || g.GameTitle.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || (g.Metadata?.DisplayTitle?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)
-                || g.Platform.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+                || g.Platform.Contains(query, StringComparison.OrdinalIgnoreCase)));
 
         bool hasLibraryGames = _games.Count > 0;
-        LibrarySection.IsVisible = hasLibraryGames;
-        LibraryDownloadsDivider.IsVisible = hasLibraryGames;
-        DownloadsHeaderStack.Margin = hasLibraryGames ? new Thickness(0) : new Thickness(0, 0, 380, 0);
-
         LibraryCountText.Text = _games.Count == 1 ? "1 game" : $"{_games.Count} games";
+        LibraryEmptyState.IsVisible = !hasLibraryGames;
         LibraryFilterEmptyText.IsVisible = hasLibraryGames && filtered.Count == 0;
 
         foreach (InstalledGameState game in filtered)
         {
             LibraryCardsWrap.Children.Add(BuildLibraryCard(game));
         }
+
+        ApplyCardMetricsToWrap(LibraryCardsWrap);
     }
 
     private Button BuildLibraryCard(InstalledGameState game)
@@ -305,17 +824,19 @@ public partial class MainWindow : Window
             ? game.Metadata!.DisplayTitle!
             : game.GameTitle;
 
+        double halfGap = _cardGap / 2.0;
         var cardBtn = new Button
         {
             Classes = { "gameCardBtn" },
-            Width = 176,
+            Width = _cardWidth,
             Padding = new Thickness(0),
-            Margin = new Thickness(8),
+            Margin = new Thickness(halfGap),
             CornerRadius = new CornerRadius(10),
             Background = Brush.Parse("#141722"),
             BorderBrush = Brush.Parse(game.PendingConflictCount > 0 ? "#F97316" : "#262B3B"),
             BorderThickness = new Thickness(1.5),
-            ClipToBounds = true
+            ClipToBounds = true,
+            Tag = game.GameId
         };
 
         var rootStack = new StackPanel();
@@ -323,8 +844,8 @@ public partial class MainWindow : Window
         // 2:3 Cover Poster Container
         var posterBox = new Border
         {
-            Width = 176,
-            Height = 248,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Height = _cardPosterHeight,
             Background = Brush.Parse("#181C28"),
             ClipToBounds = true
         };
@@ -350,8 +871,8 @@ public partial class MainWindow : Window
             {
                 Source = coverBmp,
                 Stretch = Stretch.UniformToFill,
-                Width = 176,
-                Height = 248
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch
             });
         }
 
@@ -429,16 +950,31 @@ public partial class MainWindow : Window
 
         rootStack.Children.Add(footer);
         cardBtn.Content = rootStack;
-        cardBtn.Click += (_, _) => OpenGameDetail(game, DetailTabInfo);
+        cardBtn.Click += (_, _) => OpenGameDetail(game);
         return cardBtn;
     }
 
-    private void OpenGameDetail(InstalledGameState game, int initialTab)
+    private void OpenGameDetail(InstalledGameState game, string? scrollToSection = null)
     {
+        CancelActiveCapture();
         _selectedGame = game;
         RenderDetailHeader(game);
-        SwitchDetailSubTab(initialTab);
+        RenderDetailSections();
         SwitchPage(PageDetail);
+        DetailView.Offset = Vector.Zero;
+
+        string section = (scrollToSection ?? "").Trim().ToLowerInvariant();
+        if (section is "saves" or "controls")
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_activePage != PageDetail || !ReferenceEquals(_selectedGame, game)) return;
+                if (section == "saves")
+                    DetailSavesPanel.BringIntoView();
+                else if (section == "controls")
+                    DetailControlsPanel.BringIntoView();
+            }, DispatcherPriority.Loaded);
+        }
     }
 
     private void RenderDetailHeader(InstalledGameState game)
@@ -471,39 +1007,19 @@ public partial class MainWindow : Window
         DetailHeroBgImage.Source = heroBmp;
         DetailHeroBgImage.IsVisible = heroBmp is not null;
 
-        PlayPrimaryBtn.Content = OperatingSystem.IsLinux() ? "Play (Proton)" : "Play";
+        PlayPrimaryBtn.Content = "Play";
 
         UpdateDevModeUi();
     }
 
-    private void SwitchDetailSubTab(int subTab)
-    {
-        _activeDetailTab = subTab;
-        DetailInfoPanel.IsVisible = subTab == DetailTabInfo;
-        DetailControlsPanel.IsVisible = subTab == DetailTabControls;
-        DetailSavesPanel.IsVisible = subTab == DetailTabSaves;
-
-        StyleTab(SubTabInfoBtn, subTab == DetailTabInfo);
-        StyleTab(SubTabControlsBtn, subTab == DetailTabControls);
-        StyleTab(SubTabSavesBtn, subTab == DetailTabSaves);
-
-        RenderDetailSubTab();
-    }
-
-    private void RenderDetailSubTab()
+    private void RenderDetailSections(bool includeControls = true)
     {
         if (_selectedGame is null) return;
-        if (_activeDetailTab == DetailTabInfo)
-        {
-            RenderDetailInfo();
-        }
-        else if (_activeDetailTab == DetailTabControls)
+        RenderDetailInfo();
+        RenderDetailSaves();
+        if (includeControls && _capturingEntry is null)
         {
             RenderDetailControls();
-        }
-        else if (_activeDetailTab == DetailTabSaves)
-        {
-            RenderDetailSaves();
         }
     }
 
@@ -548,102 +1064,342 @@ public partial class MainWindow : Window
         ControlsRowsStack.Children.Clear();
         if (_selectedGame is null) return;
 
-        GameControlsConfig cfg = _storage.LoadOrCreateControls(
+        _controlsConfig = _storage.LoadOrCreateControls(
             _selectedGame.GameId,
             _selectedGame.Platform,
             _selectedGame.GameTitle,
             _selectedGame.Manifest?.DefaultControls);
 
-        foreach (ControlBindingEntry entry in cfg.Bindings)
+        if (_controlsConfig.Bindings.Count == 0)
+        {
+            ControlsRowsStack.Children.Add(new TextBlock
+            {
+                Text = "No action controls defined for this game yet.",
+                FontSize = 12,
+                Foreground = Brush.Parse("#64748B"),
+                Margin = new Thickness(4, 6)
+            });
+            return;
+        }
+
+        foreach (ControlBindingEntry entry in _controlsConfig.Bindings)
         {
             var rowBorder = new Border
             {
-                Background = Brush.Parse("#151822"),
-                BorderBrush = Brush.Parse("#242838"),
+                Background = Brush.Parse("#131620"),
+                BorderBrush = Brush.Parse("#222634"),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(14, 8)
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(12, 6)
             };
 
             var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,190,190") };
 
-            var nameStack = new StackPanel
-            {
-                Spacing = 2,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            nameStack.Children.Add(new TextBlock
+            var nameText = new TextBlock
             {
                 Text = entry.DisplayName,
                 FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
                 Foreground = Brush.Parse("#F8FAFC"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            if (!string.IsNullOrWhiteSpace(entry.Description))
-            {
-                nameStack.Children.Add(new TextBlock
-                {
-                    Text = entry.Description,
-                    FontSize = 11,
-                    Foreground = Brush.Parse("#94A3B8"),
-                    TextTrimming = TextTrimming.CharacterEllipsis
-                });
-            }
-            Grid.SetColumn(nameStack, 0);
-            grid.Children.Add(nameStack);
-
-            var kbmList = PortControlsTranslator.KbmOptions.ToList();
-            if (!kbmList.Contains(entry.KbmBinding, StringComparer.OrdinalIgnoreCase))
-                kbmList.Insert(0, entry.KbmBinding);
-
-            var kbmBox = new ComboBox
-            {
-                ItemsSource = kbmList,
-                SelectedItem = kbmList.FirstOrDefault(x => x.Equals(entry.KbmBinding, StringComparison.OrdinalIgnoreCase)) ?? "Unbound",
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(10, 0, 0, 0)
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(0, 0, 8, 0)
             };
-            kbmBox.SelectionChanged += (_, _) =>
+            Grid.SetColumn(nameText, 0);
+            grid.Children.Add(nameText);
+
+            bool capturingKbm = ReferenceEquals(_capturingEntry, entry) && !_capturingIsController;
+            var kbmBtn = new Button
             {
-                if (kbmBox.SelectedItem is string val)
+                Classes = { "bindingBtn" },
+                Margin = new Thickness(8, 0, 0, 0),
+                Content = capturingKbm
+                    ? BuildCapturingLabel(_captureSecondsRemaining)
+                    : XboxGlyphBuilder.BuildKbmBadge(entry.KbmBinding)
+            };
+            if (capturingKbm) kbmBtn.Classes.Add("capturing");
+            ToolTip.SetTip(kbmBtn, "Click to bind key or mouse");
+            kbmBtn.Click += (_, _) =>
+            {
+                if (ReferenceEquals(_capturingEntry, entry) && !_capturingIsController)
                 {
-                    entry.KbmBinding = val;
-                    cfg.Customized = true;
-                    _storage.SaveControls(cfg);
-                    StatusFooterText.Text = $"Saved {entry.DisplayName} (KB/Mouse → {val}) into settings.json.";
+                    CancelActiveCapture();
+                    return;
                 }
-            };
-            Grid.SetColumn(kbmBox, 1);
-            grid.Children.Add(kbmBox);
-
-            var ctrlList = PortControlsTranslator.ControllerOptions.ToList();
-            if (!ctrlList.Contains(entry.ControllerBinding, StringComparer.OrdinalIgnoreCase))
-                ctrlList.Insert(0, entry.ControllerBinding);
-
-            var ctrlBox = new ComboBox
-            {
-                ItemsSource = ctrlList,
-                SelectedItem = ctrlList.FirstOrDefault(x => x.Equals(entry.ControllerBinding, StringComparison.OrdinalIgnoreCase)) ?? "Unbound",
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(10, 0, 0, 0)
-            };
-            ctrlBox.SelectionChanged += (_, _) =>
-            {
-                if (ctrlBox.SelectedItem is string val)
+                if (_capturingEntry is not null)
                 {
-                    entry.ControllerBinding = val;
-                    cfg.Customized = true;
-                    _storage.SaveControls(cfg);
-                    StatusFooterText.Text = $"Saved {entry.DisplayName} (Controller → {val}) into settings.json.";
+                    CancelActiveCapture();
                 }
+                BeginCaptureBinding(entry, isController: false, kbmBtn);
             };
-            Grid.SetColumn(ctrlBox, 2);
-            grid.Children.Add(ctrlBox);
+            Grid.SetColumn(kbmBtn, 1);
+            grid.Children.Add(kbmBtn);
+
+            bool capturingCtrl = ReferenceEquals(_capturingEntry, entry) && _capturingIsController;
+            var ctrlBtn = new Button
+            {
+                Classes = { "bindingBtn" },
+                Margin = new Thickness(8, 0, 0, 0),
+                Content = capturingCtrl
+                    ? BuildCapturingLabel(_captureSecondsRemaining)
+                    : XboxGlyphBuilder.BuildControllerBadge(entry.ControllerBinding)
+            };
+            if (capturingCtrl) ctrlBtn.Classes.Add("capturing");
+            ToolTip.SetTip(ctrlBtn, "Click to bind controller input");
+            ctrlBtn.Click += (_, _) =>
+            {
+                if (ReferenceEquals(_capturingEntry, entry) && _capturingIsController)
+                {
+                    CancelActiveCapture();
+                    return;
+                }
+                if (_capturingEntry is not null)
+                {
+                    CancelActiveCapture();
+                }
+                BeginCaptureBinding(entry, isController: true, ctrlBtn);
+            };
+            Grid.SetColumn(ctrlBtn, 2);
+            grid.Children.Add(ctrlBtn);
 
             rowBorder.Child = grid;
             ControlsRowsStack.Children.Add(rowBorder);
         }
+    }
+
+    private static TextBlock BuildCapturingLabel(int secondsRemaining) => new()
+    {
+        Text = $"... {Math.Max(1, secondsRemaining)}s",
+        FontSize = 12.5,
+        FontWeight = FontWeight.Bold,
+        Foreground = Brush.Parse("#93C5FD"),
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+
+    private void BeginCaptureBinding(ControlBindingEntry entry, bool isController, Button btn)
+    {
+        if (_capturingEntry is not null) return;
+
+        _capturingEntry = entry;
+        _capturingIsController = isController;
+        _capturingButton = btn;
+        _captureReadyForPointer = false;
+        _captureSecondsRemaining = 5;
+
+        if (!btn.Classes.Contains("capturing"))
+        {
+            btn.Classes.Add("capturing");
+        }
+        btn.Content = BuildCapturingLabel(_captureSecondsRemaining);
+
+        _captureCountdownTimer.Stop();
+        _captureCountdownTimer.Start();
+
+        if (isController)
+        {
+            if (_gamepad is not null)
+            {
+                _gamepad.Pause();
+                _pausedGamepadForCapture = true;
+            }
+            _controllerCaptureCts?.Cancel();
+            _controllerCaptureCts?.Dispose();
+            _controllerCaptureCts = new CancellationTokenSource();
+            _ = RunControllerCaptureAsync(_controllerCaptureCts.Token);
+        }
+        else
+        {
+            if (!_kbmCaptureHandlersAttached)
+            {
+                AddHandler(InputElement.KeyDownEvent, OnCaptureKeyDown, RoutingStrategies.Tunnel, handledEventsToo: true);
+                AddHandler(InputElement.PointerPressedEvent, OnCapturePointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
+                AddHandler(InputElement.PointerWheelChangedEvent, OnCapturePointerWheelChanged, RoutingStrategies.Tunnel, handledEventsToo: true);
+                _kbmCaptureHandlersAttached = true;
+            }
+            Dispatcher.UIThread.Post(() => _captureReadyForPointer = true, DispatcherPriority.Input);
+        }
+    }
+
+    private void OnCaptureCountdownTick(object? sender, EventArgs e)
+    {
+        if (_capturingEntry is null)
+        {
+            _captureCountdownTimer.Stop();
+            return;
+        }
+
+        _captureSecondsRemaining--;
+        if (_captureSecondsRemaining <= 0)
+        {
+            CancelActiveCapture();
+            return;
+        }
+
+        if (_capturingButton is not null)
+        {
+            _capturingButton.Content = BuildCapturingLabel(_captureSecondsRemaining);
+        }
+    }
+
+    private async Task RunControllerCaptureAsync(CancellationToken ct)
+    {
+        string? matched = await GamepadInputService.CaptureNextBindingAsync(ct);
+        if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(matched))
+        {
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ct.IsCancellationRequested && _capturingEntry is not null && _capturingIsController)
+            {
+                CommitCapturedBinding(matched);
+            }
+        });
+    }
+
+    private void OnCaptureKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_capturingEntry is null || _capturingIsController) return;
+        string? mapped = MapAvaloniaKeyToBinding(e.Key);
+        if (mapped is null) return;
+        e.Handled = true;
+        CommitCapturedBinding(mapped);
+    }
+
+    private void OnCapturePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (_capturingEntry is null || _capturingIsController || !_captureReadyForPointer) return;
+        string? mapped = e.GetCurrentPoint(null).Properties.PointerUpdateKind switch
+        {
+            PointerUpdateKind.LeftButtonPressed => "Mouse Left",
+            PointerUpdateKind.RightButtonPressed => "Mouse Right",
+            PointerUpdateKind.MiddleButtonPressed => "Mouse Middle",
+            PointerUpdateKind.XButton1Pressed => "Mouse 4",
+            PointerUpdateKind.XButton2Pressed => "Mouse 5",
+            _ => null
+        };
+        if (mapped is null) return;
+        e.Handled = true;
+        CommitCapturedBinding(mapped);
+    }
+
+    private void OnCapturePointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (_capturingEntry is null || _capturingIsController || !_captureReadyForPointer) return;
+        if (Math.Abs(e.Delta.Y) < 0.05) return;
+        e.Handled = true;
+        CommitCapturedBinding(e.Delta.Y > 0 ? "Scroll Up" : "Scroll Down");
+    }
+
+    private void CommitCapturedBinding(string boundValue)
+    {
+        if (_capturingEntry is null) return;
+        ControlBindingEntry entry = _capturingEntry;
+        bool isController = _capturingIsController;
+
+        if (isController)
+        {
+            entry.ControllerBinding = boundValue;
+            entry.DefaultController = boundValue;
+        }
+        else
+        {
+            entry.KbmBinding = boundValue;
+            entry.DefaultKbm = boundValue;
+        }
+
+        if (_controlsConfig is not null)
+        {
+            _controlsConfig.Customized = true;
+            _storage.SaveControls(_controlsConfig);
+            StatusFooterText.Text = $"Saved {entry.DisplayName} ({(isController ? "Controller" : "KB/Mouse")} → {boundValue}) into settings.json.";
+        }
+
+        StopCaptureOnly();
+        RenderDetailControls();
+    }
+
+    private void CancelActiveCapture()
+    {
+        if (_capturingEntry is null) return;
+        StopCaptureOnly();
+        if (_activePage == PageDetail && _selectedGame is not null)
+        {
+            RenderDetailControls();
+        }
+    }
+
+    private void StopCaptureOnly()
+    {
+        _captureCountdownTimer.Stop();
+
+        if (_controllerCaptureCts is not null)
+        {
+            try { _controllerCaptureCts.Cancel(); } catch { }
+            _controllerCaptureCts.Dispose();
+            _controllerCaptureCts = null;
+        }
+
+        if (_kbmCaptureHandlersAttached)
+        {
+            RemoveHandler(InputElement.KeyDownEvent, OnCaptureKeyDown);
+            RemoveHandler(InputElement.PointerPressedEvent, OnCapturePointerPressed);
+            RemoveHandler(InputElement.PointerWheelChangedEvent, OnCapturePointerWheelChanged);
+            _kbmCaptureHandlersAttached = false;
+        }
+
+        if (_pausedGamepadForCapture)
+        {
+            _gamepad?.Resume();
+            _pausedGamepadForCapture = false;
+        }
+
+        if (_capturingButton is not null)
+        {
+            _capturingButton.Classes.Remove("capturing");
+        }
+
+        _capturingEntry = null;
+        _capturingButton = null;
+        _captureReadyForPointer = false;
+        _captureSecondsRemaining = 0;
+    }
+
+    private static string? MapAvaloniaKeyToBinding(Key key)
+    {
+        if (key is >= Key.A and <= Key.Z)
+        {
+            return ((char)('A' + (key - Key.A))).ToString();
+        }
+        if (key is >= Key.D0 and <= Key.D9)
+        {
+            return ((char)('0' + (key - Key.D0))).ToString();
+        }
+        if (key is >= Key.F1 and <= Key.F12)
+        {
+            return $"F{(int)(key - Key.F1) + 1}";
+        }
+        return key switch
+        {
+            Key.Space => "Space",
+            Key.LeftShift => "Left Shift",
+            Key.RightShift => "Right Shift",
+            Key.LeftCtrl => "Left Ctrl",
+            Key.RightCtrl => "Right Ctrl",
+            Key.LeftAlt => "Left Alt",
+            Key.RightAlt => "Right Alt",
+            Key.Tab => "Tab",
+            Key.Enter or Key.Return => "Enter",
+            Key.Escape => "Escape",
+            Key.Back => "Backspace",
+            Key.Up => "Up",
+            Key.Down => "Down",
+            Key.Left => "Left",
+            Key.Right => "Right",
+            _ => null
+        };
     }
 
     private void RenderDetailSaves()
@@ -799,30 +1555,30 @@ public partial class MainWindow : Window
         RefreshLibrary();
     }
 
-    private Task LoadCatalogAsync(bool forceRefresh = false)
+    private Task<bool> LoadCatalogAsync(bool forceRefresh = false)
     {
-        if (_headlessRender || _shuttingDown) return Task.CompletedTask;
+        if (_headlessRender || _shuttingDown) return Task.FromResult(false);
         if (!forceRefresh && _activeCatalogTask is { IsCompleted: false } existing)
         {
             return existing;
         }
-        Task t = LoadCatalogCoreAsync();
+        Task<bool> t = LoadCatalogCoreAsync();
         _activeCatalogTask = t;
         return t;
     }
 
-    private async Task LoadCatalogCoreAsync()
+    private async Task<bool> LoadCatalogCoreAsync()
     {
         try
         {
             List<(string Host, int Port, string Label)> candidates = ResolveBuildCandidates();
             if (candidates.Count == 0)
             {
-                if (!_catalogLoadedOnce) _catalog.Clear();
+                if (!IsLatchedToBuild) _catalog.Clear();
                 _catalogStatusError = null;
                 _catalogLoadedOnce = true;
                 RenderDownloadsCards();
-                return;
+                return false;
             }
 
             SetStatus("Syncing catalog from PC...");
@@ -830,6 +1586,7 @@ public partial class MainWindow : Window
             List<CatalogGameItem>? fetched = null;
             (string Host, int Port, string Label) workingTarget = ("", 0, "");
             var attemptErrors = new List<string>();
+            bool sawUnauthorized = false;
 
             foreach (var cand in candidates)
             {
@@ -839,6 +1596,14 @@ public partial class MainWindow : Window
                     fetched = await _client.GetBuildCatalogAsync(cand.Host, cand.Port, directCts.Token);
                     workingTarget = cand;
                     lastEx = null;
+                    break;
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized
+                    || ex.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
+                    || ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
+                {
+                    sawUnauthorized = true;
+                    lastEx = ex;
                     break;
                 }
                 catch (OperationCanceledException ex)
@@ -853,11 +1618,23 @@ public partial class MainWindow : Window
                 }
             }
 
+            if (sawUnauthorized)
+            {
+                _lastWorkingBuildTarget = null;
+                _catalog.Clear();
+                _catalogNeedsLink = true;
+                _catalogStatusError = null;
+                _catalogLoadedOnce = true;
+                SetStatus("Link Golem Play to Golem Build to load your catalog.");
+                RenderDownloadsCards();
+                return false;
+            }
+
             if (fetched is null)
             {
                 if (_catalogViaReversePush && _catalog.Count > 0)
                 {
-                    return;
+                    return true;
                 }
 
                 SetStatus("Waiting for PC to push catalog...");
@@ -869,11 +1646,11 @@ public partial class MainWindow : Window
                     _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
                 }
 
-                await Task.WhenAny(waiter.Task, Task.Delay(TimeSpan.FromSeconds(6)));
-                if (_shuttingDown) return;
-                if (_catalog.Count > 0 && _catalogStatusError is null)
+                Task completed = await Task.WhenAny(waiter.Task, Task.Delay(TimeSpan.FromSeconds(6)));
+                if (_shuttingDown) return false;
+                if (completed == waiter.Task && _catalog.Count > 0 && _catalogStatusError is null)
                 {
-                    return;
+                    return true;
                 }
 
                 string detail = attemptErrors.Count > 0
@@ -884,6 +1661,7 @@ public partial class MainWindow : Window
 
             _lastWorkingBuildTarget = workingTarget;
             _catalog = fetched;
+            _catalogNeedsLink = false;
             _catalogStatusError = null;
             _catalogLoadedOnce = true;
             _catalogViaReversePush = false;
@@ -902,12 +1680,27 @@ public partial class MainWindow : Window
             RenderDownloadsCards();
 
             _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
+            return true;
         }
         catch (Exception ex)
         {
             _lastWorkingBuildTarget = null;
-            _catalogStatusError = ex.Message;
             _catalogLoadedOnce = true;
+            bool isUnauthorized = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }
+                || ex.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
+                || ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase);
+
+            if (isUnauthorized)
+            {
+                _catalog.Clear();
+                _catalogNeedsLink = true;
+                _catalogStatusError = null;
+                SetStatus("Link Golem Play to Golem Build to load your catalog.");
+                RenderDownloadsCards();
+                return false;
+            }
+
+            _catalogStatusError = ex.Message;
             string reason = ex.Message;
             if (reason.Contains("refused", StringComparison.OrdinalIgnoreCase)
                 || reason.Contains("canceled", StringComparison.OrdinalIgnoreCase)
@@ -917,6 +1710,7 @@ public partial class MainWindow : Window
             }
             SetStatus($"Catalog unavailable ({reason}). Library games remain ready.");
             RenderDownloadsCards();
+            return false;
         }
     }
 
@@ -940,7 +1734,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private string EnqueuePendingRequest(string kind, string gameId = "")
+    private string EnqueuePendingRequest(string kind, string gameId = "", string pin = "", string peerId = "", string peerAlias = "")
     {
         string reqId = Guid.NewGuid().ToString("N");
         lock (_pendingReqLock)
@@ -953,6 +1747,9 @@ public partial class MainWindow : Window
                 RequestId = reqId,
                 Kind = kind,
                 GameId = gameId,
+                Pin = pin,
+                PeerId = peerId,
+                PeerAlias = peerAlias,
                 CreatedUtc = DateTime.UtcNow
             });
         }
@@ -999,8 +1796,15 @@ public partial class MainWindow : Window
         if (_shuttingDown) return;
         string label = string.IsNullOrWhiteSpace(env.SourceAlias) ? "Build PC" : env.SourceAlias.Trim();
         _lastWorkingBuildTarget = (env.SourceHost, env.SourcePort, label);
+        if (env.IsDirectWired && !string.IsNullOrWhiteSpace(env.SourceHost))
+        {
+            int port = env.SourcePort > 0 ? env.SourcePort : GolemSyncDefaults.DefaultBuildPort;
+            _wiredPushBuildTarget = (env.SourceHost.Trim(), port, label);
+            _lastWiredPushUtc = DateTime.UtcNow;
+        }
         _catalog = env.Items ?? [];
         _catalogStatusError = null;
+        _catalogNeedsLink = false;
         _catalogLoadedOnce = true;
         _catalogViaReversePush = true;
 
@@ -1090,51 +1894,75 @@ public partial class MainWindow : Window
 
         DownloadsCountText.Text = _catalog.Count == 1 ? "1 available" : $"{_catalog.Count} available";
 
-        var filtered = _catalog
+        var filtered = SortCatalogGames(_catalog
             .Where(c => string.IsNullOrEmpty(query)
                 || c.DisplayTitle.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || c.Platform.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+                || c.Platform.Contains(query, StringComparison.OrdinalIgnoreCase)));
 
         if (_catalog.Count == 0)
         {
             DownloadsEmptyState.IsVisible = true;
-            DownloadsRetryBtn.IsVisible = !string.IsNullOrWhiteSpace(_catalogStatusError);
-            if (!string.IsNullOrWhiteSpace(_catalogStatusError))
+            bool isWired = IsWiredConnected;
+            bool needsLink = !isWired && (_catalogNeedsLink || !IsLatchedToBuild);
+            LinkCatalogNowBtn.IsVisible = needsLink;
+            EnableWiredCatalogBtn.IsVisible = needsLink && !IsWiredLinkConfigured;
+            DownloadsRetryBtn.IsVisible = !needsLink && !string.IsNullOrWhiteSpace(_catalogStatusError);
+            if (isWired)
+            {
+                string wiredName = GetActiveWiredBuildPeer()?.Alias ?? "Golem Build PC";
+                DownloadsEmptyTitleText.Text = $"Plugged into {wiredName} (Wired)";
+                DownloadsEmptyHintText.Text = "Connected directly via cable — loading catalog from Golem Build...";
+                DownloadsEmptyHintText.IsVisible = true;
+                EnqueuePendingRequest("refresh_catalog");
+            }
+            else if (needsLink)
+            {
+                DownloadsEmptyTitleText.Text = "Link Your Catalog";
+                DownloadsEmptyHintText.IsVisible = false;
+            }
+            else if (!string.IsNullOrWhiteSpace(_catalogStatusError))
             {
                 DownloadsEmptyTitleText.Text = "Could not load Golem Build catalog";
                 DownloadsEmptyHintText.Text = $"{_catalogStatusError} [build {_currentBuild.BuildId}] — Your installed Library games still work normally.";
+                DownloadsEmptyHintText.IsVisible = true;
             }
             else if (ResolveBuildTarget() is null)
             {
                 DownloadsEmptyTitleText.Text = "No Golem Build PC Connected";
                 DownloadsEmptyHintText.Text = "Open Golem on your Windows PC, or configure it in Settings.";
+                DownloadsEmptyHintText.IsVisible = true;
             }
             else if (!_catalogLoadedOnce || _activeCatalogTask is { IsCompleted: false })
             {
                 DownloadsEmptyTitleText.Text = "Searching for Golem Build...";
                 DownloadsEmptyHintText.Text = "Looking for Golem on your local network...";
+                DownloadsEmptyHintText.IsVisible = true;
             }
             else
             {
                 DownloadsEmptyTitleText.Text = "No finished PC ports found on Golem Build";
                 DownloadsEmptyHintText.Text = "Build a PC port (or connect a native PC game) in Golem on your PC and it will appear here.";
+                DownloadsEmptyHintText.IsVisible = true;
             }
             return;
         }
 
+        LinkCatalogNowBtn.IsVisible = false;
+        EnableWiredCatalogBtn.IsVisible = false;
         DownloadsRetryBtn.IsVisible = false;
         if (filtered.Count == 0)
         {
             DownloadsEmptyState.IsVisible = true;
-            DownloadsEmptyTitleText.Text = "No matching downloads";
+            DownloadsEmptyTitleText.Text = "No matching catalog games";
             DownloadsEmptyHintText.Text = "Try clearing your search filter.";
+            DownloadsEmptyHintText.IsVisible = true;
             return;
         }
 
         DownloadsEmptyState.IsVisible = false;
 
         var installedById = _games.ToDictionary(g => g.GameId, StringComparer.OrdinalIgnoreCase);
+        double halfGap = _cardGap / 2.0;
 
         foreach (CatalogGameItem item in filtered)
         {
@@ -1144,23 +1972,26 @@ public partial class MainWindow : Window
             string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
             Bitmap? coverBmp = TryLoadBitmap(coverPath);
 
-            var card = new Border
+            var cardBtn = new Button
             {
-                Width = 176,
+                Classes = { "gameCardBtn" },
+                Width = _cardWidth,
                 Background = Brush.Parse("#141722"),
-                BorderBrush = Brush.Parse(installed ? "#16A34A" : "#262B3B"),
+                BorderBrush = Brush.Parse(updateAvail ? "#06B6D4" : (installed ? "#16A34A" : "#262B3B")),
                 BorderThickness = new Thickness(1.5),
                 CornerRadius = new CornerRadius(10),
-                Margin = new Thickness(8),
-                ClipToBounds = true
+                Padding = new Thickness(0),
+                Margin = new Thickness(halfGap),
+                ClipToBounds = true,
+                Tag = item.GameId
             };
 
             var stack = new StackPanel();
 
             var posterBox = new Border
             {
-                Width = 176,
-                Height = 248,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Height = _cardPosterHeight,
                 Background = Brush.Parse("#181C28"),
                 ClipToBounds = true
             };
@@ -1183,8 +2014,8 @@ public partial class MainWindow : Window
                 {
                     Source = coverBmp,
                     Stretch = Stretch.UniformToFill,
-                    Width = 176,
-                    Height = 248
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Stretch
                 });
             }
 
@@ -1201,7 +2032,26 @@ public partial class MainWindow : Window
                 Child = new TextBlock { Text = platUpper, FontSize = 10, FontWeight = FontWeight.ExtraBold, Foreground = Brush.Parse("#FFFFFF") }
             });
 
-            if (installed)
+            if (updateAvail)
+            {
+                posterPanel.Children.Add(new Border
+                {
+                    Background = Brush.Parse("#0E7490"),
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(7, 2),
+                    Margin = new Thickness(8),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Child = new TextBlock
+                    {
+                        Text = $"UPDATE {PortVersionService.FormatDisplay(item.PortVersion)}",
+                        FontSize = 9.5,
+                        FontWeight = FontWeight.Bold,
+                        Foreground = Brush.Parse("#ECFEFF")
+                    }
+                });
+            }
+            else if (installed)
             {
                 posterPanel.Children.Add(new Border
                 {
@@ -1238,24 +2088,48 @@ public partial class MainWindow : Window
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
 
-            var dlBtn = new Button
+            string pillBg = updateAvail ? "#0E7490" : (installed ? "#132A1F" : "#1D4ED8");
+            string pillBorder = updateAvail ? "#06B6D4" : (installed ? "#16A34A" : "#3B82F6");
+            string pillFg = updateAvail ? "#ECFEFF" : (installed ? "#86EFAC" : "#FFFFFF");
+            string pillLabel = updateAvail ? "View & Update" : (installed ? "In Library" : "Download");
+
+            body.Children.Add(new Border
             {
-                Classes = { updateAvail || !installed ? "primaryActionBtn" : "secondaryActionBtn" },
-                Content = updateAvail
-                    ? $"Update to {PortVersionService.FormatDisplay(item.PortVersion)}"
-                    : (installed ? "Reinstall Build" : "Download"),
+                Background = Brush.Parse(pillBg),
+                BorderBrush = Brush.Parse(pillBorder),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Height = 30,
+                Padding = new Thickness(8, 0),
+                Margin = new Thickness(0, 2, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Center,
-                Padding = new Thickness(8, 6),
-                FontSize = 12
-            };
-            dlBtn.Click += (_, _) => _ = DownloadCatalogItemAsync(item, showCompletionPopup: true);
-            body.Children.Add(dlBtn);
+                Child = new TextBlock
+                {
+                    Text = pillLabel,
+                    FontSize = 12,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = Brush.Parse(pillFg),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            });
 
             stack.Children.Add(body);
-            card.Child = stack;
-            DownloadsCardsWrap.Children.Add(card);
+            cardBtn.Content = stack;
+            if (installedGame is not null)
+            {
+                InstalledGameState detailTarget = installedGame;
+                cardBtn.Click += (_, _) => OpenGameDetail(detailTarget);
+            }
+            else
+            {
+                CatalogGameItem dlTarget = item;
+                cardBtn.Click += (_, _) => _ = DownloadCatalogItemAsync(dlTarget, showCompletionPopup: true);
+            }
+            DownloadsCardsWrap.Children.Add(cardBtn);
         }
+
+        ApplyCardMetricsToWrap(DownloadsCardsWrap);
     }
 
     private async Task<bool> DownloadCatalogItemAsync(
@@ -1503,9 +2377,32 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SaveCurrentBrowseScrollOffset()
+    {
+        if (BrowseScrollViewer is null) return;
+        if (_activePage == PageLibrary)
+        {
+            _savedLibraryScrollOffset = BrowseScrollViewer.Offset;
+        }
+        else if (_activePage == PageCatalog)
+        {
+            _savedCatalogScrollOffset = BrowseScrollViewer.Offset;
+        }
+    }
+
     private void SwitchPage(int page, bool pushHistory = true)
     {
-        if (page == PageLibrary)
+        if (_activePage == PageDetail && page != PageDetail)
+        {
+            CancelActiveCapture();
+        }
+
+        if (IsBrowsePage(_activePage) && _activePage != page)
+        {
+            SaveCurrentBrowseScrollOffset();
+        }
+
+        if (IsBrowsePage(page))
         {
             _pageHistory.Clear();
         }
@@ -1515,27 +2412,99 @@ public partial class MainWindow : Window
         }
 
         _activePage = page;
-        LibraryView.IsVisible = page == PageLibrary;
+        LibraryView.IsVisible = IsBrowsePage(page);
+        LibrarySection.IsVisible = page == PageLibrary;
+        DownloadsSection.IsVisible = page == PageCatalog;
         SettingsView.IsVisible = page == PageSettings;
         DetailView.IsVisible = page == PageDetail;
-        UniversalBackBtn.IsVisible = page != PageLibrary;
-    }
+        UniversalBackBtn.IsVisible = !IsBrowsePage(page);
 
-    private static void StyleTab(Button btn, bool active)
-    {
-        btn.Background = Brush.Parse(active ? "#1E3A8A" : "#14161F");
-        btn.BorderBrush = Brush.Parse(active ? "#3B82F6" : "#252836");
-        btn.Foreground = Brush.Parse(active ? "#FFFFFF" : "#94A3B8");
+        if (SwitchViewBtn is not null)
+        {
+            SwitchViewBtn.Content = page == PageCatalog ? "Switch to Library" : "Switch to Catalog";
+        }
+
+        if (IsBrowsePage(page))
+        {
+            ApplyResponsiveLayout(forcePanelWidthUpdate: true);
+            Vector restoreOffset = page == PageCatalog ? _savedCatalogScrollOffset : _savedLibraryScrollOffset;
+            if (BrowseScrollViewer is not null)
+            {
+                BrowseScrollViewer.Offset = restoreOffset;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_activePage == page && BrowseScrollViewer is not null)
+                    {
+                        BrowseScrollViewer.Offset = restoreOffset;
+                    }
+                }, DispatcherPriority.Loaded);
+            }
+        }
     }
 
     private void NavigateBack()
     {
         int target = _pageHistory.Count > 0 ? _pageHistory.Pop() : PageLibrary;
-        if (target == PageLibrary)
+        if (IsBrowsePage(target))
         {
             RefreshLibrary();
         }
         SwitchPage(target, pushHistory: false);
+    }
+
+    private void OnSwitchViewClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_activePage == PageCatalog)
+        {
+            SwitchPage(PageLibrary);
+        }
+        else
+        {
+            SwitchPage(PageCatalog);
+            if (_catalog.Count == 0 && !_headlessRender)
+            {
+                _ = LoadCatalogAsync();
+            }
+        }
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_capturingEntry is not null) return;
+        if (FocusManager?.GetFocusedElement() is TextBox) return;
+
+        if (e.Key is Key.Escape or Key.BrowserBack)
+        {
+            if (UpdateCompleteOverlay.IsVisible)
+            {
+                OnUpdateCompleteOkClicked(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (LinkPinOverlay.IsVisible)
+            {
+                OnCancelLinkPinClicked(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (UsbSudoPasswordOverlay.IsVisible)
+            {
+                OnCancelUsbSudoClicked(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (UpdatePromptOverlay.IsVisible)
+            {
+                OnPromptCancelClicked(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (!IsBrowsePage(_activePage))
+            {
+                NavigateBack();
+                e.Handled = true;
+            }
+        }
     }
 
     private void OnUniversalBackClicked(object? sender, RoutedEventArgs e)
@@ -1555,19 +2524,114 @@ public partial class MainWindow : Window
     {
         UpdateLanStatusBadge();
         UpdatePeersUi();
+        RefreshWiredLinkUi();
         SwitchPage(PageSettings);
+        SelectSettingsSection(_activeSettingsSection);
         if (_availableProtonReleases.Count == 0 && !_headlessRender)
         {
             OnRefreshProtonListClicked(sender, e);
         }
     }
 
+    private void OnSettingsTocClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string secId })
+        {
+            SelectSettingsSection(secId);
+        }
+    }
+
+    private void SelectSettingsSection(string sectionId)
+    {
+        string norm = (sectionId ?? "").Trim().ToLowerInvariant() switch
+        {
+            SettingsSecConnection => SettingsSecConnection,
+            SettingsSecDevice => SettingsSecDevice,
+            SettingsSecProton => SettingsSecProton,
+            SettingsSecAbout => SettingsSecAbout,
+            _ => SettingsSecUpdates
+        };
+
+        SetActiveSettingsTocButton(norm);
+        Control? target = norm switch
+        {
+            SettingsSecConnection => ConnectionSection,
+            SettingsSecDevice => DeviceSection,
+            SettingsSecProton => ProtonSection,
+            SettingsSecAbout => AboutSection,
+            _ => UpdatesSection
+        };
+        if (target is null || SettingsScrollViewer is null || SettingsContentStack is null) return;
+
+        Point? pos = target.TranslatePoint(new Point(0, 0), SettingsContentStack);
+        if (pos.HasValue)
+        {
+            _suppressSettingsScrollSpy = true;
+            double maxOffsetY = Math.Max(0, SettingsScrollViewer.Extent.Height - SettingsScrollViewer.Viewport.Height);
+            double targetY = Math.Clamp(pos.Value.Y - 6, 0, maxOffsetY);
+            SettingsScrollViewer.Offset = new Vector(0, targetY);
+            Dispatcher.UIThread.Post(() => _suppressSettingsScrollSpy = false, DispatcherPriority.Background);
+        }
+    }
+
+    private void SetActiveSettingsTocButton(string sectionId)
+    {
+        _activeSettingsSection = sectionId;
+        UpdateSettingsTocButton(TocConnectionBtn, TocConnectionIcon, sectionId == SettingsSecConnection);
+        UpdateSettingsTocButton(TocDeviceBtn, TocDeviceIcon, sectionId == SettingsSecDevice);
+        UpdateSettingsTocButton(TocProtonBtn, TocProtonIcon, sectionId == SettingsSecProton);
+        UpdateSettingsTocButton(TocUpdatesBtn, TocUpdatesIcon, sectionId == SettingsSecUpdates);
+        UpdateSettingsTocButton(TocAboutBtn, TocAboutIcon, sectionId == SettingsSecAbout);
+    }
+
+    private static void UpdateSettingsTocButton(Button? btn, PathIcon? icon, bool active)
+    {
+        if (btn is not null)
+        {
+            btn.Classes.Set("active", active);
+        }
+        if (icon is not null)
+        {
+            icon.Foreground = Brush.Parse(active ? "#3B82F6" : "#71717A");
+        }
+    }
+
+    private void OnSettingsScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        if (_suppressSettingsScrollSpy || SettingsScrollViewer is null || SettingsContentStack is null) return;
+
+        double maxOffsetY = Math.Max(0, SettingsScrollViewer.Extent.Height - SettingsScrollViewer.Viewport.Height);
+        if (maxOffsetY <= 1) return;
+
+        double offsetY = SettingsScrollViewer.Offset.Y;
+        if (offsetY >= maxOffsetY - 4)
+        {
+            SetActiveSettingsTocButton(SettingsSecAbout);
+            return;
+        }
+
+        double threshold = offsetY + 80;
+        string current = SettingsSecUpdates;
+        foreach ((string id, Control? sec) in new (string, Control?)[]
+                 {
+                     (SettingsSecUpdates, UpdatesSection),
+                     (SettingsSecConnection, ConnectionSection),
+                     (SettingsSecDevice, DeviceSection),
+                     (SettingsSecProton, ProtonSection),
+                     (SettingsSecAbout, AboutSection)
+                 })
+        {
+            Point? pos = sec?.TranslatePoint(new Point(0, 0), SettingsContentStack);
+            if (pos.HasValue && pos.Value.Y <= threshold)
+            {
+                current = id;
+            }
+        }
+        SetActiveSettingsTocButton(current);
+    }
+
     private void OnBackToLibraryClicked(object? sender, RoutedEventArgs e)
         => NavigateBack();
-
-    private void OnSubTabInfoClicked(object? sender, RoutedEventArgs e) => SwitchDetailSubTab(DetailTabInfo);
-    private void OnSubTabControlsClicked(object? sender, RoutedEventArgs e) => SwitchDetailSubTab(DetailTabControls);
-    private void OnSubTabSavesClicked(object? sender, RoutedEventArgs e) => SwitchDetailSubTab(DetailTabSaves);
 
     private async void OnRefreshClicked(object? sender, RoutedEventArgs e)
     {
@@ -1615,6 +2679,7 @@ public partial class MainWindow : Window
     private void OnResetControlsClicked(object? sender, RoutedEventArgs e)
     {
         if (_selectedGame is null) return;
+        CancelActiveCapture();
         GameControlsConfig fresh = PortControlsTranslator.BuildDefaultConfig(
             _selectedGame.GameTitle,
             _selectedGame.Platform,
@@ -1720,6 +2785,7 @@ public partial class MainWindow : Window
             _availableProtonReleases = versions;
             _pendingProtonPromptOption = latest;
             _pendingLaunchAfterProtonPrompt = (game, forceProton);
+            _activePromptKind = PendingUpdatePromptKind.Proton;
 
             UpdatePromptBadgeText.Text = "PROTON REQUIRED";
             UpdatePromptTitleText.Text = "Download proton-latest?";
@@ -1990,8 +3056,13 @@ public partial class MainWindow : Window
 
         LoadProtonSettingsUi();
         LinuxDesktopRegPanel.IsVisible = OperatingSystem.IsLinux();
-        StoragePathsText.Text = $"Sacred Storage Root: {_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free) · ROMs/<game>/ · Saves/<game>/";
-        UpdateVersionText.Text = $"Installed Version: v{_currentBuild.Version} · build {_currentBuild.BuildId}";
+        StoragePathsText.Text = $"{_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free) · ROMs/<game>/ · Saves/<game>/";
+        AppUpdateVersionText.Text = $"Installed Version: v{_currentBuild.Version} · build {_currentBuild.BuildId}";
+        AboutVersionBadgeText.Text = $"v{_currentBuild.Version}";
+        AboutBuildIdText.Text = $"Handheld & SteamOS companion launcher for Golem PC ports (build {_currentBuild.BuildId}).";
+        SettingsVersionFooterText.Text = $"Golem Play v{_currentBuild.Version} · build {_currentBuild.BuildId}";
+        RefreshPairingUi();
+        RefreshWiredLinkUi();
     }
 
     private void OnRegisterLinuxAppClicked(object? sender, RoutedEventArgs e)
@@ -2201,12 +3272,265 @@ public partial class MainWindow : Window
         LanStatusBadgeText.Text = ok ? $"LAN Ready (port {port})" : "LAN Offline";
 
         string localIp = LanDiscoveryService.GetPrimaryLocalIp();
-        string transport = _catalogViaReversePush
-            ? "Reverse Push (PC -> Handheld)"
-            : (_catalog.Count > 0 ? "Direct LAN" : "Waiting for PC");
+        string transport = IsWiredConnected
+            ? "Wired Direct Link"
+            : (_catalogViaReversePush
+                ? "Reverse Push (PC -> Handheld)"
+                : (_catalog.Count > 0 ? "Direct LAN" : "Waiting for PC"));
         ConnectionDetailText.Text = ok
             ? $"Handheld IP: {localIp}:{port} · Catalog Transport: {transport} · Build: {_currentBuild.BuildId}"
             : $"Listener failed on port {_storage.Settings.HttpPort}: {_server?.LastError ?? "unknown error"} · Tap Reconnect / Retry LAN";
+    }
+
+    private void RefreshPairingUi()
+    {
+        bool latched = IsLatchedToBuild;
+        UnpairPcBtn.IsVisible = latched;
+        SettingsLinkCatalogBtn.Content = latched ? "Re-Link Wireless (PIN)" : "Wireless (PIN)";
+        if (latched)
+        {
+            string alias = string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildAlias) ? "Build PC" : _storage.Settings.PairedBuildAlias;
+            string endpoint = !string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildHost)
+                ? $" ({_storage.Settings.PairedBuildHost}:{_storage.Settings.PairedBuildPort})"
+                : "";
+            PairedStatusText.Text = $"Linked to {alias}{endpoint}. Only this Golem Build PC can sync with this device.";
+            PairedStatusText.Foreground = Brush.Parse("#6EE7B7");
+        }
+        else
+        {
+            PairedStatusText.Text = "Not linked wirelessly yet — click Wireless (PIN) to show a 6-digit PIN, then click Add New Device in Golem on your PC.";
+            PairedStatusText.Foreground = Brush.Parse(_catalogNeedsLink ? "#FCD34D" : "#94A3B8");
+        }
+        RefreshWiredLinkUi();
+    }
+
+    private void RefreshWiredLinkUi()
+    {
+        if (WiredEnabledBadge is null || WiredLinkStatusText is null) return;
+        bool configured = IsWiredLinkConfigured;
+        bool active = IsWiredConnected;
+
+        WiredEnabledBadge.IsVisible = configured;
+        EnableWiredSettingsBtn.IsVisible = !configured;
+        ReapplyWiredSettingsBtn.IsVisible = configured;
+        if (DisableWiredSettingsBtn is not null)
+        {
+            DisableWiredSettingsBtn.IsVisible = OperatingSystem.IsLinux() && configured;
+        }
+
+        if (active && GetActiveWiredBuildPeer() is { } w)
+        {
+            WiredLinkStatusText.Text = $"Connected directly to {w.Alias} ({w.Host}:{w.Port}) via USB-C — no PIN or work network needed.";
+            WiredLinkStatusText.Foreground = Brush.Parse("#67E8F9");
+        }
+        else if (configured)
+        {
+            WiredLinkStatusText.Text = "Enabled — connect directly to your Windows PC with a USB-A to USB-C data cable.";
+            WiredLinkStatusText.Foreground = Brush.Parse("#6EE7B7");
+        }
+        else
+        {
+            WiredLinkStatusText.Text = "Connect directly to your Windows PC with a USB-A to USB-C data cable — no Ethernet adapter or work Wi-Fi needed.";
+            WiredLinkStatusText.Foreground = Brush.Parse("#94A3B8");
+        }
+    }
+
+    private void ApplyWiredLinkEnabled(string summary, bool showPopup = false, bool triggerDiscovery = true, string? details = null)
+    {
+        if (!_storage.Settings.WiredLinkEnabled)
+        {
+            _storage.Settings.WiredLinkEnabled = true;
+            _storage.SaveSettings(_storage.Settings);
+        }
+
+        RefreshWiredLinkUi();
+        RenderDownloadsCards();
+        UpdateLanStatusBadge();
+        UpdatePeersUi();
+        SetStatus(summary);
+
+        if (triggerDiscovery)
+        {
+            _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+            _ = LoadCatalogAsync(forceRefresh: true);
+        }
+
+        if (showPopup && !_headlessRender && !_runningSelfTest)
+        {
+            string body = string.IsNullOrWhiteSpace(details) ? summary : $"{summary}\n\n{details}";
+            ShowUpdateCompletePopup("USB-C Direct-Link Enabled", body);
+        }
+    }
+
+    private void ShowWiredSetupFailure(WiredLinkSetupResult result)
+    {
+        string errText = string.IsNullOrWhiteSpace(result.Details) ? result.Summary : $"{result.Summary} {result.Details}";
+        WiredLinkStatusText.Text = errText;
+        WiredLinkStatusText.Foreground = Brush.Parse("#FCD34D");
+        SetStatus(result.Summary);
+        if (DownloadsEmptyState.IsVisible && _catalog.Count == 0)
+        {
+            DownloadsEmptyHintText.Text = errText;
+            DownloadsEmptyHintText.IsVisible = true;
+        }
+    }
+
+    private async void OnEnableWiredConnectionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_enablingWiredLink) return;
+        _enablingWiredLink = true;
+        SetWiredActionButtonsEnabled(false);
+        SetStatus("Configuring USB-C Direct-Link (CDC-NCM 169.254.77.2)...");
+
+        try
+        {
+            WiredLinkSetupResult result = await WiredLinkSetupService.EnableWiredLinkAsync();
+            if (result.Status == WiredLinkSetupStatus.NeedsPassword)
+            {
+                OpenUsbSudoPasswordModal();
+                SetStatus("Enter your SteamOS password once to install the USB-C Direct-Link helper.");
+            }
+            else if (result.Success)
+            {
+                ApplyWiredLinkEnabled(result.Summary, showPopup: true, triggerDiscovery: true, details: result.Details);
+            }
+            else
+            {
+                ShowWiredSetupFailure(result);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"USB link setup error: {ex.Message}");
+        }
+        finally
+        {
+            _enablingWiredLink = false;
+            SetWiredActionButtonsEnabled(true);
+        }
+    }
+
+    private async void OnDisableWiredConnectionClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_enablingWiredLink) return;
+        _enablingWiredLink = true;
+        SetWiredActionButtonsEnabled(false);
+        SetStatus("Returning USB-C port to normal Host mode...");
+
+        try
+        {
+            WiredLinkSetupResult result = await WiredLinkSetupService.DisableWiredLinkAsync();
+            SetStatus(result.Summary);
+            if (result.Success)
+            {
+                WiredLinkStatusText.Text = $"{result.Summary} Click Activate USB Link to reconnect via USB-A-to-C.";
+                WiredLinkStatusText.Foreground = Brush.Parse("#CBD5E1");
+            }
+            else
+            {
+                ShowWiredSetupFailure(result);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Disable USB link failed: {ex.Message}");
+        }
+        finally
+        {
+            _enablingWiredLink = false;
+            SetWiredActionButtonsEnabled(true);
+        }
+    }
+
+    private void SetWiredActionButtonsEnabled(bool enabled)
+    {
+        EnableWiredCatalogBtn.IsEnabled = enabled;
+        EnableWiredSettingsBtn.IsEnabled = enabled;
+        ReapplyWiredSettingsBtn.IsEnabled = enabled;
+        if (DisableWiredSettingsBtn is not null)
+        {
+            DisableWiredSettingsBtn.IsEnabled = enabled;
+        }
+    }
+
+    private void OpenUsbSudoPasswordModal()
+    {
+        UsbSudoPasswordBox.Text = "";
+        UsbSudoErrorText.Text = "";
+        UsbSudoErrorText.IsVisible = false;
+        CancelUsbSudoBtn.IsEnabled = true;
+        ConfirmUsbSudoBtn.IsEnabled = true;
+        UsbSudoPasswordOverlay.IsVisible = true;
+        Dispatcher.UIThread.Post(() => UsbSudoPasswordBox.Focus(), DispatcherPriority.Loaded);
+    }
+
+    private void OnCancelUsbSudoClicked(object? sender, RoutedEventArgs e)
+    {
+        UsbSudoPasswordBox.Text = "";
+        UsbSudoErrorText.Text = "";
+        UsbSudoErrorText.IsVisible = false;
+        UsbSudoPasswordOverlay.IsVisible = false;
+    }
+
+    private void OnUsbSudoPasswordKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            OnConfirmUsbSudoClicked(sender, new RoutedEventArgs());
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            OnCancelUsbSudoClicked(sender, new RoutedEventArgs());
+        }
+    }
+
+    private async void OnConfirmUsbSudoClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_enablingWiredLink) return;
+        string password = UsbSudoPasswordBox.Text ?? "";
+        UsbSudoPasswordBox.Text = "";
+        UsbSudoErrorText.IsVisible = false;
+
+        _enablingWiredLink = true;
+        CancelUsbSudoBtn.IsEnabled = false;
+        ConfirmUsbSudoBtn.IsEnabled = false;
+        SetWiredActionButtonsEnabled(false);
+
+        try
+        {
+            WiredLinkSetupResult result = await WiredLinkSetupService.EnableWiredLinkAsync(password);
+            if (result.Success)
+            {
+                UsbSudoPasswordOverlay.IsVisible = false;
+                ApplyWiredLinkEnabled(result.Summary, showPopup: true, triggerDiscovery: true, details: result.Details);
+            }
+            else
+            {
+                UsbSudoErrorText.Text = string.IsNullOrWhiteSpace(result.Details)
+                    ? result.Summary
+                    : $"{result.Summary}\n{result.Details}";
+                UsbSudoErrorText.IsVisible = true;
+                ShowWiredSetupFailure(result);
+                if (result.Status == WiredLinkSetupStatus.WrongPassword)
+                {
+                    Dispatcher.UIThread.Post(() => UsbSudoPasswordBox.Focus(), DispatcherPriority.Loaded);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            UsbSudoErrorText.Text = $"USB link setup error: {ex.Message}";
+            UsbSudoErrorText.IsVisible = true;
+        }
+        finally
+        {
+            _enablingWiredLink = false;
+            CancelUsbSudoBtn.IsEnabled = true;
+            ConfirmUsbSudoBtn.IsEnabled = true;
+            SetWiredActionButtonsEnabled(true);
+        }
     }
 
     private void UpdatePeersUi()
@@ -2215,14 +3539,52 @@ public partial class MainWindow : Window
             .Where(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase))
             .ToList() ?? [];
 
-        if (buildPeers.Count > 0)
+        if (GetActiveWiredBuildPeer() is { } wired)
+        {
+            PcPeerBadge.Background = Brush.Parse("#0E4F5C");
+            PcPeerBadge.BorderBrush = Brush.Parse("#22D3EE");
+            PcPeerBadgeText.Foreground = Brush.Parse("#A5F3FC");
+            PcPeerBadgeText.Text = $"WIRED: {wired.Alias}";
+            DiscoveredPcsText.Text = $"Wired link active: {wired.Alias} ({wired.Host}:{wired.Port}) — no PIN or work network needed.";
+            RefreshPairingUi();
+            return;
+        }
+
+        if (IsLatchedToBuild)
+        {
+            PeerAnnouncement? latchedLive = buildPeers.FirstOrDefault(p =>
+                string.Equals(p.PeerId, _storage.Settings.PairedBuildPeerId, StringComparison.OrdinalIgnoreCase));
+            string latchedAlias = !string.IsNullOrWhiteSpace(latchedLive?.Alias)
+                ? latchedLive!.Alias.Trim()
+                : (!string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildAlias) ? _storage.Settings.PairedBuildAlias : "Build PC");
+
+            if (latchedLive is not null)
+            {
+                PcPeerBadge.Background = Brush.Parse("#132A1F");
+                PcPeerBadge.BorderBrush = Brush.Parse("#16A34A");
+                PcPeerBadgeText.Foreground = Brush.Parse("#86EFAC");
+                PcPeerBadgeText.Text = $"PC: {latchedAlias} (Paired)";
+            }
+            else
+            {
+                PcPeerBadge.Background = Brush.Parse("#1E293B");
+                PcPeerBadge.BorderBrush = Brush.Parse("#3B82F6");
+                PcPeerBadgeText.Foreground = Brush.Parse("#93C5FD");
+                PcPeerBadgeText.Text = $"PC: {latchedAlias} (Offline)";
+            }
+            DiscoveredPcsText.Text = buildPeers.Count > 0
+                ? "Discovered PCs: " + string.Join(", ", buildPeers.Select(b => string.IsNullOrWhiteSpace(b.Alias) ? "Build PC" : b.Alias.Trim()))
+                : $"Paired PC: {latchedAlias} ({_storage.Settings.PairedBuildHost}:{_storage.Settings.PairedBuildPort}) — waiting on LAN.";
+        }
+        else if (buildPeers.Count > 0)
         {
             PeerAnnouncement p = buildPeers[0];
             string alias = string.IsNullOrWhiteSpace(p.Alias) ? "Build PC" : p.Alias.Trim();
-            PcPeerBadge.Background = Brush.Parse("#132A1F");
-            PcPeerBadge.BorderBrush = Brush.Parse("#16A34A");
-            PcPeerBadgeText.Foreground = Brush.Parse("#86EFAC");
-            PcPeerBadgeText.Text = $"PC: {alias}";
+            bool needsPin = p.RequiresPin;
+            PcPeerBadge.Background = Brush.Parse(needsPin ? "#2B1F0E" : "#132A1F");
+            PcPeerBadge.BorderBrush = Brush.Parse(needsPin ? "#F59E0B" : "#16A34A");
+            PcPeerBadgeText.Foreground = Brush.Parse(needsPin ? "#FCD34D" : "#86EFAC");
+            PcPeerBadgeText.Text = needsPin ? $"PC: {alias} (PIN Needed)" : $"PC: {alias}";
             DiscoveredPcsText.Text = "Discovered PCs: " + string.Join(", ", buildPeers.Select(b => string.IsNullOrWhiteSpace(b.Alias) ? "Build PC" : b.Alias.Trim()));
         }
         else if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
@@ -2232,13 +3594,16 @@ public partial class MainWindow : Window
             {
                 _probedManualHost = manualHost;
                 _manualPeerAlias = null;
+                _manualPeerRequiresPin = false;
                 _ = ProbeManualPeerAliasAsync(manualHost, _storage.Settings.ManualBuildPort);
             }
 
-            PcPeerBadge.Background = Brush.Parse("#1E293B");
-            PcPeerBadge.BorderBrush = Brush.Parse("#3B82F6");
-            PcPeerBadgeText.Foreground = Brush.Parse("#93C5FD");
-            PcPeerBadgeText.Text = $"PC: {_manualPeerAlias ?? "Connected"}";
+            PcPeerBadge.Background = Brush.Parse(_manualPeerRequiresPin ? "#2B1F0E" : "#1E293B");
+            PcPeerBadge.BorderBrush = Brush.Parse(_manualPeerRequiresPin ? "#F59E0B" : "#3B82F6");
+            PcPeerBadgeText.Foreground = Brush.Parse(_manualPeerRequiresPin ? "#FCD34D" : "#93C5FD");
+            PcPeerBadgeText.Text = _manualPeerRequiresPin
+                ? $"PC: {_manualPeerAlias ?? "Manual PC"} (PIN Needed)"
+                : $"PC: {_manualPeerAlias ?? "Connected"}";
             DiscoveredPcsText.Text = _manualPeerAlias is not null
                 ? $"Discovered PCs: {_manualPeerAlias} (manual fallback)"
                 : "Discovered PCs: connected via manual fallback.";
@@ -2251,6 +3616,8 @@ public partial class MainWindow : Window
             PcPeerBadgeText.Text = "PC: Searching LAN...";
             DiscoveredPcsText.Text = "Discovered PCs: none on LAN yet.";
         }
+
+        RefreshPairingUi();
     }
 
     private async Task ProbeManualPeerAliasAsync(string host, int port)
@@ -2258,10 +3625,18 @@ public partial class MainWindow : Window
         try
         {
             PeerAnnouncement? info = await _client.ProbePeerAsync(host, port);
-            if (info is not null && !string.IsNullOrWhiteSpace(info.Alias))
+            if (info is not null)
             {
-                _manualPeerAlias = info.Alias.Trim();
-                Dispatcher.UIThread.Post(UpdatePeersUi);
+                if (!string.IsNullOrWhiteSpace(info.Alias))
+                {
+                    _manualPeerAlias = info.Alias.Trim();
+                }
+                _manualPeerRequiresPin = info.RequiresPin;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    UpdatePeersUi();
+                    RenderDownloadsCards();
+                });
             }
         }
         catch
@@ -2273,6 +3648,60 @@ public partial class MainWindow : Window
     {
         var list = new List<(string Host, int Port, string Label)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (GetActiveWiredBuildPeer() is { } wired)
+        {
+            string key = $"{wired.Host}:{wired.Port}";
+            if (seen.Add(key))
+            {
+                list.Add((wired.Host, wired.Port, wired.Alias));
+            }
+        }
+
+        if (IsLatchedToBuild)
+        {
+            string pairedPeerId = _storage.Settings.PairedBuildPeerId.Trim();
+            if (_discovery is not null)
+            {
+                foreach (PeerAnnouncement p in _discovery.GetPeers()
+                    .Where(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(p.PeerId, pairedPeerId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (string.IsNullOrWhiteSpace(p.HostIp)) continue;
+                    string key = $"{p.HostIp}:{p.HttpPort}";
+                    if (seen.Add(key))
+                    {
+                        string alias = string.IsNullOrWhiteSpace(p.Alias) ? _storage.Settings.PairedBuildAlias : p.Alias.Trim();
+                        list.Add((p.HostIp, p.HttpPort, string.IsNullOrWhiteSpace(alias) ? "Build PC" : alias));
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildHost))
+            {
+                string host = _storage.Settings.PairedBuildHost.Trim();
+                int port = _storage.Settings.PairedBuildPort > 0 ? _storage.Settings.PairedBuildPort : GolemSyncDefaults.DefaultBuildPort;
+                string key = $"{host}:{port}";
+                if (seen.Add(key))
+                {
+                    string alias = string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildAlias) ? "Build PC" : _storage.Settings.PairedBuildAlias;
+                    list.Add((host, port, alias));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
+            {
+                string host = _storage.Settings.ManualBuildHost.Trim();
+                int port = _storage.Settings.ManualBuildPort > 0 ? _storage.Settings.ManualBuildPort : GolemSyncDefaults.DefaultBuildPort;
+                string key = $"{host}:{port}";
+                if (seen.Add(key))
+                {
+                    list.Add((host, port, _manualPeerAlias ?? _storage.Settings.PairedBuildAlias ?? "Build PC"));
+                }
+            }
+
+            return list;
+        }
 
         if (_lastWorkingBuildTarget is { } last && !string.IsNullOrWhiteSpace(last.Host))
         {
@@ -2286,7 +3715,7 @@ public partial class MainWindow : Window
         if (_discovery is not null)
         {
             foreach (PeerAnnouncement p in _discovery.GetPeers()
-                .Where(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)))
+                .Where(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase) && !p.RequiresPin))
             {
                 if (string.IsNullOrWhiteSpace(p.HostIp)) continue;
                 string key = $"{p.HostIp}:{p.HttpPort}";
@@ -2298,7 +3727,7 @@ public partial class MainWindow : Window
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
+        if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost) && !_manualPeerRequiresPin)
         {
             string host = _storage.Settings.ManualBuildHost.Trim();
             int port = _storage.Settings.ManualBuildPort > 0 ? _storage.Settings.ManualBuildPort : GolemSyncDefaults.DefaultBuildPort;
@@ -2312,10 +3741,92 @@ public partial class MainWindow : Window
         return list;
     }
 
+    private void OnLinkCatalogNowClicked(object? sender, RoutedEventArgs e)
+    {
+        string pin = System.Security.Cryptography.RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+        lock (_linkPinLock)
+        {
+            _activePairingPin = pin;
+        }
+
+        string localIp = LanDiscoveryService.GetPrimaryLocalIp();
+        int port = _server?.IsRunning == true ? _server.ListenPort : _storage.Settings.HttpPort;
+        LinkPinDisplayText.Text = $"{pin[..3]} {pin[3..]}";
+        LinkPinStatusText.Text = $"Waiting for Golem Build to connect... (Handheld IP: {localIp}:{port})";
+        LinkPinOverlay.IsVisible = true;
+        _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+    }
+
+    private void OnCancelLinkPinClicked(object? sender, RoutedEventArgs e)
+    {
+        lock (_linkPinLock)
+        {
+            _activePairingPin = null;
+        }
+        LinkPinOverlay.IsVisible = false;
+        _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: false);
+    }
+
+    private void OnUnpairPcClicked(object? sender, RoutedEventArgs e)
+    {
+        _storage.Settings.PairedBuildPeerId = "";
+        _storage.Settings.PairedBuildAlias = "";
+        _storage.Settings.PairedBuildHost = "";
+        _storage.Settings.PairedBuildPort = GolemSyncDefaults.DefaultBuildPort;
+        _storage.Settings.PairedAuthToken = "";
+        _storage.SaveSettings(_storage.Settings);
+
+        _client.AuthToken = null;
+        _lastWorkingBuildTarget = null;
+        _catalog.Clear();
+        _catalogNeedsLink = false;
+        _catalogStatusError = null;
+        _pendingGameUpdates.Clear();
+        _pendingSaveSyncs.Clear();
+        InstallGameUpdatesBtn.IsVisible = false;
+
+        PairStatusText.Foreground = Brush.Parse("#CBD5E1");
+        PairStatusText.Text = "Unlinked from previous Golem Build PC.";
+        PairStatusText.IsVisible = true;
+        GameUpdateStatusText.Text = "Requires Golem open and linked on your PC to check installed ports & saves.";
+        SetStatus("Unlinked from Golem Build PC.");
+
+        UpdatePeersUi();
+        RenderLibraryCards();
+        RenderDownloadsCards();
+    }
+
     private (string Host, int Port)? ResolveBuildTarget()
     {
         List<(string Host, int Port, string Label)> cands = ResolveBuildCandidates();
         return cands.Count > 0 ? (cands[0].Host, cands[0].Port) : null;
+    }
+
+    private (string Host, int Port)? ResolveBuildTargetForAppUpdate()
+    {
+        (string Host, int Port)? primary = ResolveBuildTarget();
+        if (primary is not null) return primary;
+
+        if (_discovery is not null)
+        {
+            PeerAnnouncement? anyBuild = _discovery.GetPeers()
+                .FirstOrDefault(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(p.HostIp)
+                    && p.HttpPort > 0);
+            if (anyBuild is not null)
+            {
+                return (anyBuild.HostIp.Trim(), anyBuild.HttpPort);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
+        {
+            string host = _storage.Settings.ManualBuildHost.Trim();
+            int port = _storage.Settings.ManualBuildPort > 0 ? _storage.Settings.ManualBuildPort : GolemSyncDefaults.DefaultBuildPort;
+            return (host, port);
+        }
+
+        return null;
     }
 
     private void OnDevModeToggled(object? sender, RoutedEventArgs e)
@@ -2357,45 +3868,89 @@ public partial class MainWindow : Window
             : "Check for updates on launch disabled (NO).");
     }
 
-    private async void OnCheckUpdatesClicked(object? sender, RoutedEventArgs e)
-        => await RunUpdateCheckAsync(isStartupAuto: false);
+    private async void OnCheckAppUpdatesClicked(object? sender, RoutedEventArgs e)
+        => await RunAppUpdateCheckAsync(isStartupAuto: false);
+
+    private async void OnInstallAppUpdateClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_pendingAppUpdate is null)
+        {
+            await RunAppUpdateCheckAsync(isStartupAuto: false);
+            if (_pendingAppUpdate is null) return;
+        }
+        await ExecuteAppUpdateAsync();
+    }
+
+    private async void OnCheckGameUpdatesClicked(object? sender, RoutedEventArgs e)
+        => await RunGameUpdateCheckAsync(isStartupAuto: false);
+
+    private async void OnInstallGameUpdatesClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_pendingGameUpdates.Count == 0 && _pendingSaveSyncs.Count == 0)
+        {
+            await RunGameUpdateCheckAsync(isStartupAuto: false);
+            if (_pendingGameUpdates.Count == 0 && _pendingSaveSyncs.Count == 0) return;
+        }
+        await ExecuteGameUpdatesAsync();
+    }
 
     private async void OnInstallUpdateClicked(object? sender, RoutedEventArgs e)
     {
-        if (!HasAnyPendingUpdates())
+        if (_bannerUpdateKind == PendingUpdatePromptKind.AppUpdate)
         {
-            await RunUpdateCheckAsync(isStartupAuto: false);
-            if (!HasAnyPendingUpdates()) return;
+            await ExecuteAppUpdateAsync();
         }
-        await ExecuteAllPendingUpdatesAsync();
+        else if (_bannerUpdateKind == PendingUpdatePromptKind.GameUpdates)
+        {
+            await ExecuteGameUpdatesAsync();
+        }
     }
 
     private async void OnPromptInstallClicked(object? sender, RoutedEventArgs e)
     {
         UpdatePromptOverlay.IsVisible = false;
-        if (_pendingProtonPromptOption is not null)
+        PendingUpdatePromptKind kind = _activePromptKind;
+        _activePromptKind = PendingUpdatePromptKind.None;
+
+        if (kind == PendingUpdatePromptKind.Proton || _pendingProtonPromptOption is not null)
         {
-            ProtonReleaseOption opt = _pendingProtonPromptOption;
+            ProtonReleaseOption? opt = _pendingProtonPromptOption;
             var launchAfter = _pendingLaunchAfterProtonPrompt;
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
-            await InstallProtonReleaseAsync(opt, launchAfter);
+            if (opt is not null)
+            {
+                await InstallProtonReleaseAsync(opt, launchAfter);
+            }
             return;
         }
-        await ExecuteAllPendingUpdatesAsync();
+
+        if (kind == PendingUpdatePromptKind.AppUpdate)
+        {
+            await ExecuteAppUpdateAsync();
+        }
+        else if (kind == PendingUpdatePromptKind.GameUpdates)
+        {
+            await ExecuteGameUpdatesAsync();
+        }
     }
 
     private void OnPromptCancelClicked(object? sender, RoutedEventArgs e)
     {
         UpdatePromptOverlay.IsVisible = false;
-        if (_pendingProtonPromptOption is not null)
+        PendingUpdatePromptKind kind = _activePromptKind;
+        _activePromptKind = PendingUpdatePromptKind.None;
+
+        if (kind == PendingUpdatePromptKind.Proton || _pendingProtonPromptOption is not null)
         {
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
             StatusFooterText.Text = "Proton download cancelled. Download proton-latest in Settings or try again.";
             return;
         }
-        StatusFooterText.Text = "Updates postponed. Click Install Updates anytime in Settings.";
+        StatusFooterText.Text = kind == PendingUpdatePromptKind.AppUpdate
+            ? "App update postponed. Click Install App Update anytime in Settings → Updates."
+            : "Game updates postponed. Click Install Game Updates anytime in Settings → Updates.";
     }
 
     private async void OnUpdateCompleteOkClicked(object? sender, RoutedEventArgs e)
@@ -2444,7 +3999,7 @@ public partial class MainWindow : Window
         UpdateBannerProgress.IsVisible = false;
         BannerInstallUpdateBtn.IsVisible = false;
         UpdateBanner.IsVisible = true;
-        UpdateStatusText.Text = $"Updated to v{_currentBuild.Version} (build {_currentBuild.BuildId}).";
+        AppUpdateStatusText.Text = $"Updated to v{_currentBuild.Version} (build {_currentBuild.BuildId}).";
 
         ShowUpdateCompletePopup(
             items.Count > 1 ? "Updates Complete" : "Update Complete",
@@ -2455,11 +4010,15 @@ public partial class MainWindow : Window
     {
         await Task.Delay(800).ConfigureAwait(false);
         if (_shuttingDown || _headlessRender || !_storage.Settings.AutoUpdateOnLaunch) return;
-        await Dispatcher.UIThread.InvokeAsync(() => RunUpdateCheckAsync(isStartupAuto: true));
+        await Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            await RunAppUpdateCheckAsync(isStartupAuto: true);
+            if (ResolveBuildTarget() is not null)
+            {
+                await RunGameUpdateCheckAsync(isStartupAuto: true);
+            }
+        });
     }
-
-    private bool HasAnyPendingUpdates()
-        => _pendingUpdate is not null || _pendingGameUpdates.Count > 0 || _pendingSaveSyncs.Count > 0;
 
     private static bool IsGameUpdateAvailable(InstalledGameState game, CatalogGameItem cat)
     {
@@ -2476,90 +4035,133 @@ public partial class MainWindow : Window
         return false;
     }
 
-    private async Task RunUpdateCheckAsync(bool isStartupAuto)
+    private async Task RunAppUpdateCheckAsync(bool isStartupAuto)
     {
-        if (_checkingUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
-        _checkingUpdates = true;
-        CheckUpdatesBtn.IsEnabled = false;
-        CheckUpdatesBtn.Content = "Checking...";
-        UpdateStatusText.Text = "Checking for Golem Play, PC port, and save updates...";
-        SetStatus("Checking for updates...");
+        if (_checkingAppUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
+        _checkingAppUpdates = true;
+        CheckAppUpdatesBtn.IsEnabled = false;
+        CheckAppUpdatesBtn.Content = "Checking...";
+        AppUpdateStatusText.Text = "Checking for Golem Play app updates...";
+        SetStatus("Checking for Golem Play app updates...");
 
         try
         {
-            (string Host, int Port)? buildTarget = ResolveBuildTarget();
-            Task<UpdateCheckResult> appTask = _updater.CheckForUpdateAsync(_storage.Settings, buildTarget, _currentBuild);
-            Task? catalogTask = buildTarget is not null ? LoadCatalogAsync(forceRefresh: true) : null;
-
-            if (catalogTask is not null)
-            {
-                await Task.WhenAll(appTask, catalogTask).ConfigureAwait(true);
-            }
-            else
-            {
-                await appTask.ConfigureAwait(true);
-            }
-
-            UpdateCheckResult appRes;
-            try
-            {
-                appRes = appTask.Result;
-            }
-            catch (Exception ex)
-            {
-                appRes = new UpdateCheckResult { UpdateAvailable = false, Message = $"App update check skipped ({ex.Message})." };
-            }
+            (string Host, int Port)? buildTarget = ResolveBuildTargetForAppUpdate();
+            UpdateCheckResult appRes = await _updater.CheckForUpdateAsync(
+                _storage.Settings,
+                buildTarget,
+                _currentBuild,
+                lanAuthToken: _storage.Settings.PairedAuthToken);
             if (_shuttingDown) return;
-
-            var gameUpdates = new List<(InstalledGameState Game, CatalogGameItem Catalog)>();
-            var saveSyncs = new List<(InstalledGameState Game, CatalogGameItem Catalog, SaveSyncDirection Direction)>();
-
-            if (buildTarget is not null && catalogTask is not null)
-            {
-                try
-                {
-                    foreach (InstalledGameState g in _games)
-                    {
-                        CatalogGameItem? match = _catalog.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));
-                        if (match is null) continue;
-
-                        if (IsGameUpdateAvailable(g, match))
-                        {
-                            gameUpdates.Add((g, match));
-                        }
-
-                        SaveRevisionState localRev = _storage.RefreshSaveRevision(g.GameId, "Golem Play");
-                        SaveSyncDirection dir = SaveRevisionTracker.EvaluateDirection(localRev, match.SaveRevision, match.SaveCompositeSha256);
-                        if (dir is SaveSyncDirection.PullFromRemote or SaveSyncDirection.PushToRemote)
-                        {
-                            saveSyncs.Add((g, match, dir));
-                        }
-                    }
-
-                    RefreshLibrary();
-                }
-                catch
-                {
-                }
-            }
 
             UpdateStateRecord state = _storage.LoadUpdateState();
             state.LastCheckUtc = DateTime.UtcNow.ToString("O");
             _storage.SaveUpdateState(state);
 
             bool appUpdateEligible = appRes.UpdateAvailable && appRes.Manifest is not null;
+            _pendingAppUpdate = appUpdateEligible ? appRes : null;
+            InstallAppUpdateBtn.IsVisible = appUpdateEligible;
 
-            _pendingUpdate = appUpdateEligible ? appRes : null;
+            if (!appUpdateEligible)
+            {
+                AppUpdateStatusText.Text = appRes.Message;
+                SetStatus($"Golem Play is up to date (v{_currentBuild.Version}).");
+                return;
+            }
+
+            string line = $"• Golem Play ({_pendingAppUpdate!.Source}): v{_currentBuild.Version} → v{_pendingAppUpdate.Manifest!.Version} (build {_pendingAppUpdate.Manifest.BuildId})";
+            AppUpdateStatusText.Text = $"Update available: v{_pendingAppUpdate.Manifest.Version} ({_pendingAppUpdate.Source}).";
+            SetStatus("Golem Play app update available.");
+
+            ShowUpdatePromptModal(
+                PendingUpdatePromptKind.AppUpdate,
+                "App Update Available",
+                "A new version of Golem Play is available. Would you like to download and install it?",
+                "Install App Update",
+                [line]);
+        }
+        catch (Exception ex)
+        {
+            AppUpdateStatusText.Text = $"App update check error: {ex.Message}";
+            SetStatus($"App update check failed: {ex.Message}");
+        }
+        finally
+        {
+            _checkingAppUpdates = false;
+            CheckAppUpdatesBtn.Content = "Check App Updates";
+            CheckAppUpdatesBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task RunGameUpdateCheckAsync(bool isStartupAuto)
+    {
+        if (_checkingGameUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
+        _checkingGameUpdates = true;
+        CheckGameUpdatesBtn.IsEnabled = false;
+        CheckGameUpdatesBtn.Content = "Checking...";
+        GameUpdateStatusText.Text = "Checking connected Golem Build PC for game & save updates...";
+        SetStatus("Checking for game & save updates...");
+
+        try
+        {
+            (string Host, int Port)? buildTarget = ResolveBuildTarget();
+            if (buildTarget is null)
+            {
+                _pendingGameUpdates.Clear();
+                _pendingSaveSyncs.Clear();
+                InstallGameUpdatesBtn.IsVisible = false;
+                GameUpdateStatusText.Text = !IsLatchedToBuild
+                    ? "Linking required — click Link Catalog Now in Downloads (or Settings → Connection) first."
+                    : "Golem Build PC is not connected. Open Golem on your PC to check for game updates.";
+                if (!isStartupAuto) SetStatus(GameUpdateStatusText.Text);
+                return;
+            }
+
+            bool catalogOk = await LoadCatalogAsync(forceRefresh: true);
+            if (_shuttingDown) return;
+
+            if (!catalogOk)
+            {
+                _pendingGameUpdates.Clear();
+                _pendingSaveSyncs.Clear();
+                InstallGameUpdatesBtn.IsVisible = false;
+                GameUpdateStatusText.Text = "Could not reach Golem Build PC. Open Golem on your PC to check for game updates.";
+                if (!isStartupAuto) SetStatus(GameUpdateStatusText.Text);
+                return;
+            }
+
+            var gameUpdates = new List<(InstalledGameState Game, CatalogGameItem Catalog)>();
+            var saveSyncs = new List<(InstalledGameState Game, CatalogGameItem Catalog, SaveSyncDirection Direction)>();
+
+            foreach (InstalledGameState g in _games)
+            {
+                CatalogGameItem? match = _catalog.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));
+                if (match is null) continue;
+
+                if (IsGameUpdateAvailable(g, match))
+                {
+                    gameUpdates.Add((g, match));
+                }
+
+                SaveRevisionState localRev = _storage.RefreshSaveRevision(g.GameId, "Golem Play");
+                SaveSyncDirection dir = SaveRevisionTracker.EvaluateDirection(localRev, match.SaveRevision, match.SaveCompositeSha256);
+                if (dir is SaveSyncDirection.PullFromRemote or SaveSyncDirection.PushToRemote)
+                {
+                    saveSyncs.Add((g, match, dir));
+                }
+            }
+
+            RefreshLibrary();
+
             _pendingGameUpdates = gameUpdates;
             _pendingSaveSyncs = saveSyncs;
+            bool anyGameUpdates = gameUpdates.Count > 0 || saveSyncs.Count > 0;
+            InstallGameUpdatesBtn.IsVisible = anyGameUpdates;
 
-            bool anyUpdates = HasAnyPendingUpdates();
-            InstallUpdateBtn.IsVisible = anyUpdates;
-
-            if (!anyUpdates)
+            if (!anyGameUpdates)
             {
-                UpdateStatusText.Text = appRes.Message;
-                SetStatus($"You're up to date (v{_currentBuild.Version}).");
+                GameUpdateStatusText.Text = "All installed games & saves are up to date with Golem Build.";
+                if (!isStartupAuto) SetStatus("All installed games & saves are up to date.");
                 return;
             }
 
@@ -2578,38 +4180,49 @@ public partial class MainWindow : Window
                     : $"Push newer Golem Play save (r{g.SaveRevision})";
                 summaryLines.Add($"• {g.GameTitle} (Saves): {dirLabel}");
             }
-            if (_pendingUpdate?.Manifest is not null)
-            {
-                summaryLines.Add($"• Golem Play ({_pendingUpdate.Source}): v{_currentBuild.Version} → v{_pendingUpdate.Manifest.Version} (build {_pendingUpdate.Manifest.BuildId})");
-            }
 
-            UpdateStatusText.Text = $"{summaryLines.Count} update(s) available.";
-            SetStatus($"{summaryLines.Count} update(s) available.");
+            GameUpdateStatusText.Text = $"{summaryLines.Count} game/save update(s) available.";
+            SetStatus($"{summaryLines.Count} game/save update(s) available.");
 
-            // Always ask the user before downloading/installing (never silent auto-update)
-            ShowUpdatePromptModal(summaryLines);
+            ShowUpdatePromptModal(
+                PendingUpdatePromptKind.GameUpdates,
+                "Game Updates Available",
+                "Updates from your connected Golem Build PC are ready. Would you like to download and install them?",
+                "Install Game Updates",
+                summaryLines);
         }
         catch (Exception ex)
         {
-            UpdateStatusText.Text = $"Update check error: {ex.Message}";
-            SetStatus($"Update check failed: {ex.Message}");
+            _pendingGameUpdates.Clear();
+            _pendingSaveSyncs.Clear();
+            InstallGameUpdatesBtn.IsVisible = false;
+            GameUpdateStatusText.Text = $"Game update check error: {ex.Message}";
+            SetStatus($"Game update check failed: {ex.Message}");
         }
         finally
         {
-            _checkingUpdates = false;
-            CheckUpdatesBtn.Content = "Check for Updates";
-            CheckUpdatesBtn.IsEnabled = true;
+            _checkingGameUpdates = false;
+            CheckGameUpdatesBtn.Content = "Check Game Updates";
+            CheckGameUpdatesBtn.IsEnabled = true;
         }
     }
 
-    private void ShowUpdatePromptModal(List<string> summaryLines)
+    private void ShowUpdatePromptModal(
+        PendingUpdatePromptKind kind,
+        string title,
+        string subtitle,
+        string installBtnText,
+        List<string> summaryLines)
     {
         _pendingProtonPromptOption = null;
         _pendingLaunchAfterProtonPrompt = null;
+        _activePromptKind = kind;
+        _bannerUpdateKind = kind;
+
         UpdatePromptBadgeText.Text = "UPDATE AVAILABLE";
-        UpdatePromptTitleText.Text = "Update Available";
-        UpdatePromptSubtitleText.Text = "An update is available, would you like to download/install?";
-        UpdatePromptInstallBtn.Content = "Download & Install";
+        UpdatePromptTitleText.Text = title;
+        UpdatePromptSubtitleText.Text = subtitle;
+        UpdatePromptInstallBtn.Content = installBtnText;
         UpdatePromptListText.Text = string.Join("\n", summaryLines);
         UpdatePromptOverlay.IsVisible = true;
         UpdatePromptInstallBtn.Focus();
@@ -2618,31 +4231,110 @@ public partial class MainWindow : Window
         UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
         UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
         UpdateBannerBadgeText.Text = "UPDATE AVAILABLE";
-        UpdateBannerText.Text = "An update is available, would you like to download/install?";
+        UpdateBannerText.Text = subtitle;
         UpdateBannerProgress.IsVisible = false;
+        BannerInstallUpdateBtn.Content = installBtnText;
         BannerInstallUpdateBtn.IsVisible = true;
         UpdateBanner.IsVisible = true;
     }
 
-    private async Task ExecuteAllPendingUpdatesAsync(bool allowAppSelfUpdate = true)
+    private async Task ExecuteAppUpdateAsync()
+    {
+        if (_installingUpdate || _shuttingDown || _pendingAppUpdate?.Manifest is null) return;
+        _installingUpdate = true;
+        CheckAppUpdatesBtn.IsEnabled = false;
+        InstallAppUpdateBtn.IsEnabled = false;
+        BannerInstallUpdateBtn.IsVisible = false;
+        UpdatePromptOverlay.IsVisible = false;
+
+        UpdateCheckResult appUpdate = _pendingAppUpdate;
+        ShowProgressOverlay("Updating Golem Play", $"Downloading v{appUpdate.Manifest.Version} ({appUpdate.Source})...", 0);
+
+        try
+        {
+            var progress = new Progress<TransferProgress>(p =>
+            {
+                TransferProgressBar.IsVisible = true;
+                TransferProgressBar.Value = p.Percentage;
+            });
+
+            InstallUpdateResult installRes = await _updater.DownloadAndInstallAsync(
+                appUpdate,
+                _storage,
+                Program.ExplicitDataDir,
+                progress,
+                msg => Dispatcher.UIThread.Post(() =>
+                {
+                    UpdateBannerText.Text = msg;
+                    AppUpdateStatusText.Text = msg;
+                    SetStatus(msg);
+                }),
+                (phaseMsg, phasePct) => Dispatcher.UIThread.Post(() =>
+                {
+                    UpdateProgressOverlayState(phaseMsg, phasePct);
+                    UpdateBannerProgress.IsVisible = true;
+                    UpdateBannerProgress.Value = phasePct;
+                    TransferProgressBar.IsVisible = true;
+                    TransferProgressBar.Value = phasePct;
+                    SetStatus(phaseMsg);
+                }),
+                lanAuthToken: _storage.Settings.PairedAuthToken);
+
+            if (installRes.ShouldExitForSwap)
+            {
+                Program.PendingLinuxExecPath = installRes.LinuxExecPath;
+                Program.PendingLinuxExecArgs = installRes.LinuxExecArgs;
+                _pendingAppUpdate = null;
+                Close();
+                return;
+            }
+
+            _pendingAppUpdate = null;
+            InstallAppUpdateBtn.IsVisible = false;
+            UpdateBanner.IsVisible = false;
+            HideProgressOverlay();
+            ShowUpdateCompletePopup("Update Complete", $"• Golem Play: updated to v{appUpdate.Manifest.Version}");
+        }
+        catch (Exception ex)
+        {
+            HideProgressOverlay();
+            UpdateBannerProgress.IsVisible = false;
+            TransferProgressBar.IsVisible = false;
+            BannerInstallUpdateBtn.IsVisible = true;
+            UpdateBannerBadgeText.Text = "UPDATE FAILED";
+            UpdateBanner.Background = Brush.Parse("#3B1219");
+            UpdateBanner.BorderBrush = Brush.Parse("#EF4444");
+            UpdateBannerText.Text = $"App update failed: {ex.Message}";
+            AppUpdateStatusText.Text = $"App update failed: {ex.Message}";
+            SetStatus($"App update failed: {ex.Message}");
+        }
+        finally
+        {
+            TransferProgressBar.IsVisible = false;
+            _installingUpdate = false;
+            CheckAppUpdatesBtn.IsEnabled = true;
+            InstallAppUpdateBtn.IsEnabled = true;
+        }
+    }
+
+    private async Task ExecuteGameUpdatesAsync()
     {
         if (_installingUpdate || _shuttingDown) return;
         _installingUpdate = true;
-        CheckUpdatesBtn.IsEnabled = false;
-        InstallUpdateBtn.IsEnabled = false;
+        CheckGameUpdatesBtn.IsEnabled = false;
+        InstallGameUpdatesBtn.IsEnabled = false;
         BannerInstallUpdateBtn.IsVisible = false;
         UpdatePromptOverlay.IsVisible = false;
 
         var gamesToUpdate = _pendingGameUpdates.ToList();
         var savesToSync = _pendingSaveSyncs.ToList();
-        UpdateCheckResult? appUpdate = allowAppSelfUpdate ? _pendingUpdate : null;
 
-        int totalSteps = gamesToUpdate.Count + savesToSync.Count + (appUpdate is not null ? 1 : 0);
+        int totalSteps = gamesToUpdate.Count + savesToSync.Count;
         if (totalSteps == 0)
         {
             _installingUpdate = false;
-            CheckUpdatesBtn.IsEnabled = true;
-            InstallUpdateBtn.IsEnabled = true;
+            CheckGameUpdatesBtn.IsEnabled = true;
+            InstallGameUpdatesBtn.IsEnabled = true;
             return;
         }
 
@@ -2651,7 +4343,7 @@ public partial class MainWindow : Window
         var failed = new List<string>();
 
         ShowProgressOverlay(
-            totalSteps == 1 ? "Updating..." : $"Installing Updates (0 of {totalSteps})",
+            totalSteps == 1 ? "Updating Game..." : $"Installing Game Updates (0 of {totalSteps})",
             "Starting updates...",
             0);
 
@@ -2700,64 +4392,9 @@ public partial class MainWindow : Window
                 }
             }
 
-            if (appUpdate is not null && appUpdate.Manifest is not null)
-            {
-                stepIdx++;
-                int capturedStep = stepIdx;
-                UpdateProgressTitleText.Text = totalSteps > 1
-                    ? $"Updating Golem Play ({capturedStep} of {totalSteps})"
-                    : "Updating Golem Play";
-                UpdateProgressOverlayState($"Downloading v{appUpdate.Manifest.Version} ({appUpdate.Source})...", ((capturedStep - 1) * 100.0) / totalSteps);
-
-                if (completed.Count > 0)
-                {
-                    UpdateStateRecord st = _storage.LoadUpdateState();
-                    st.PendingCompleteItems = completed.ToList();
-                    _storage.SaveUpdateState(st);
-                }
-
-                var progress = new Progress<TransferProgress>(p =>
-                {
-                    TransferProgressBar.IsVisible = true;
-                    TransferProgressBar.Value = p.Percentage;
-                });
-
-                InstallUpdateResult installRes = await _updater.DownloadAndInstallAsync(
-                    appUpdate,
-                    _storage,
-                    Program.ExplicitDataDir,
-                    progress,
-                    msg => Dispatcher.UIThread.Post(() =>
-                    {
-                        UpdateBannerText.Text = msg;
-                        UpdateStatusText.Text = msg;
-                        SetStatus(msg);
-                    }),
-                    (phaseMsg, phasePct) => Dispatcher.UIThread.Post(() =>
-                    {
-                        double overall = (((capturedStep - 1) + (phasePct / 100.0)) * 100.0) / totalSteps;
-                        UpdateProgressOverlayState(phaseMsg, overall);
-                        UpdateBannerProgress.IsVisible = true;
-                        UpdateBannerProgress.Value = overall;
-                        TransferProgressBar.IsVisible = true;
-                        TransferProgressBar.Value = overall;
-                        SetStatus(phaseMsg);
-                    }));
-
-                if (installRes.ShouldExitForSwap)
-                {
-                    Program.PendingLinuxExecPath = installRes.LinuxExecPath;
-                    Program.PendingLinuxExecArgs = installRes.LinuxExecArgs;
-                    _pendingUpdate = null;
-                    Close();
-                    return;
-                }
-            }
-
             _pendingGameUpdates.Clear();
             _pendingSaveSyncs.Clear();
-            _pendingUpdate = null;
-            InstallUpdateBtn.IsVisible = false;
+            InstallGameUpdatesBtn.IsVisible = false;
             UpdateBanner.IsVisible = false;
             UpdateProgressOverlayState("Finished!", 100);
             HideProgressOverlay();
@@ -2767,13 +4404,13 @@ public partial class MainWindow : Window
             lines.AddRange(failed.Select(x => $"• {x}"));
             if (lines.Count == 0)
             {
-                lines.Add("• All checked items are already up to date.");
+                lines.Add("• All checked games are already up to date.");
             }
 
-            string title = lines.Count > 1 ? "Updates Complete" : "Update Complete";
+            string title = lines.Count > 1 ? "Game Updates Complete" : "Game Update Complete";
             ShowUpdateCompletePopup(title, string.Join("\n", lines));
-            UpdateStatusText.Text = $"{completed.Count} update(s) completed.";
-            SetStatus($"{completed.Count} update(s) completed.");
+            GameUpdateStatusText.Text = $"{completed.Count} game/save update(s) completed.";
+            SetStatus($"{completed.Count} game/save update(s) completed.");
             RefreshLibrary();
         }
         catch (Exception ex)
@@ -2785,16 +4422,16 @@ public partial class MainWindow : Window
             UpdateBannerBadgeText.Text = "UPDATE FAILED";
             UpdateBanner.Background = Brush.Parse("#3B1219");
             UpdateBanner.BorderBrush = Brush.Parse("#EF4444");
-            UpdateBannerText.Text = $"Update failed: {ex.Message}";
-            UpdateStatusText.Text = $"Update failed: {ex.Message}";
-            SetStatus($"Update failed: {ex.Message}");
+            UpdateBannerText.Text = $"Game update failed: {ex.Message}";
+            GameUpdateStatusText.Text = $"Game update failed: {ex.Message}";
+            SetStatus($"Game update failed: {ex.Message}");
         }
         finally
         {
             TransferProgressBar.IsVisible = false;
             _installingUpdate = false;
-            CheckUpdatesBtn.IsEnabled = true;
-            InstallUpdateBtn.IsEnabled = true;
+            CheckGameUpdatesBtn.IsEnabled = true;
+            InstallGameUpdatesBtn.IsEnabled = true;
         }
     }
 
@@ -2853,13 +4490,23 @@ public partial class MainWindow : Window
             {
                 _probedManualHost = host;
                 _manualPeerAlias = string.IsNullOrWhiteSpace(peer.Alias) ? "Build PC" : peer.Alias.Trim();
-                SetStatus($"Connected to {_manualPeerAlias}.");
+                _manualPeerRequiresPin = peer.RequiresPin;
+                SetStatus(peer.RequiresPin && !IsLatchedToBuild
+                    ? $"Found {_manualPeerAlias} — enter its 6-digit Connection PIN above to pair."
+                    : $"Connected to {_manualPeerAlias}.");
                 _storage.Settings.ManualBuildHost = host;
                 _storage.Settings.ManualBuildPort = port;
                 _storage.SaveSettings(_storage.Settings);
                 UpdatePeersUi();
-                _ = SyncMissingArtAndMetaFromBuildAsync();
-                _ = LoadCatalogAsync(forceRefresh: true);
+                if (IsLatchedToBuild || !peer.RequiresPin)
+                {
+                    _ = SyncMissingArtAndMetaFromBuildAsync();
+                    _ = LoadCatalogAsync(forceRefresh: true);
+                }
+                else
+                {
+                    RenderDownloadsCards();
+                }
             }
             else
             {
@@ -2874,11 +4521,34 @@ public partial class MainWindow : Window
 
     private void HandleGamepadAction(GamepadNavAction action)
     {
+        if (_capturingEntry is not null)
+        {
+            return;
+        }
+
         if (UpdateCompleteOverlay.IsVisible)
         {
             if (action is GamepadNavAction.Confirm or GamepadNavAction.Back)
             {
                 OnUpdateCompleteOkClicked(this, new RoutedEventArgs());
+            }
+            return;
+        }
+
+        if (LinkPinOverlay.IsVisible)
+        {
+            if (action == GamepadNavAction.Back)
+            {
+                OnCancelLinkPinClicked(this, new RoutedEventArgs());
+            }
+            return;
+        }
+
+        if (UsbSudoPasswordOverlay.IsVisible)
+        {
+            if (action == GamepadNavAction.Back)
+            {
+                OnCancelUsbSudoClicked(this, new RoutedEventArgs());
             }
             return;
         }
@@ -2897,29 +4567,39 @@ public partial class MainWindow : Window
             case GamepadNavAction.PrevTab:
                 if (_activePage == PageDetail)
                 {
-                    SwitchDetailSubTab((_activeDetailTab + 2) % 3);
+                    DetailView.Offset = new Vector(DetailView.Offset.X, Math.Max(0, DetailView.Offset.Y - 260));
                 }
                 else
                 {
-                    int targetPage = _activePage == PageLibrary ? PageSettings : PageLibrary;
+                    int targetPage = _activePage switch
+                    {
+                        PageLibrary => PageSettings,
+                        PageCatalog => PageLibrary,
+                        _ => PageCatalog
+                    };
                     SwitchPage(targetPage);
-                    if (targetPage == PageLibrary && _catalog.Count == 0) _ = LoadCatalogAsync();
+                    if (targetPage == PageCatalog && _catalog.Count == 0 && !_headlessRender) _ = LoadCatalogAsync();
                 }
                 return;
             case GamepadNavAction.NextTab:
                 if (_activePage == PageDetail)
                 {
-                    SwitchDetailSubTab((_activeDetailTab + 1) % 3);
+                    DetailView.Offset = new Vector(DetailView.Offset.X, DetailView.Offset.Y + 260);
                 }
                 else
                 {
-                    int targetPage = _activePage == PageLibrary ? PageSettings : PageLibrary;
+                    int targetPage = _activePage switch
+                    {
+                        PageLibrary => PageCatalog,
+                        PageCatalog => PageSettings,
+                        _ => PageLibrary
+                    };
                     SwitchPage(targetPage);
-                    if (targetPage == PageLibrary && _catalog.Count == 0) _ = LoadCatalogAsync();
+                    if (targetPage == PageCatalog && _catalog.Count == 0 && !_headlessRender) _ = LoadCatalogAsync();
                 }
                 return;
             case GamepadNavAction.Back:
-                if (_activePage != PageLibrary)
+                if (!IsBrowsePage(_activePage))
                 {
                     NavigateBack();
                 }
@@ -2994,6 +4674,251 @@ public partial class MainWindow : Window
         }
 
         best?.Focus(NavigationMethod.Directional);
+    }
+
+    public bool RunUiSelfTest(int width, int height, string? previewBasePath = null)
+    {
+        _runningSelfTest = true;
+        try
+        {
+            static void Assert(bool cond, string msg)
+            {
+                if (!cond) throw new InvalidOperationException("Self-test assertion failed: " + msg);
+            }
+
+            // Verify responsive grid column scaling across target aspect ratios (especially 16:10 / 1200p)
+            var m1920 = ComputeResponsiveCardMetrics(1920);
+            var m1536 = ComputeResponsiveCardMetrics(1536);
+            var m1280 = ComputeResponsiveCardMetrics(1280);
+            var m1180 = ComputeResponsiveCardMetrics(1180);
+            var m920 = ComputeResponsiveCardMetrics(920);
+            Assert(m1920.Cols >= 7 && m1920.Cols > m1536.Cols && m1536.Cols >= m1280.Cols && m1280.Cols > m1180.Cols && m1180.Cols > m920.Cols,
+                $"Expected monotonic column counts, got 1920={m1920.Cols}, 1536={m1536.Cols}, 1280={m1280.Cols}, 1180={m1180.Cols}, 920={m920.Cols}");
+            Assert(m1920.Gap > m1280.Gap && m1280.Gap >= m920.Gap,
+                $"Expected gap to scale with width, got 1920={m1920.Gap}, 1280={m1280.Gap}, 920={m920.Gap}");
+            Console.WriteLine($"[self-test] Responsive 16:10 grid cols 1920={m1920.Cols}({m1920.CardWidth}px,gap={m1920.Gap}) / 1280={m1280.Cols} / 920={m920.Cols} (OK)");
+
+            // Seed synthetic installed games + 26 catalog items (spanning 4 rows at 1920x1200 for scroll tests)
+            var synthGames = new List<InstalledGameState>();
+            var synthCatalog = new List<CatalogGameItem>();
+            string[] plats = ["N64", "PS2", "PS1", "PC"];
+            for (int i = 1; i <= 26; i++)
+            {
+                string plat = plats[(i - 1) % plats.Length];
+                string gid = $"selftest_game_{i:D2}";
+                string title = $"Test Title {i:D2}";
+                bool isInstalled = i <= 6;
+                bool hasUpdate = i == 2;
+                if (isInstalled)
+                {
+                    synthGames.Add(new InstalledGameState
+                    {
+                        GameId = gid,
+                        GameTitle = title,
+                        Platform = plat,
+                        PortVersion = "1.0.0",
+                        ActiveVersion = "1.0.0",
+                        HasWindowsBinary = true,
+                        HasLinuxBinary = true,
+                        Metadata = new GameMetadataPayload
+                        {
+                            DisplayTitle = title,
+                            PlatformLabel = plat,
+                            Developer = "Golem Test Studio",
+                            Summary = "Self-test synthetic entry."
+                        }
+                    });
+                }
+
+                synthCatalog.Add(new CatalogGameItem
+                {
+                    GameId = gid,
+                    GameKey = gid,
+                    Title = title,
+                    DisplayTitle = title,
+                    Platform = plat,
+                    PortVersion = hasUpdate ? "1.2.0" : "1.0.0",
+                    HasRom = plat != "PC",
+                    RomSizeBytes = 16L * 1024L * 1024L,
+                    Metadata = new GameMetadataPayload
+                    {
+                        DisplayTitle = title,
+                        PlatformLabel = plat
+                    }
+                });
+            }
+
+            _games = synthGames;
+            _catalog = synthCatalog;
+
+            ApplyResponsiveLayout(forcePanelWidthUpdate: true);
+            RenderLibraryCards();
+            RenderDownloadsCards();
+            SwitchPage(PageLibrary);
+            UpdateLayout();
+
+            // 1. Library View assertions + SwitchViewBtn geometry & exact centering
+            Assert(_activePage == PageLibrary, "Initial active page must be PageLibrary");
+            Assert(LibrarySection.IsVisible && !DownloadsSection.IsVisible, "Library must show only MY LIBRARY");
+            Assert(!UniversalBackBtn.IsVisible, "Back button hidden on root Library view");
+            Assert(Equals(SwitchViewBtn.Content?.ToString(), "Switch to Catalog"), $"SwitchViewBtn text on Library={SwitchViewBtn.Content}");
+
+            static (Rect Btn, double LeftGap, double RightGap) MeasureSwitchButton(Window win, Button sw, Button leftNeighbor, Button rightNeighbor)
+            {
+                Point swPos = sw.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No sw transform");
+                Point leftPos = leftNeighbor.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No left transform");
+                Point rightPos = rightNeighbor.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No right transform");
+                var swRect = new Rect(swPos, sw.Bounds.Size);
+                double leftEdge = leftPos.X + leftNeighbor.Bounds.Width;
+                double rightEdge = rightPos.X;
+                return (swRect, swRect.X - leftEdge, rightEdge - (swRect.X + swRect.Width));
+            }
+
+            var libMeas = MeasureSwitchButton(this, SwitchViewBtn, SortVersionBtn, RefreshLibraryBtn);
+            Assert(Math.Abs(libMeas.LeftGap - libMeas.RightGap) <= 2.0,
+                $"SwitchViewBtn not centered on Library: leftGap={libMeas.LeftGap:F2}, rightGap={libMeas.RightGap:F2}");
+
+            // Header centered check (LibraryHeader & Cards)
+            Assert(DownloadsHeaderStack.HorizontalAlignment == HorizontalAlignment.Center, "Catalog header must be centered");
+            Assert(LibraryCardsWrap.HorizontalAlignment == HorizontalAlignment.Center, "Library wrap must be centered");
+            Assert(DownloadsCardsWrap.HorizontalAlignment == HorizontalAlignment.Center, "Catalog wrap must be centered");
+
+            if (!string.IsNullOrWhiteSpace(previewBasePath))
+            {
+                string libPng = Path.GetFullPath(previewBasePath + "_library.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(libPng)!);
+                using var rtbLib = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+                rtbLib.Render(this);
+                rtbLib.Save(libPng);
+            }
+
+            // 2. Click Switch to Catalog -> verify button stays in exact same spot & size
+            SwitchViewBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            UpdateLayout();
+
+            Assert(_activePage == PageCatalog, "Clicking SwitchViewBtn must switch to PageCatalog");
+            Assert(!LibrarySection.IsVisible && DownloadsSection.IsVisible, "Catalog must show only CATALOG");
+            Assert(!UniversalBackBtn.IsVisible, "Back button hidden on root Catalog view");
+            Assert(Equals(SwitchViewBtn.Content?.ToString(), "Switch to Library"), $"SwitchViewBtn text on Catalog={SwitchViewBtn.Content}");
+
+            var catMeas = MeasureSwitchButton(this, SwitchViewBtn, SortVersionBtn, RefreshLibraryBtn);
+            Assert(Math.Abs(libMeas.Btn.X - catMeas.Btn.X) < 0.5
+                && Math.Abs(libMeas.Btn.Y - catMeas.Btn.Y) < 0.5
+                && Math.Abs(libMeas.Btn.Width - catMeas.Btn.Width) < 0.5
+                && Math.Abs(libMeas.Btn.Height - catMeas.Btn.Height) < 0.5,
+                $"SwitchViewBtn shifted or resized between views: lib={libMeas.Btn} vs cat={catMeas.Btn}");
+            Assert(Math.Abs(catMeas.LeftGap - catMeas.RightGap) <= 2.0,
+                $"SwitchViewBtn not centered on Catalog: leftGap={catMeas.LeftGap:F2}, rightGap={catMeas.RightGap:F2}");
+            Console.WriteLine($"[self-test] SwitchViewBtn fixed ({catMeas.Btn.Width:F0}x{catMeas.Btn.Height:F0} @ X={catMeas.Btn.X:F1}, leftGap={catMeas.LeftGap:F1}, rightGap={catMeas.RightGap:F1}) (OK)");
+
+            if (!string.IsNullOrWhiteSpace(previewBasePath))
+            {
+                string catPng = Path.GetFullPath(previewBasePath + "_catalog.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(catPng)!);
+                using var rtbCat = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+                rtbCat.Render(this);
+                rtbCat.Save(catPng);
+            }
+
+            // 3. Scroll down in Catalog, click an installed Catalog card -> opens Library Detail -> Back restores Catalog + scroll
+            BrowseScrollViewer.Offset = new Vector(0, 120);
+            UpdateLayout();
+            double appliedScroll = BrowseScrollViewer.Offset.Y;
+            Assert(appliedScroll >= 100, $"Expected Catalog scroll offset >= 100 at {width}x{height}, got {appliedScroll} (extent={BrowseScrollViewer.Extent.Height}, viewport={BrowseScrollViewer.Viewport.Height})");
+
+            Button? installedCatalogCard = DownloadsCardsWrap.Children
+                .OfType<Button>()
+                .FirstOrDefault(b => Equals(b.Tag?.ToString(), "selftest_game_02"));
+            Assert(installedCatalogCard is not null, "Installed catalog card selftest_game_02 not found");
+
+            installedCatalogCard!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            UpdateLayout();
+            Assert(_activePage == PageDetail, "Clicking installed Catalog card must open PageDetail");
+            Assert(string.Equals(_selectedGame?.GameId, "selftest_game_02", StringComparison.OrdinalIgnoreCase),
+                $"Expected selected game selftest_game_02, got {_selectedGame?.GameId}");
+            Assert(UniversalBackBtn.IsVisible, "Back button visible on Detail view");
+            Assert(Math.Abs(_savedCatalogScrollOffset.Y - appliedScroll) < 0.5,
+                $"Saved catalog scroll offset mismatch: {_savedCatalogScrollOffset.Y} vs {appliedScroll}");
+
+            UniversalBackBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            UpdateLayout();
+            Assert(_activePage == PageCatalog, $"Back from Detail must return to PageCatalog, got {_activePage}");
+            Assert(DownloadsSection.IsVisible && !LibrarySection.IsVisible, "Catalog must be visible after Back from Catalog->Detail");
+            Assert(Math.Abs(BrowseScrollViewer.Offset.Y - appliedScroll) < 1.0,
+                $"Catalog scroll not restored after Back: got {BrowseScrollViewer.Offset.Y}, expected {appliedScroll}");
+            Console.WriteLine($"[self-test] Catalog->Detail->Back navigation + scroll restoration ({appliedScroll:F0}px) (OK)");
+
+            // 4. Wired setup button lifecycle: Catalog (Wireless + Wired, no subtext) -> Enable -> Wired removed, Settings Connection ENABLED
+            string savedPairedPeer = _storage.Settings.PairedBuildPeerId;
+            bool savedWiredEnabled = _storage.Settings.WiredLinkEnabled;
+            _catalog.Clear();
+            _storage.Settings.PairedBuildPeerId = "";
+            _storage.Settings.WiredLinkEnabled = false;
+            _catalogNeedsLink = true;
+            SwitchPage(PageCatalog);
+            RenderDownloadsCards();
+            RefreshWiredLinkUi();
+            UpdateLayout();
+
+            Assert(DownloadsEmptyState.IsVisible, "DownloadsEmptyState must be visible when catalog is empty");
+            Assert(Equals(DownloadsEmptyTitleText.Text, "Link Your Catalog"), $"Expected 'Link Your Catalog', got '{DownloadsEmptyTitleText.Text}'");
+            Assert(!DownloadsEmptyHintText.IsVisible, "Subtext under Link Your Catalog must be hidden");
+            Assert(LinkCatalogNowBtn.IsVisible && Equals(LinkCatalogNowBtn.Content?.ToString(), "Wireless"),
+                $"Expected visible 'Wireless' button, got IsVisible={LinkCatalogNowBtn.IsVisible}, Content={LinkCatalogNowBtn.Content}");
+            Assert(EnableWiredCatalogBtn.IsVisible && Equals(EnableWiredCatalogBtn.Content?.ToString(), "Wired"),
+                $"Expected visible 'Wired' button, got IsVisible={EnableWiredCatalogBtn.IsVisible}, Content={EnableWiredCatalogBtn.Content}");
+            Assert(EnableWiredSettingsBtn.IsVisible && !WiredEnabledBadge.IsVisible && !ReapplyWiredSettingsBtn.IsVisible,
+                "Settings Wired controls must show pre-enabled state");
+            Assert(UsbSudoPasswordOverlay is not null && !UsbSudoPasswordOverlay.IsVisible,
+                "UsbSudoPasswordOverlay must exist and start hidden");
+
+            if (!string.IsNullOrWhiteSpace(previewBasePath))
+            {
+                string linkPng = Path.GetFullPath(previewBasePath + "_link_catalog.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(linkPng)!);
+                using var rtbLink = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+                rtbLink.Render(this);
+                rtbLink.Save(linkPng);
+            }
+
+            _storage.Settings.WiredLinkEnabled = true;
+            RefreshWiredLinkUi();
+            RenderDownloadsCards();
+            UpdateLayout();
+
+            Assert(!EnableWiredCatalogBtn.IsVisible, "Wired button must disappear from Catalog once enabled");
+            Assert(LinkCatalogNowBtn.IsVisible, "Wireless button must remain visible when not wirelessly linked");
+            Assert(WiredEnabledBadge.IsVisible && !EnableWiredSettingsBtn.IsVisible && ReapplyWiredSettingsBtn.IsVisible,
+                "Settings Connection section must show Wired Direct-Link ENABLED badge + Re-apply");
+
+            if (!string.IsNullOrWhiteSpace(previewBasePath))
+            {
+                SwitchPage(PageSettings);
+                UpdateLayout();
+                SelectSettingsSection(SettingsSecConnection);
+                UpdateLayout();
+                string settingsPng = Path.GetFullPath(previewBasePath + "_settings_wired.png");
+                Directory.CreateDirectory(Path.GetDirectoryName(settingsPng)!);
+                using var rtbSet = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+                rtbSet.Render(this);
+                rtbSet.Save(settingsPng);
+            }
+
+            _storage.Settings.PairedBuildPeerId = savedPairedPeer;
+            _storage.Settings.WiredLinkEnabled = savedWiredEnabled;
+            Console.WriteLine("[self-test] Wired setup button lifecycle (Catalog Wireless+Wired -> remove Wired -> Settings Connection ENABLED) (OK)");
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[self-test] FAILED: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            _runningSelfTest = false;
+        }
     }
 
     private static Bitmap? TryLoadBitmap(string? path)

@@ -17,6 +17,13 @@ public sealed class PlaySettings
     public bool AutoUpdateOnLaunch { get; set; } = true;
     public string UpdateGitHubRepo { get; set; } = "sheeshfr-mods/golem";
     public string UpdateReleaseTag { get; set; } = "golem-play-v0.1.0-beta";
+    public string DevicePeerId { get; set; } = "";
+    public string PairedBuildPeerId { get; set; } = "";
+    public string PairedBuildAlias { get; set; } = "";
+    public string PairedBuildHost { get; set; } = "";
+    public int PairedBuildPort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
+    public string PairedAuthToken { get; set; } = "";
+    public bool WiredLinkEnabled { get; set; }
 }
 
 public sealed class ActiveReleasePointer
@@ -244,6 +251,12 @@ public sealed class HandheldStorageManager
                             loaded.UpdateReleaseTag = "golem-play-v0.1.0-beta";
                         if (string.IsNullOrWhiteSpace(loaded.SelectedProtonVersion))
                             loaded.SelectedProtonVersion = "proton-latest";
+                        if (string.IsNullOrWhiteSpace(loaded.DevicePeerId))
+                        {
+                            loaded.DevicePeerId = Guid.NewGuid().ToString("N")[..12];
+                            Settings = loaded;
+                            SaveSettings(loaded);
+                        }
                         Settings = loaded;
                         return loaded;
                     }
@@ -253,7 +266,10 @@ public sealed class HandheldStorageManager
                 }
             }
 
-            var fresh = new PlaySettings();
+            var fresh = new PlaySettings
+            {
+                DevicePeerId = Guid.NewGuid().ToString("N")[..12]
+            };
             Settings = fresh;
             SaveSettings(fresh);
             return fresh;

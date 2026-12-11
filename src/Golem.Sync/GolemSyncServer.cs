@@ -27,6 +27,9 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     private readonly Func<string, (string Path, string FileName, string Platform, string Sha256)?>? _buildRomResolver;
     private readonly Func<PlayUpdateManifest?>? _buildPlayUpdateManifestProvider;
     private readonly Func<string, string?>? _buildPlayUpdatePackageResolver;
+    private readonly Func<HttpContext, bool>? _authValidator;
+    private readonly Func<PairConfirmRequest, PairConfirmResponse>? _buildPairHandler;
+    private readonly Func<DeviceLinkRequest, DeviceLinkResponse>? _playLinkHandler;
     private WebApplication? _app;
     private bool _disposed;
 
@@ -41,13 +44,17 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     public event Action<CatalogPushEnvelope>? CatalogPushed;
     public event Action<string, string>? ArtworkReceived;
     public event Action<HandheldTransferStatusUpdate>? TransferStatusReceived;
+    public event Action<PairConfirmResponse>? PairResultReceived;
+    public event Action<string>? RcBundleDownloaded;
     public Func<List<HandheldPendingRequest>>? PendingRequestsProvider { get; set; }
 
     public static GolemSyncServer CreatePlayServer(
         int port,
         Func<PeerAnnouncement> infoFactory,
-        HandheldStorageManager playStorage)
-        => new("play", port, infoFactory, playStorage, null, null, null, null, null, null, null, null);
+        HandheldStorageManager playStorage,
+        Func<HttpContext, bool>? authValidator = null,
+        Func<DeviceLinkRequest, DeviceLinkResponse>? playLinkHandler = null)
+        => new("play", port, infoFactory, playStorage, null, null, null, null, null, null, null, null, authValidator, null, playLinkHandler);
 
     public static GolemSyncServer CreateBuildServer(
         int port,
@@ -59,8 +66,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         Func<string, CancellationToken, Task<string?>>? buildRcZipProvider = null,
         Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver = null,
         Func<PlayUpdateManifest?>? buildPlayUpdateManifestProvider = null,
-        Func<string, string?>? buildPlayUpdatePackageResolver = null)
-        => new("build", port, infoFactory, null, buildSaveResolver, buildBugHandler, buildCatalogProvider, buildArtworkResolver, buildRcZipProvider, buildRomResolver, buildPlayUpdateManifestProvider, buildPlayUpdatePackageResolver);
+        Func<string, string?>? buildPlayUpdatePackageResolver = null,
+        Func<HttpContext, bool>? authValidator = null,
+        Func<PairConfirmRequest, PairConfirmResponse>? buildPairHandler = null)
+        => new("build", port, infoFactory, null, buildSaveResolver, buildBugHandler, buildCatalogProvider, buildArtworkResolver, buildRcZipProvider, buildRomResolver, buildPlayUpdateManifestProvider, buildPlayUpdatePackageResolver, authValidator, buildPairHandler, null);
 
     private GolemSyncServer(
         string role,
@@ -74,7 +83,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         Func<string, CancellationToken, Task<string?>>? buildRcZipProvider,
         Func<string, (string Path, string FileName, string Platform, string Sha256)?>? buildRomResolver,
         Func<PlayUpdateManifest?>? buildPlayUpdateManifestProvider,
-        Func<string, string?>? buildPlayUpdatePackageResolver)
+        Func<string, string?>? buildPlayUpdatePackageResolver,
+        Func<HttpContext, bool>? authValidator,
+        Func<PairConfirmRequest, PairConfirmResponse>? buildPairHandler,
+        Func<DeviceLinkRequest, DeviceLinkResponse>? playLinkHandler)
     {
         _role = role;
         _port = port;
@@ -89,7 +101,19 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         _buildRomResolver = buildRomResolver;
         _buildPlayUpdateManifestProvider = buildPlayUpdateManifestProvider;
         _buildPlayUpdatePackageResolver = buildPlayUpdatePackageResolver;
+        _authValidator = authValidator;
+        _buildPairHandler = buildPairHandler;
+        _playLinkHandler = playLinkHandler;
     }
+
+    private bool IsAuthorized(HttpContext ctx)
+        => _authValidator is null || _authValidator(ctx);
+
+    private static IResult UnauthorizedPairResult()
+        => Results.Json(
+            new { error = "Linking required. Press Link Catalog Now on Golem Play and link it from Golem Build." },
+            GolemSyncDefaults.JsonOptions,
+            statusCode: StatusCodes.Status401Unauthorized);
 
     public async Task StartAsync(CancellationToken ct = default)
     {
@@ -186,15 +210,17 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
     private void ConfigurePlayRoutes(WebApplication app, HandheldStorageManager storage)
     {
-        app.MapGet("/api/games", () =>
+        app.MapGet("/api/games", (HttpContext ctx) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             List<InstalledGameState> games = storage.GetInstalledGames();
             return Results.Json(games, GolemSyncDefaults.JsonOptions);
         });
 
-        app.MapPost("/api/roms/check", async (HttpRequest req, CancellationToken ct) =>
+        app.MapPost("/api/roms/check", async (HttpContext ctx, CancellationToken ct) =>
         {
-            RomCheckRequest? check = await JsonSerializer.DeserializeAsync<RomCheckRequest>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
+            RomCheckRequest? check = await JsonSerializer.DeserializeAsync<RomCheckRequest>(ctx.Request.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
             if (check is null)
             {
                 return Results.BadRequest(new { error = "Invalid JSON payload." });
@@ -205,6 +231,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapPost("/api/roms", async (HttpContext ctx, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
             string fileName = WebUtility.UrlDecode(ctx.Request.Headers["X-Golem-Filename"].FirstOrDefault() ?? "");
             string sha256 = ctx.Request.Headers["X-Golem-Sha256"].FirstOrDefault() ?? "";
@@ -225,6 +252,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapPost("/api/releases", async (HttpContext ctx, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
             ActivityLog?.Invoke("Receiving RC release bundle...");
             ReleaseManifest manifest = await storage.ReceiveReleaseZipAsync(ctx.Request.Body, ct).ConfigureAwait(false);
@@ -235,6 +263,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapPost("/api/saves/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
             string safeId = SyncPathHelper.SanitizeSegment(gameId);
             string tmpZip = Path.Combine(storage.SavesStagingDir, $".incoming_{Guid.NewGuid():N}.zip");
@@ -273,8 +302,9 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             }
         });
 
-        app.MapGet("/api/saves/{gameId}", async (string gameId, CancellationToken ct) =>
+        app.MapGet("/api/saves/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             string safeId = SyncPathHelper.SanitizeSegment(gameId);
             InstalledGameState? game = storage.GetInstalledGames()
                 .FirstOrDefault(g => string.Equals(g.GameId, safeId, StringComparison.OrdinalIgnoreCase));
@@ -297,9 +327,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             return Results.File(bytes, "application/zip", $"{safeId}_saves.zip");
         });
 
-        app.MapPost("/api/catalog-push", async (HttpRequest req, CancellationToken ct) =>
+        app.MapPost("/api/catalog-push", async (HttpContext ctx, CancellationToken ct) =>
         {
-            CatalogPushEnvelope? env = await JsonSerializer.DeserializeAsync<CatalogPushEnvelope>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
+            CatalogPushEnvelope? env = await JsonSerializer.DeserializeAsync<CatalogPushEnvelope>(ctx.Request.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
             if (env is null)
             {
                 return Results.BadRequest(new { error = "Invalid catalog push payload." });
@@ -310,6 +341,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapPost("/api/artwork/{gameId}/{kind}", async (HttpContext ctx, string gameId, string kind, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
             string safeId = SyncPathHelper.SanitizeSegment(gameId);
             using var ms = new MemoryStream();
@@ -341,9 +373,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             return Results.Json(list, GolemSyncDefaults.JsonOptions);
         });
 
-        app.MapPost("/api/transfer-status", async (HttpRequest req, CancellationToken ct) =>
+        app.MapPost("/api/transfer-status", async (HttpContext ctx, CancellationToken ct) =>
         {
-            HandheldTransferStatusUpdate? update = await JsonSerializer.DeserializeAsync<HandheldTransferStatusUpdate>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
+            HandheldTransferStatusUpdate? update = await JsonSerializer.DeserializeAsync<HandheldTransferStatusUpdate>(ctx.Request.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
             if (update is null)
             {
                 return Results.BadRequest(new { error = "Invalid transfer status payload." });
@@ -351,12 +384,60 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             TransferStatusReceived?.Invoke(update);
             return Results.Ok();
         });
+
+        app.MapPost("/api/pair-result", async (HttpRequest req, CancellationToken ct) =>
+        {
+            PairConfirmResponse? resp = await JsonSerializer.DeserializeAsync<PairConfirmResponse>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (resp is null)
+            {
+                return Results.BadRequest(new { error = "Invalid pair result payload." });
+            }
+            PairResultReceived?.Invoke(resp);
+            return Results.Ok();
+        });
+
+        app.MapPost("/api/pair-complete", async (HttpRequest req, CancellationToken ct) =>
+        {
+            DeviceLinkRequest? linkReq = await JsonSerializer.DeserializeAsync<DeviceLinkRequest>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (linkReq is null)
+            {
+                return Results.BadRequest(new DeviceLinkResponse { Success = false, Message = "Invalid device link payload." });
+            }
+            if (_playLinkHandler is null)
+            {
+                return Results.Json(
+                    new DeviceLinkResponse { Success = false, Message = "Device linking handler unavailable." },
+                    GolemSyncDefaults.JsonOptions,
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            DeviceLinkResponse resp = _playLinkHandler(linkReq);
+            return Results.Json(
+                resp,
+                GolemSyncDefaults.JsonOptions,
+                statusCode: resp.Success ? StatusCodes.Status200OK : StatusCodes.Status401Unauthorized);
+        });
     }
 
     private void ConfigureBuildRoutes(WebApplication app)
     {
-        app.MapGet("/api/catalog", () =>
+        app.MapPost("/api/pair", async (HttpRequest req, CancellationToken ct) =>
         {
+            PairConfirmRequest? pairReq = await JsonSerializer.DeserializeAsync<PairConfirmRequest>(req.Body, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+            if (pairReq is null)
+            {
+                return Results.BadRequest(new PairConfirmResponse { Success = false, Message = "Invalid pairing payload." });
+            }
+            if (_buildPairHandler is null)
+            {
+                return Results.Json(new PairConfirmResponse { Success = false, Message = "Pairing handler unavailable." }, GolemSyncDefaults.JsonOptions, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            PairConfirmResponse resp = _buildPairHandler(pairReq);
+            return Results.Json(resp, GolemSyncDefaults.JsonOptions, statusCode: resp.Success ? StatusCodes.Status200OK : StatusCodes.Status401Unauthorized);
+        });
+
+        app.MapGet("/api/catalog", (HttpContext ctx) =>
+        {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             try
             {
                 List<CatalogGameItem> items = _buildCatalogProvider?.Invoke() ?? [];
@@ -369,8 +450,9 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             }
         });
 
-        app.MapGet("/api/artwork/{gameId}/{kind}", (string gameId, string kind) =>
+        app.MapGet("/api/artwork/{gameId}/{kind}", (HttpContext ctx, string gameId, string kind) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             string? filePath = _buildArtworkResolver?.Invoke(gameId, kind);
             if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
             {
@@ -388,6 +470,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapGet("/api/download/rc/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             if (_buildRcZipProvider is null) return Results.NotFound();
             string? zipPath = await _buildRcZipProvider(gameId, ct).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
@@ -401,6 +484,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                 ctx.Response.ContentLength = new FileInfo(zipPath).Length;
                 await using var fs = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 128, useAsync: true);
                 await fs.CopyToAsync(ctx.Response.Body, ct).ConfigureAwait(false);
+                RcBundleDownloaded?.Invoke(gameId);
                 return Results.Empty;
             }
             finally
@@ -411,6 +495,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapGet("/api/download/rom/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             (string Path, string FileName, string Platform, string Sha256)? rom = _buildRomResolver?.Invoke(gameId);
             if (rom is null || !File.Exists(rom.Value.Path))
             {
@@ -427,8 +512,9 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             return Results.Empty;
         });
 
-        app.MapGet("/api/saves/{gameId}", async (string gameId, CancellationToken ct) =>
+        app.MapGet("/api/saves/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             SaveLocationInfo? loc = _buildSaveResolver?.Invoke(gameId);
             if (loc is null)
             {
@@ -462,6 +548,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapPost("/api/saves/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
             SaveLocationInfo? loc = _buildSaveResolver?.Invoke(gameId);
             if (loc is null)
@@ -504,6 +591,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
         app.MapPost("/api/bug-bundles", async (HttpContext ctx, CancellationToken ct) =>
         {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
             if (_buildBugHandler is null)
             {

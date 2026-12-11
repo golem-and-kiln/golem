@@ -7,6 +7,7 @@ roms/
 semantic/
 pc port/
 reference_library/
+Published/
 exports/
 
 # Local workspace / machine state
@@ -19,6 +20,8 @@ userdata/
 # Build outputs (root compiled drop + .NET bin/obj)
 src/bin/
 src/obj/
+src/Golem.Build/bin/
+src/Golem.Build/obj/
 src/Golem.Sync/bin/
 src/Golem.Sync/obj/
 src/Golem.Play/bin/

@@ -13,8 +13,12 @@ public static class Program
     public static string? InitialGameIdArg { get; private set; }
     public static string? InitialDetailTabArg { get; private set; }
     public static string? RenderPngPathArg { get; private set; }
+    public static int? RenderWidthArg { get; private set; }
+    public static int? RenderHeightArg { get; private set; }
+    public static bool SelfTestArg { get; private set; }
     public static bool SkipAutoUpdateArg { get; private set; }
     public static bool PostUpdateArg { get; private set; }
+    public static bool ShowLinkPinArg { get; private set; }
     public static string? PendingLinuxExecPath { get; set; }
     public static string[]? PendingLinuxExecArgs { get; set; }
 
@@ -51,6 +55,20 @@ public static class Program
             {
                 RenderPngPathArg = args[++i];
             }
+            else if (args[i] == "--width" && i + 1 < args.Length && int.TryParse(args[i + 1], out int parsedW) && parsedW > 0)
+            {
+                RenderWidthArg = parsedW;
+                i++;
+            }
+            else if (args[i] == "--height" && i + 1 < args.Length && int.TryParse(args[i + 1], out int parsedH) && parsedH > 0)
+            {
+                RenderHeightArg = parsedH;
+                i++;
+            }
+            else if (args[i] == "--self-test")
+            {
+                SelfTestArg = true;
+            }
             else if (args[i] == "--skip-auto-update")
             {
                 SkipAutoUpdateArg = true;
@@ -58,6 +76,10 @@ public static class Program
             else if (args[i] == "--post-update")
             {
                 PostUpdateArg = true;
+            }
+            else if (args[i] == "--show-link-pin")
+            {
+                ShowLinkPinArg = true;
             }
         }
 

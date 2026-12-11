@@ -71,14 +71,15 @@ public sealed class GolemPlayUpdaterService : IDisposable
         PlaySettings settings,
         (string Host, int Port)? lanBuildTarget,
         LocalBuildInfo current,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? lanAuthToken = null)
     {
         var candidates = new List<UpdateCheckResult>();
         string? gitHubNote = null;
 
         using var ghCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task<UpdateCheckResult?>? lanTask = lanBuildTarget is not null
-            ? TryCheckLanBuildAsync(lanBuildTarget.Value.Host, lanBuildTarget.Value.Port, ct)
+            ? TryCheckLanBuildAsync(lanBuildTarget.Value.Host, lanBuildTarget.Value.Port, ct, lanAuthToken)
             : null;
         Task<(UpdateCheckResult? Candidate, string? Error)> ghTask = TryCheckGitHubAsync(settings, ghCts.Token);
 
@@ -151,7 +152,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
         };
     }
 
-    private async Task<UpdateCheckResult?> TryCheckLanBuildAsync(string host, int port, CancellationToken ct)
+    private async Task<UpdateCheckResult?> TryCheckLanBuildAsync(string host, int port, CancellationToken ct, string? lanAuthToken = null)
     {
         try
         {
@@ -159,7 +160,12 @@ public sealed class GolemPlayUpdaterService : IDisposable
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
 
             string baseUrl = $"http://{host.Trim()}:{port}";
-            using HttpResponseMessage resp = await _plainHttp.GetAsync($"{baseUrl}/api/golem-play/manifest", timeoutCts.Token).ConfigureAwait(false);
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/golem-play/manifest");
+            if (!string.IsNullOrWhiteSpace(lanAuthToken))
+            {
+                req.Headers.TryAddWithoutValidation("X-Golem-Pair-Token", lanAuthToken.Trim());
+            }
+            using HttpResponseMessage resp = await _plainHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
 
             await using Stream s = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
@@ -451,7 +457,8 @@ public sealed class GolemPlayUpdaterService : IDisposable
         string displayName,
         long expectedSize,
         IProgress<TransferProgress>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? lanAuthToken = null)
     {
         HttpResponseMessage? initialResp = null;
         HttpResponseMessage finalResp;
@@ -480,7 +487,12 @@ public sealed class GolemPlayUpdaterService : IDisposable
         }
         else
         {
-            finalResp = await _plainHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var lanReq = new HttpRequestMessage(HttpMethod.Get, url);
+            if (!string.IsNullOrWhiteSpace(lanAuthToken))
+            {
+                lanReq.Headers.TryAddWithoutValidation("X-Golem-Pair-Token", lanAuthToken.Trim());
+            }
+            finalResp = await _plainHttp.SendAsync(lanReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         }
 
         using (finalResp)
@@ -529,7 +541,8 @@ public sealed class GolemPlayUpdaterService : IDisposable
         IProgress<TransferProgress>? progress = null,
         Action<string>? onStatus = null,
         Action<string, double>? onPhaseProgress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? lanAuthToken = null)
     {
         if (candidate.Manifest is null || string.IsNullOrWhiteSpace(candidate.DownloadUrl))
         {
@@ -575,7 +588,8 @@ public sealed class GolemPlayUpdaterService : IDisposable
                 safeAsset,
                 candidate.ExpectedSizeBytes,
                 scaledDlProgress,
-                ct).ConfigureAwait(false);
+                ct,
+                lanAuthToken).ConfigureAwait(false);
 
             if (!string.IsNullOrWhiteSpace(candidate.ExpectedSha256))
             {

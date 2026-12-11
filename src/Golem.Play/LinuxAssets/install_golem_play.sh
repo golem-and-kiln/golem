@@ -2,7 +2,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-chmod +x "$DIR/Golem.Play" "$DIR/launch_golem_play.sh" "$DIR/install_golem_play.sh" 2>/dev/null || true
+chmod +x "$DIR/Golem.Play" "$DIR/launch_golem_play.sh" "$DIR/install_golem_play.sh" "$DIR/setup_wired_link.sh" 2>/dev/null || true
 
 APPS_DIR="$HOME/.local/share/applications"
 DESKTOP_FILE="$APPS_DIR/golem-play.desktop"

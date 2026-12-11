@@ -49,7 +49,7 @@ public static class LinuxDesktopIntegrationService
             {
                 try
                 {
-                    using Stream? iconStream = AssetLoader.Open(new Uri("avares://Golem.Play/Assets/golem-icon.png"));
+                    using Stream? iconStream = AssetLoader.Open(new Uri("avares://Golem.Play/Assets/golem-play-icon.png"));
                     if (iconStream is not null)
                     {
                         using var ms = new MemoryStream();

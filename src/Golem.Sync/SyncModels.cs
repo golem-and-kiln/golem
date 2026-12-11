@@ -40,9 +40,16 @@ public sealed class PeerAnnouncement
     public string HostIp { get; set; } = "";
     public int HttpPort { get; set; } = GolemSyncDefaults.DefaultPlayPort;
     public bool DeveloperMode { get; set; }
+    public bool RequiresPin { get; set; }
+    public bool AwaitingPair { get; set; }
     public long FreeSpaceBytes { get; set; }
     public bool Announce { get; set; }
+    public string Transport { get; set; } = "lan"; // "lan" or "wired"
     public DateTime LastSeenUtc { get; set; } = DateTime.UtcNow;
+
+    [JsonIgnore]
+    public bool IsDirectWired => string.Equals(Transport, "wired", StringComparison.OrdinalIgnoreCase)
+        || LanDiscoveryService.IsLinkLocalIpv4(HostIp);
 }
 
 public sealed class ReleaseManifest
@@ -296,15 +303,74 @@ public sealed class CatalogPushEnvelope
     public string SourceAlias { get; set; } = "";
     public string SourceHost { get; set; } = "";
     public int SourcePort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
+    public string SourceTransport { get; set; } = "lan"; // "lan" or "wired"
     public List<CatalogGameItem> Items { get; set; } = [];
+
+    [JsonIgnore]
+    public bool IsDirectWired => string.Equals(SourceTransport, "wired", StringComparison.OrdinalIgnoreCase)
+        || LanDiscoveryService.IsLinkLocalIpv4(SourceHost);
 }
 
 public sealed class HandheldPendingRequest
 {
     public string RequestId { get; set; } = "";
-    public string Kind { get; set; } = ""; // "refresh_catalog", "install_game", "pull_saves", "push_saves"
+    public string Kind { get; set; } = ""; // "refresh_catalog", "install_game", "pull_saves", "push_saves", "pair_confirm"
     public string GameId { get; set; } = "";
+    public string Pin { get; set; } = "";
+    public string PeerId { get; set; } = "";
+    public string PeerAlias { get; set; } = "";
     public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class PairedPeerRecord
+{
+    public string PeerId { get; set; } = "";
+    public string Alias { get; set; } = "";
+    public string AuthToken { get; set; } = "";
+    public string PairedAtUtc { get; set; } = "";
+    public string LastIp { get; set; } = "";
+    public int LastPort { get; set; } = GolemSyncDefaults.DefaultPlayPort;
+}
+
+public sealed class PairConfirmRequest
+{
+    public string PeerId { get; set; } = "";
+    public string Alias { get; set; } = "";
+    public string Pin { get; set; } = "";
+    public string HostIp { get; set; } = "";
+    public int HttpPort { get; set; } = GolemSyncDefaults.DefaultPlayPort;
+}
+
+public sealed class PairConfirmResponse
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = "";
+    public string BuildPeerId { get; set; } = "";
+    public string BuildAlias { get; set; } = "";
+    public string BuildHost { get; set; } = "";
+    public int BuildPort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
+    public string AuthToken { get; set; } = "";
+}
+
+public sealed class DeviceLinkRequest
+{
+    public string Pin { get; set; } = "";
+    public string BuildPeerId { get; set; } = "";
+    public string BuildAlias { get; set; } = "";
+    public string BuildHost { get; set; } = "";
+    public int BuildPort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
+    public string AuthToken { get; set; } = "";
+    public string AssignedDeviceName { get; set; } = "";
+}
+
+public sealed class DeviceLinkResponse
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = "";
+    public string DevicePeerId { get; set; } = "";
+    public string DeviceAlias { get; set; } = "";
+    public string DeviceHost { get; set; } = "";
+    public int DevicePort { get; set; } = GolemSyncDefaults.DefaultPlayPort;
 }
 
 public sealed class HandheldTransferStatusUpdate
