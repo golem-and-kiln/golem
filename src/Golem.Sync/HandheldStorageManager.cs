@@ -17,6 +17,7 @@ public sealed class PlaySettings
     public bool AutoUpdateOnLaunch { get; set; } = true;
     public string UpdateGitHubRepo { get; set; } = "sheeshfr-mods/golem";
     public string UpdateReleaseTag { get; set; } = "golem-play-v0.1.0-beta";
+    public string CatalogGitHubOrg { get; set; } = "sheeshfr-mods";
     public string DevicePeerId { get; set; } = "";
     public string PairedBuildPeerId { get; set; } = "";
     public string PairedBuildAlias { get; set; } = "";

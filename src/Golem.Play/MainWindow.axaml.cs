@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private static bool IsBrowsePage(int page) => page is PageLibrary or PageCatalog;
 
     private const string SettingsSecConnection = "connection";
+    private const string SettingsSecDeveloper = "developer";
     private const string SettingsSecDevice = "device";
     private const string SettingsSecProton = "proton";
     private const string SettingsSecUpdates = "updates";
@@ -43,6 +44,7 @@ public partial class MainWindow : Window
     private readonly HandheldStorageManager _storage;
     private readonly GolemSyncClient _client;
     private readonly GolemPlayUpdaterService _updater;
+    private readonly GitHubCatalogService _gitHubCatalog;
     private readonly ProtonManagerService _protonManager;
     private readonly LocalBuildInfo _currentBuild;
     private readonly GamepadInputService? _gamepad;
@@ -143,6 +145,7 @@ public partial class MainWindow : Window
             AuthToken = _storage.Settings.PairedAuthToken
         };
         _updater = new GolemPlayUpdaterService();
+        _gitHubCatalog = new GitHubCatalogService();
         _protonManager = new ProtonManagerService();
         _currentBuild = AppVersionInfo.LoadCurrent();
         if (!headlessRender)
@@ -551,6 +554,7 @@ public partial class MainWindow : Window
         _server?.Dispose();
         _client.Dispose();
         _updater.Dispose();
+        _gitHubCatalog.Dispose();
         _protonManager.Dispose();
     }
 
@@ -1571,19 +1575,16 @@ public partial class MainWindow : Window
     {
         try
         {
-            List<(string Host, int Port, string Label)> candidates = ResolveBuildCandidates();
-            if (candidates.Count == 0)
-            {
-                if (!IsLatchedToBuild) _catalog.Clear();
-                _catalogStatusError = null;
-                _catalogLoadedOnce = true;
-                RenderDownloadsCards();
-                return false;
-            }
+            string org = string.IsNullOrWhiteSpace(_storage.Settings.CatalogGitHubOrg)
+                ? GitHubCatalogService.DefaultOrg
+                : _storage.Settings.CatalogGitHubOrg.Trim();
 
-            SetStatus("Syncing catalog from PC...");
-            Exception? lastEx = null;
-            List<CatalogGameItem>? fetched = null;
+            SetStatus($"Syncing catalog from github.com/orgs/{org}...");
+            Task<(List<CatalogGameItem> Items, bool AuthUsed, string? Note)> ghTask =
+                _gitHubCatalog.FetchOrgCatalogAsync(org);
+
+            List<(string Host, int Port, string Label)> candidates = ResolveBuildCandidates();
+            List<CatalogGameItem>? lanFetched = null;
             (string Host, int Port, string Label) workingTarget = ("", 0, "");
             var attemptErrors = new List<string>();
             bool sawUnauthorized = false;
@@ -1593,9 +1594,8 @@ public partial class MainWindow : Window
                 try
                 {
                     using var directCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-                    fetched = await _client.GetBuildCatalogAsync(cand.Host, cand.Port, directCts.Token);
+                    lanFetched = await _client.GetBuildCatalogAsync(cand.Host, cand.Port, directCts.Token);
                     workingTarget = cand;
-                    lastEx = null;
                     break;
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized
@@ -1603,64 +1603,48 @@ public partial class MainWindow : Window
                     || ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
                 {
                     sawUnauthorized = true;
-                    lastEx = ex;
                     break;
                 }
-                catch (OperationCanceledException ex)
+                catch (OperationCanceledException)
                 {
-                    lastEx = ex;
                     attemptErrors.Add($"{cand.Host}:{cand.Port} (timed out)");
                 }
                 catch (Exception ex)
                 {
-                    lastEx = ex;
                     attemptErrors.Add($"{cand.Host}:{cand.Port} ({ShortCatalogError(ex)})");
                 }
             }
 
-            if (sawUnauthorized)
+            var (ghItems, ghAuthUsed, ghNote) = await ghTask.ConfigureAwait(false);
+            if (_shuttingDown) return false;
+
+            if (lanFetched is null && candidates.Count > 0 && !sawUnauthorized && _catalogViaReversePush && _catalog.Count > 0)
             {
+                lanFetched = _catalog.Where(c => !string.Equals(c.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+
+            List<CatalogGameItem> merged = MergeCatalogItems(ghItems, lanFetched);
+
+            if (merged.Count == 0)
+            {
+                if (!IsLatchedToBuild) _catalog.Clear();
                 _lastWorkingBuildTarget = null;
-                _catalog.Clear();
-                _catalogNeedsLink = true;
-                _catalogStatusError = null;
                 _catalogLoadedOnce = true;
-                SetStatus("Link Golem Play to Golem Build to load your catalog.");
+                _catalogNeedsLink = candidates.Count == 0 || sawUnauthorized;
+                _catalogStatusError = !string.IsNullOrWhiteSpace(ghNote)
+                    ? ghNote
+                    : (attemptErrors.Count > 0 ? $"Tried {string.Join("; ", attemptErrors.Distinct(StringComparer.Ordinal))}" : null);
+
+                string msg = !ghAuthUsed && string.IsNullOrWhiteSpace(DeveloperEnvTokenService.GetGitHubTokenInfo().Token)
+                    ? $"No public catalog repos in {org} — enable Developer Mode to add your GitHub API key, or link PC."
+                    : (_catalogStatusError ?? $"No catalog games available in {org}.");
+                SetStatus(msg);
                 RenderDownloadsCards();
                 return false;
             }
 
-            if (fetched is null)
-            {
-                if (_catalogViaReversePush && _catalog.Count > 0)
-                {
-                    return true;
-                }
-
-                SetStatus("Waiting for PC to push catalog...");
-                var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _catalogPushWaiter = waiter;
-                EnqueuePendingRequest("refresh_catalog");
-                if (_discovery is not null)
-                {
-                    _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
-                }
-
-                Task completed = await Task.WhenAny(waiter.Task, Task.Delay(TimeSpan.FromSeconds(6)));
-                if (_shuttingDown) return false;
-                if (completed == waiter.Task && _catalog.Count > 0 && _catalogStatusError is null)
-                {
-                    return true;
-                }
-
-                string detail = attemptErrors.Count > 0
-                    ? $"Tried {string.Join("; ", attemptErrors.Distinct(StringComparer.Ordinal))}"
-                    : (lastEx?.Message ?? "Could not reach Golem Build on LAN.");
-                throw new HttpRequestException(detail, lastEx);
-            }
-
-            _lastWorkingBuildTarget = workingTarget;
-            _catalog = fetched;
+            _lastWorkingBuildTarget = lanFetched is not null ? workingTarget : null;
+            _catalog = merged;
             _catalogNeedsLink = false;
             _catalogStatusError = null;
             _catalogLoadedOnce = true;
@@ -1674,44 +1658,83 @@ public partial class MainWindow : Window
                 }
             }
 
-            SetStatus($"Catalog ready ({_catalog.Count} available on {workingTarget.Label}).");
+            string sourceSummary = lanFetched is not null
+                ? $"github.com/{org} + {workingTarget.Label}"
+                : $"github.com/orgs/{org}";
+            SetStatus($"Catalog ready ({_catalog.Count} available from {sourceSummary}).");
             UpdateLanStatusBadge();
             RenderLibraryCards();
             RenderDownloadsCards();
 
-            _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
+            if (lanFetched is not null)
+            {
+                _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
+            }
             return true;
         }
         catch (Exception ex)
         {
             _lastWorkingBuildTarget = null;
             _catalogLoadedOnce = true;
-            bool isUnauthorized = ex is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized }
-                || ex.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
-                || ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase);
-
-            if (isUnauthorized)
-            {
-                _catalog.Clear();
-                _catalogNeedsLink = true;
-                _catalogStatusError = null;
-                SetStatus("Link Golem Play to Golem Build to load your catalog.");
-                RenderDownloadsCards();
-                return false;
-            }
-
             _catalogStatusError = ex.Message;
-            string reason = ex.Message;
-            if (reason.Contains("refused", StringComparison.OrdinalIgnoreCase)
-                || reason.Contains("canceled", StringComparison.OrdinalIgnoreCase)
-                || reason.Contains("timed out", StringComparison.OrdinalIgnoreCase))
-            {
-                reason = "cannot reach Golem on PC — ensure Golem is open on your PC";
-            }
-            SetStatus($"Catalog unavailable ({reason}). Library games remain ready.");
+            SetStatus($"Catalog unavailable ({ex.Message}). Library games remain ready.");
             RenderDownloadsCards();
             return false;
         }
+    }
+
+    private static List<CatalogGameItem> MergeCatalogItems(
+        IReadOnlyList<CatalogGameItem> gitHubItems,
+        IReadOnlyList<CatalogGameItem>? lanItems)
+    {
+        var merged = new List<CatalogGameItem>();
+        var byKey = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        static string NormKey(CatalogGameItem c)
+        {
+            if (!string.IsNullOrWhiteSpace(c.GameId)) return c.GameId.Trim();
+            return $"{c.Platform}-{c.DisplayTitle}".ToLowerInvariant();
+        }
+
+        foreach (CatalogGameItem gh in gitHubItems)
+        {
+            string k = NormKey(gh);
+            if (byKey.ContainsKey(k)) continue;
+            byKey[k] = merged.Count;
+            merged.Add(gh);
+        }
+
+        if (lanItems is not null)
+        {
+            foreach (CatalogGameItem lan in lanItems)
+            {
+                string k = NormKey(lan);
+                if (byKey.TryGetValue(k, out int idx))
+                {
+                    CatalogGameItem gh = merged[idx];
+                    if (string.IsNullOrWhiteSpace(gh.ReleaseDownloadApiUrl))
+                    {
+                        lan.GitHubRepoFullName = gh.GitHubRepoFullName;
+                        lan.GitHubRepoUrl = gh.GitHubRepoUrl;
+                        lan.IsPrivateRepo = gh.IsPrivateRepo;
+                        merged[idx] = lan;
+                    }
+                    else
+                    {
+                        gh.HasRom |= lan.HasRom;
+                        gh.RomFileName ??= lan.RomFileName;
+                        if (gh.RomSizeBytes <= 0) gh.RomSizeBytes = lan.RomSizeBytes;
+                    }
+                    continue;
+                }
+                byKey[k] = merged.Count;
+                merged.Add(lan);
+            }
+        }
+
+        return merged
+            .OrderBy(c => c.DisplayTitle, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private static string ShortCatalogError(Exception ex)
@@ -1904,9 +1927,11 @@ public partial class MainWindow : Window
             DownloadsEmptyState.IsVisible = true;
             bool isWired = IsWiredConnected;
             bool needsLink = !isWired && (_catalogNeedsLink || !IsLatchedToBuild);
+            bool hasGhKey = !string.IsNullOrWhiteSpace(DeveloperEnvTokenService.GetGitHubTokenInfo().Token);
             LinkCatalogNowBtn.IsVisible = needsLink;
             EnableWiredCatalogBtn.IsVisible = needsLink && !IsWiredLinkConfigured;
             DownloadsRetryBtn.IsVisible = !needsLink && !string.IsNullOrWhiteSpace(_catalogStatusError);
+            OpenDevModeCatalogBtn.IsVisible = !hasGhKey && !_runningSelfTest;
             if (isWired)
             {
                 string wiredName = GetActiveWiredBuildPeer()?.Alias ?? "Golem Build PC";
@@ -1950,6 +1975,7 @@ public partial class MainWindow : Window
         LinkCatalogNowBtn.IsVisible = false;
         EnableWiredCatalogBtn.IsVisible = false;
         DownloadsRetryBtn.IsVisible = false;
+        OpenDevModeCatalogBtn.IsVisible = false;
         if (filtered.Count == 0)
         {
             DownloadsEmptyState.IsVisible = true;
@@ -2078,8 +2104,12 @@ public partial class MainWindow : Window
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
 
-            var tags = new List<string> { PortVersionService.FormatDisplay(item.PortVersion) };
+            bool isGitHubRepoOnly = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(item.ReleaseDownloadApiUrl);
+
+            var tags = new List<string> { isGitHubRepoOnly ? "Source Repo" : PortVersionService.FormatDisplay(item.PortVersion) };
             if (item.HasRom) tags.Add(SyncPathHelper.FormatBytes(item.RomSizeBytes));
+            else if (item.ReleaseAssetSizeBytes > 0) tags.Add(SyncPathHelper.FormatBytes(item.ReleaseAssetSizeBytes));
             body.Children.Add(new TextBlock
             {
                 Text = string.Join(" · ", tags),
@@ -2088,10 +2118,10 @@ public partial class MainWindow : Window
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
 
-            string pillBg = updateAvail ? "#0E7490" : (installed ? "#132A1F" : "#1D4ED8");
-            string pillBorder = updateAvail ? "#06B6D4" : (installed ? "#16A34A" : "#3B82F6");
-            string pillFg = updateAvail ? "#ECFEFF" : (installed ? "#86EFAC" : "#FFFFFF");
-            string pillLabel = updateAvail ? "View & Update" : (installed ? "In Library" : "Download");
+            string pillBg = updateAvail ? "#0E7490" : (installed ? "#132A1F" : (isGitHubRepoOnly ? "#1E293B" : "#1D4ED8"));
+            string pillBorder = updateAvail ? "#06B6D4" : (installed ? "#16A34A" : (isGitHubRepoOnly ? "#334155" : "#3B82F6"));
+            string pillFg = updateAvail ? "#ECFEFF" : (installed ? "#86EFAC" : (isGitHubRepoOnly ? "#CBD5E1" : "#FFFFFF"));
+            string pillLabel = updateAvail ? "View & Update" : (installed ? "In Library" : (isGitHubRepoOnly ? "No Release Yet" : "Download"));
 
             body.Children.Add(new Border
             {
@@ -2139,10 +2169,93 @@ public partial class MainWindow : Window
         int totalSteps = 1)
     {
         if (_downloading) return false;
+
+        bool isGitHubItem = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase);
+        if (isGitHubItem && !string.IsNullOrWhiteSpace(item.ReleaseDownloadApiUrl))
+        {
+            _downloading = true;
+            TransferProgressBar.IsVisible = true;
+            TransferProgressBar.Value = 0;
+            string ghVer = PortVersionService.FormatDisplay(item.PortVersion);
+            if (showCompletionPopup)
+            {
+                ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Fetching {ghVer} from {item.GitHubRepoFullName}...", 0);
+            }
+            string dlFile = Path.Combine(_storage.ReleasesDir, $".ghdl_{Guid.NewGuid():N}_{SyncPathHelper.SanitizeSegment(item.ReleaseAssetName ?? "release.zip")}");
+            try
+            {
+                var ghProg = new Progress<TransferProgress>(p =>
+                {
+                    double pct = Math.Clamp(p.Percentage * 0.85, 0, 85);
+                    TransferProgressBar.Value = pct;
+                    UpdateProgressOverlayState($"Downloading {item.DisplayTitle} {ghVer} ({p.Percentage:0}%)...", pct);
+                    SetStatus($"Downloading {item.DisplayTitle} {ghVer} ({p.Percentage:0}%)");
+                });
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                await _gitHubCatalog.DownloadReleaseAssetAsync(
+                    item.ReleaseDownloadApiUrl,
+                    dlFile,
+                    item.ReleaseAssetSizeBytes,
+                    item.ReleaseAssetName ?? item.DisplayTitle,
+                    ghProg,
+                    cts.Token);
+
+                if (item.Metadata is not null)
+                {
+                    _storage.SaveGameMetadata(item.GameId, item.Metadata);
+                }
+
+                if (dlFile.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({ghVer})...", 90);
+                    await using var rs = File.OpenRead(dlFile);
+                    await _storage.ReceiveReleaseZipAsync(rs);
+                }
+                else
+                {
+                    throw new InvalidOperationException($"Unsupported release archive format '{Path.GetExtension(dlFile)}' (expected .zip).");
+                }
+
+                UpdateProgressOverlayState($"Installed {item.DisplayTitle} ({ghVer}).", 100);
+                SetStatus($"Installed {item.DisplayTitle} ({ghVer}) from GitHub!");
+                RefreshLibrary();
+                RenderDownloadsCards();
+                if (showCompletionPopup)
+                {
+                    HideProgressOverlay();
+                    ShowUpdateCompletePopup("Download Complete", $"• {item.DisplayTitle}: installed {ghVer} from GitHub");
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SetStatus($"GitHub download failed: {ex.Message}");
+                if (showCompletionPopup)
+                {
+                    HideProgressOverlay();
+                    ShowUpdateCompletePopup("Download Failed", ex.Message);
+                }
+                return false;
+            }
+            finally
+            {
+                TransferProgressBar.IsVisible = false;
+                _downloading = false;
+                try { if (File.Exists(dlFile)) File.Delete(dlFile); } catch { }
+            }
+        }
+
         (string Host, int Port)? target = ResolveBuildTarget();
         if (target is null)
         {
-            SetStatus("No Golem Build PC connected.");
+            string msg = isGitHubItem
+                ? $"No GitHub Release binary is uploaded for {item.DisplayTitle} ({item.GitHubRepoFullName}) yet, and no Golem Build PC is connected."
+                : "No Golem Build PC connected.";
+            SetStatus(msg);
+            if (showCompletionPopup && isGitHubItem)
+            {
+                ShowUpdateCompletePopup("Release Not Uploaded Yet", msg);
+            }
             return false;
         }
 
@@ -2545,6 +2658,7 @@ public partial class MainWindow : Window
     {
         string norm = (sectionId ?? "").Trim().ToLowerInvariant() switch
         {
+            SettingsSecDeveloper => SettingsSecDeveloper,
             SettingsSecConnection => SettingsSecConnection,
             SettingsSecDevice => SettingsSecDevice,
             SettingsSecProton => SettingsSecProton,
@@ -2555,6 +2669,7 @@ public partial class MainWindow : Window
         SetActiveSettingsTocButton(norm);
         Control? target = norm switch
         {
+            SettingsSecDeveloper => DeveloperSection,
             SettingsSecConnection => ConnectionSection,
             SettingsSecDevice => DeviceSection,
             SettingsSecProton => ProtonSection,
@@ -2577,10 +2692,11 @@ public partial class MainWindow : Window
     private void SetActiveSettingsTocButton(string sectionId)
     {
         _activeSettingsSection = sectionId;
+        UpdateSettingsTocButton(TocUpdatesBtn, TocUpdatesIcon, sectionId == SettingsSecUpdates);
+        UpdateSettingsTocButton(TocDeveloperBtn, TocDeveloperIcon, sectionId == SettingsSecDeveloper);
         UpdateSettingsTocButton(TocConnectionBtn, TocConnectionIcon, sectionId == SettingsSecConnection);
         UpdateSettingsTocButton(TocDeviceBtn, TocDeviceIcon, sectionId == SettingsSecDevice);
         UpdateSettingsTocButton(TocProtonBtn, TocProtonIcon, sectionId == SettingsSecProton);
-        UpdateSettingsTocButton(TocUpdatesBtn, TocUpdatesIcon, sectionId == SettingsSecUpdates);
         UpdateSettingsTocButton(TocAboutBtn, TocAboutIcon, sectionId == SettingsSecAbout);
     }
 
@@ -2615,6 +2731,7 @@ public partial class MainWindow : Window
         foreach ((string id, Control? sec) in new (string, Control?)[]
                  {
                      (SettingsSecUpdates, UpdatesSection),
+                     (SettingsSecDeveloper, DeveloperSection),
                      (SettingsSecConnection, ConnectionSection),
                      (SettingsSecDevice, DeviceSection),
                      (SettingsSecProton, ProtonSection),
@@ -3310,6 +3427,7 @@ public partial class MainWindow : Window
             DevGitHubKeyFeedbackText.Foreground = Brush.Parse(verified ? "#86EFAC" : "#FCD34D");
             DevGitHubKeyFeedbackText.Text = verified ? $"{saveMsg} {verifyMsg}" : $"{saveMsg} ({verifyMsg})";
             SetStatus(verified ? verifyMsg : saveMsg);
+            _ = LoadCatalogAsync(forceRefresh: true);
         }
         finally
         {
@@ -3346,6 +3464,13 @@ public partial class MainWindow : Window
         DevGitHubKeyFeedbackText.Foreground = Brush.Parse(ok ? "#CBD5E1" : "#F87171");
         DevGitHubKeyFeedbackText.Text = msg;
         SetStatus(msg);
+        _ = LoadCatalogAsync(forceRefresh: true);
+    }
+
+    private void OnOpenDevModeCatalogClicked(object? sender, RoutedEventArgs e)
+    {
+        SwitchPage(PageSettings);
+        SelectSettingsSection(SettingsSecDeveloper);
     }
 
     private void SetStatus(string message)
@@ -5011,14 +5136,18 @@ public partial class MainWindow : Window
                 Assert(!DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel must stay hidden when Developer Mode is OFF");
 
                 const string syntheticToken = "ghp_selftest_ephemeral_token_000000";
+                _loadingUi = true;
+                DevModeToggle.IsChecked = true;
+                _loadingUi = false;
                 _storage.Settings.DeveloperMode = true;
                 DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(syntheticToken);
                 SwitchPage(PageSettings);
                 UpdateDevModeUi();
                 UpdateLayout();
-                SelectSettingsSection(SettingsSecDevice);
+                SelectSettingsSection(SettingsSecDeveloper);
                 UpdateLayout();
 
+                Assert(TocDeveloperBtn.IsVisible && DeveloperSection.IsVisible, "Settings Developer TOC & section must be visible");
                 Assert(DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel must be visible when Developer Mode is ON");
                 Assert(DevGitHubTokenBox.PasswordChar == '•', "DevGitHubTokenBox must mask input with PasswordChar");
                 Assert(DevSaveGitHubKeyBtn.IsVisible, "DevSaveGitHubKeyBtn must be visible");
@@ -5032,6 +5161,32 @@ public partial class MainWindow : Window
                     Assert(!settingsRaw.Contains(syntheticToken, StringComparison.Ordinal), "Token must NEVER be saved inside golem_play_settings.json");
                 }
 
+                // Verify GitHub org catalog exclusion & parsing
+                Assert(GitHubCatalogService.IsExcludedRepo("FarCry-Sheesh-Mod")
+                    && GitHubCatalogService.IsExcludedRepo("farcry-sheesh-mod")
+                    && GitHubCatalogService.IsExcludedRepo(".github")
+                    && GitHubCatalogService.IsExcludedRepo("golem"),
+                    "GitHubCatalogService must exclude farcry-sheesh-mod, .github, and golem");
+                Assert(!GitHubCatalogService.IsExcludedRepo("evergrace-golem")
+                    && !GitHubCatalogService.IsExcludedRepo("midgard98-golem"),
+                    "GitHubCatalogService must include -golem game repos");
+                const string sampleOrgJson = "["
+                    + "{\"name\":\"FarCry-Sheesh-Mod\",\"private\":false,\"archived\":false,\"description\":\"mod\"},"
+                    + "{\"name\":\".github\",\"private\":false,\"archived\":false,\"description\":\"\"},"
+                    + "{\"name\":\"golem\",\"private\":true,\"archived\":false,\"description\":\"pipeline\"},"
+                    + "{\"name\":\"evergrace-golem\",\"private\":true,\"archived\":false,\"description\":\"Evergrace\"},"
+                    + "{\"name\":\"jfg64-golem\",\"private\":true,\"archived\":false,\"description\":\"JFG\"},"
+                    + "{\"name\":\"twine64-golem\",\"private\":true,\"archived\":false,\"description\":\"TWINE\"},"
+                    + "{\"name\":\"armorines64-golem\",\"private\":true,\"archived\":false,\"description\":\"Armorines\"},"
+                    + "{\"name\":\"bodyharvest64-golem\",\"private\":true,\"archived\":false,\"description\":\"Body Harvest\"},"
+                    + "{\"name\":\"cvlod64-golem\",\"private\":true,\"archived\":false,\"description\":\"CVLoD\"},"
+                    + "{\"name\":\"kabus22-golem\",\"private\":true,\"archived\":false,\"description\":\"Kabus 22\"},"
+                    + "{\"name\":\"mrfhps2-golem\",\"private\":true,\"archived\":false,\"description\":\"Michigan\"},"
+                    + "{\"name\":\"midgard98-golem\",\"private\":true,\"archived\":false,\"description\":\"Midgard\"}"
+                    + "]";
+                List<CatalogGameItem> parsedOrg = GitHubCatalogService.ParseOrgReposJson(sampleOrgJson);
+                Assert(parsedOrg.Count == 9, $"Expected 9 catalog repos after exclusions, got {parsedOrg.Count}");
+
                 if (!string.IsNullOrWhiteSpace(previewBasePath))
                 {
                     string devPng = Path.GetFullPath(previewBasePath + "_settings_devmode.png");
@@ -5041,11 +5196,14 @@ public partial class MainWindow : Window
                     rtbDev.Save(devPng);
                 }
 
-                Console.WriteLine("[self-test] Developer Mode GitHub API key OS env handoff (masked input, ENV SET, zero JSON storage) (OK)");
+                Console.WriteLine("[self-test] Developer Mode section + OS env handoff + sheeshfr-mods GitHub catalog parser (9 repos, exclusions OK) (OK)");
             }
             finally
             {
                 DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(savedProcToken);
+                _loadingUi = true;
+                DevModeToggle.IsChecked = savedDevMode;
+                _loadingUi = false;
                 _storage.Settings.DeveloperMode = savedDevMode;
                 UpdateDevModeUi();
             }

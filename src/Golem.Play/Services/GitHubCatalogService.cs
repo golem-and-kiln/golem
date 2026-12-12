@@ -1,0 +1,383 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using Golem.Sync;
+
+namespace Golem.Play.Services;
+
+/// <summary>
+/// Loads Golem Play's game catalog directly from the <c>sheeshfr-mods</c> GitHub organization
+/// repositories (excluding <c>farcry-sheesh-mod</c>, <c>.github</c>, and <c>golem</c>), authenticating
+/// private repositories via <see cref="DeveloperEnvTokenService"/> when configured.
+/// </summary>
+public sealed class GitHubCatalogService : IDisposable
+{
+    public const string DefaultOrg = "sheeshfr-mods";
+
+    private static readonly HashSet<string> ExcludedRepos = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "farcry-sheesh-mod",
+        ".github",
+        "golem"
+    };
+
+    private static readonly Dictionary<string, (string GameId, string Title, string Platform)> KnownGolemRepos =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["evergrace-golem"] = ("ps2-evergrace", "Evergrace", "ps2"),
+            ["twine64-golem"] = ("n64-007-the-world-is-not-enough", "007: The World Is Not Enough", "n64"),
+            ["jfg64-golem"] = ("n64-jet-force-gemini-u", "Jet Force Gemini", "n64"),
+            ["armorines64-golem"] = ("n64-armorines-project-s-w-a-r-m-u", "Armorines: Project S.W.A.R.M.", "n64"),
+            ["bodyharvest64-golem"] = ("n64-body-harvest-u", "Body Harvest", "n64"),
+            ["cvlod64-golem"] = ("n64-castlevania-legacy-of-darkness-u", "Castlevania: Legacy of Darkness", "n64"),
+            ["kabus22-golem"] = ("pc-kabus-22", "Kabus 22", "pc"),
+            ["mrfhps2-golem"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
+            ["midgard98-golem"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
+        };
+
+    private readonly HttpClient _apiHttp;
+    private readonly HttpClient _plainHttp;
+    private readonly HttpClient _noRedirectAuthHttp;
+
+    public GitHubCatalogService()
+    {
+        _apiHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+        _apiHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Catalog/1.0");
+        _apiHttp.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+
+        _plainHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
+        _plainHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Catalog/1.0");
+
+        var noRedirectHandler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All
+        };
+        _noRedirectAuthHttp = new HttpClient(noRedirectHandler) { Timeout = TimeSpan.FromMinutes(5) };
+        _noRedirectAuthHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Catalog/1.0");
+    }
+
+    public static bool IsExcludedRepo(string? repoName)
+        => string.IsNullOrWhiteSpace(repoName) || ExcludedRepos.Contains(repoName.Trim());
+
+    public static List<CatalogGameItem> ParseOrgReposJson(string json, string org = DefaultOrg)
+    {
+        var items = new List<CatalogGameItem>();
+        if (string.IsNullOrWhiteSpace(json)) return items;
+
+        using JsonDocument doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return items;
+
+        string cleanOrg = string.IsNullOrWhiteSpace(org) ? DefaultOrg : org.Trim();
+        foreach (JsonElement repo in doc.RootElement.EnumerateArray())
+        {
+            string name = repo.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+            if (IsExcludedRepo(name)) continue;
+
+            bool archived = repo.TryGetProperty("archived", out var aEl) && aEl.ValueKind == JsonValueKind.True;
+            if (archived) continue;
+
+            string fullName = repo.TryGetProperty("full_name", out var fnEl)
+                ? (fnEl.GetString() ?? $"{cleanOrg}/{name}")
+                : $"{cleanOrg}/{name}";
+            string htmlUrl = repo.TryGetProperty("html_url", out var urlEl)
+                ? (urlEl.GetString() ?? $"https://github.com/{fullName}")
+                : $"https://github.com/{fullName}";
+            string desc = repo.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
+            bool isPrivate = repo.TryGetProperty("private", out var pEl) && pEl.ValueKind == JsonValueKind.True;
+
+            var (gameId, displayTitle, platform) = ResolveRepoIdentity(name, desc);
+            string gameKey = gameId.StartsWith($"{platform}-", StringComparison.OrdinalIgnoreCase)
+                ? gameId[(platform.Length + 1)..]
+                : gameId;
+
+            items.Add(new CatalogGameItem
+            {
+                GameId = gameId,
+                GameKey = gameKey,
+                Title = displayTitle,
+                DisplayTitle = displayTitle,
+                Platform = platform,
+                PortVersion = "Repo",
+                PortVersionNotes = string.IsNullOrWhiteSpace(desc) ? null : desc,
+                SourceKind = "GitHub",
+                GitHubRepoFullName = fullName,
+                GitHubRepoUrl = htmlUrl,
+                IsPrivateRepo = isPrivate,
+                Metadata = new GameMetadataPayload
+                {
+                    DisplayTitle = displayTitle,
+                    PlatformLabel = platform.ToUpperInvariant(),
+                    Summary = string.IsNullOrWhiteSpace(desc) ? $"Golem GitHub repository ({fullName})." : desc
+                }
+            });
+        }
+
+        return items
+            .OrderBy(i => i.DisplayTitle, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public async Task<(List<CatalogGameItem> Items, bool AuthUsed, string? Note)> FetchOrgCatalogAsync(
+        string? org,
+        CancellationToken ct = default)
+    {
+        string cleanOrg = string.IsNullOrWhiteSpace(org) ? DefaultOrg : org.Trim();
+        var (token, _, _) = DeveloperEnvTokenService.GetGitHubTokenInfo();
+        bool hasAuth = !string.IsNullOrWhiteSpace(token);
+
+        try
+        {
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://api.github.com/orgs/{Uri.EscapeDataString(cleanOrg)}/repos?per_page=100&type=all&sort=updated");
+            if (hasAuth)
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using HttpResponseMessage resp = await _apiHttp.SendAsync(req, ct).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
+            {
+                return ([], hasAuth, $"GitHub org '{cleanOrg}' returned HTTP {(int)resp.StatusCode} (check Developer Mode API key).");
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                return ([], hasAuth, $"GitHub org '{cleanOrg}' returned HTTP {(int)resp.StatusCode}.");
+            }
+
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            List<CatalogGameItem> items = ParseOrgReposJson(body, cleanOrg);
+
+            if (items.Count > 0)
+            {
+                await Parallel.ForEachAsync(
+                    items,
+                    new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
+                    async (item, tokenCt) =>
+                    {
+                        await PopulateLatestReleaseAsync(item, token, tokenCt).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+            }
+
+            string? note = items.Count == 0 && !hasAuth
+                ? $"No public game repos visible in {cleanOrg} (private repos require a Developer Mode GitHub API key)."
+                : null;
+            return (items, hasAuth, note);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return ([], hasAuth, $"GitHub org '{cleanOrg}' lookup timed out.");
+        }
+        catch (Exception ex)
+        {
+            return ([], hasAuth, $"GitHub catalog error: {ex.Message}");
+        }
+    }
+
+    private async Task PopulateLatestReleaseAsync(CatalogGameItem item, string? token, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(item.GitHubRepoFullName)) return;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://api.github.com/repos/{item.GitHubRepoFullName}/releases?per_page=3");
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using HttpResponseMessage resp = await _apiHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return;
+
+            await using Stream s = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+            using JsonDocument doc = await JsonDocument.ParseAsync(s, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return;
+
+            bool isWin = OperatingSystem.IsWindows();
+            string preferSuffix = isWin ? "-win-x64.zip" : "-linux-x64.tar.gz";
+
+            foreach (JsonElement rel in doc.RootElement.EnumerateArray())
+            {
+                bool isDraft = rel.TryGetProperty("draft", out var drEl) && drEl.ValueKind == JsonValueKind.True;
+                if (isDraft) continue;
+
+                string tag = rel.TryGetProperty("tag_name", out var tEl) ? tEl.GetString() ?? "" : "";
+                if (!rel.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array) continue;
+
+                JsonElement? bestAsset = null;
+                bool hasWin = false;
+                bool hasLin = false;
+                foreach (JsonElement asset in assetsEl.EnumerateArray())
+                {
+                    string aName = asset.TryGetProperty("name", out var anEl) ? anEl.GetString() ?? "" : "";
+                    if (aName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !aName.Contains("linux", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasWin = true;
+                    }
+                    if (aName.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) || aName.Contains("linux", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasLin = true;
+                    }
+                    if (aName.EndsWith(preferSuffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bestAsset = asset;
+                    }
+                    else if (bestAsset is null && (aName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || aName.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        bestAsset = asset;
+                    }
+                }
+
+                if (bestAsset is JsonElement matched)
+                {
+                    item.HasWindowsBinary = hasWin;
+                    item.HasLinuxBinary = hasLin;
+                    item.ReleaseTag = tag;
+                    item.PortVersion = string.IsNullOrWhiteSpace(tag) ? "Release" : tag.TrimStart('v', 'V');
+                    item.ReleaseAssetName = matched.TryGetProperty("name", out var mnEl) ? mnEl.GetString() : null;
+                    item.ReleaseDownloadApiUrl = matched.TryGetProperty("url", out var muEl) ? muEl.GetString() : null;
+                    item.ReleaseAssetSizeBytes = matched.TryGetProperty("size", out var msEl) ? msEl.GetInt64() : 0;
+                    return;
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public async Task DownloadReleaseAssetAsync(
+        string apiAssetUrl,
+        string destPath,
+        long expectedSize,
+        string displayName,
+        IProgress<TransferProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        var (token, _, _) = DeveloperEnvTokenService.GetGitHubTokenInfo();
+        using var req = new HttpRequestMessage(HttpMethod.Get, apiAssetUrl);
+        req.Headers.Accept.ParseAdd("application/octet-stream");
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+
+        HttpResponseMessage? initialResp = null;
+        HttpResponseMessage? finalResp = null;
+        try
+        {
+            initialResp = await _noRedirectAuthHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (initialResp.StatusCode is HttpStatusCode.MovedPermanently
+                or HttpStatusCode.Found
+                or HttpStatusCode.SeeOther
+                or HttpStatusCode.TemporaryRedirect
+                or HttpStatusCode.PermanentRedirect
+                && initialResp.Headers.Location is Uri redirectUri)
+            {
+                string resolved = redirectUri.IsAbsoluteUri
+                    ? redirectUri.ToString()
+                    : new Uri(new Uri(apiAssetUrl), redirectUri).ToString();
+                initialResp.Dispose();
+                initialResp = null;
+                finalResp = await _plainHttp.GetAsync(resolved, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                finalResp = initialResp;
+                initialResp = null;
+            }
+
+            using (finalResp)
+            {
+                finalResp.EnsureSuccessStatusCode();
+                long total = finalResp.Content.Headers.ContentLength ?? expectedSize;
+                string? parent = Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+
+                await using Stream src = await finalResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                await using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
+                byte[] buffer = new byte[128 * 1024];
+                long done = 0;
+                int read;
+                while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    done += read;
+                    progress?.Report(new TransferProgress
+                    {
+                        Operation = "Downloading Release",
+                        FileName = displayName,
+                        BytesTransferred = done,
+                        TotalBytes = total > 0 ? total : Math.Max(done + 256 * 1024, 4L * 1024 * 1024)
+                    });
+                }
+                if (done > 0)
+                {
+                    progress?.Report(new TransferProgress
+                    {
+                        Operation = "Downloading Release",
+                        FileName = displayName,
+                        BytesTransferred = done,
+                        TotalBytes = total > 0 ? total : done
+                    });
+                }
+                await fs.FlushAsync(ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            initialResp?.Dispose();
+        }
+    }
+
+    private static (string GameId, string DisplayTitle, string Platform) ResolveRepoIdentity(string repoName, string description)
+    {
+        if (KnownGolemRepos.TryGetValue(repoName, out var known))
+        {
+            return known;
+        }
+
+        string lower = repoName.Trim().ToLowerInvariant();
+        string slug = lower.EndsWith("-golem", StringComparison.Ordinal) ? lower[..^"-golem".Length] : lower;
+        string platform = "pc";
+        if (descContains(description, "N64") || slug.EndsWith("64", StringComparison.Ordinal))
+        {
+            platform = "n64";
+        }
+        else if (descContains(description, "PS2") || descContains(description, "SLUS") || descContains(description, "SLES") || slug.EndsWith("ps2", StringComparison.Ordinal))
+        {
+            platform = "ps2";
+        }
+        else if (descContains(description, "PS1") || descContains(description, "PSX") || slug.EndsWith("ps1", StringComparison.Ordinal))
+        {
+            platform = "ps1";
+        }
+
+        string titleFromDesc = "";
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            int idx = description.IndexOf('(', StringComparison.Ordinal);
+            if (idx > 1) titleFromDesc = description[..idx].Trim();
+        }
+        string displayTitle = !string.IsNullOrWhiteSpace(titleFromDesc)
+            ? titleFromDesc
+            : string.Join(' ', slug.Split(['-', '_'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(w => char.ToUpperInvariant(w[0]) + w[1..]));
+        return ($"{platform}-{slug}", displayTitle, platform);
+    }
+
+    private static bool descContains(string text, string token)
+        => !string.IsNullOrWhiteSpace(text) && text.Contains(token, StringComparison.OrdinalIgnoreCase);
+
+    public void Dispose()
+    {
+        _apiHttp.Dispose();
+        _plainHttp.Dispose();
+        _noRedirectAuthHttp.Dispose();
+    }
+}

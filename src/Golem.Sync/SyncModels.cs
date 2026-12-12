@@ -114,6 +114,15 @@ public sealed class CatalogGameItem
     public bool HasCoverArt { get; set; }
     public bool HasHeroArt { get; set; }
     public GameMetadataPayload? Metadata { get; set; }
+
+    public string SourceKind { get; set; } = "LAN"; // "GitHub" or "LAN"
+    public string? GitHubRepoFullName { get; set; }
+    public string? GitHubRepoUrl { get; set; }
+    public bool IsPrivateRepo { get; set; }
+    public string? ReleaseDownloadApiUrl { get; set; }
+    public string? ReleaseAssetName { get; set; }
+    public long ReleaseAssetSizeBytes { get; set; }
+    public string? ReleaseTag { get; set; }
 }
 
 public sealed class ControlBindingEntry

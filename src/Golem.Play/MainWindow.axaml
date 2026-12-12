@@ -345,6 +345,11 @@
                             Content="Retry Catalog"
                             IsVisible="False"
                             Click="OnRefreshClicked" />
+                    <Button x:Name="OpenDevModeCatalogBtn"
+                            Classes="secondaryActionBtn"
+                            Content="Developer Mode"
+                            IsVisible="False"
+                            Click="OnOpenDevModeCatalogClicked" />
                   </StackPanel>
                 </StackPanel>
               </Border>
@@ -656,6 +661,20 @@
               </StackPanel>
             </Button>
 
+            <Button x:Name="TocDeveloperBtn"
+                    Classes="settingsTocBtn"
+                    Tag="developer"
+                    Click="OnSettingsTocClicked">
+              <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                <PathIcon x:Name="TocDeveloperIcon"
+                          Width="14"
+                          Height="14"
+                          Foreground="#71717A"
+                          Data="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z" />
+                <TextBlock Text="Developer" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+
             <Button x:Name="TocConnectionBtn"
                     Classes="settingsTocBtn"
                     Tag="connection"
@@ -837,7 +856,129 @@
               </Border>
             </StackPanel>
 
-            <!-- Section 2: Connection & 6-Digit PIN Pairing -->
+            <!-- Section 2: Developer Mode & GitHub API Key -->
+            <StackPanel x:Name="DeveloperSection" Spacing="10">
+              <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
+                <PathIcon Width="17"
+                          Height="17"
+                          Foreground="#F59E0B"
+                          Data="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0l4.6-4.6-4.6-4.6L16 6l6 6-6 6-1.4-1.4z" />
+                <TextBlock Text="Developer"
+                           FontSize="15.5"
+                           FontWeight="Bold"
+                           Foreground="#F8FAFC"
+                           VerticalAlignment="Center" />
+              </StackPanel>
+
+              <Border Background="#13151D"
+                      BorderBrush="#252834"
+                      BorderThickness="1"
+                      CornerRadius="12"
+                      Padding="20,4">
+                <StackPanel>
+                  <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                      <TextBlock Text="Developer Mode"
+                                 FontSize="13.5"
+                                 FontWeight="SemiBold"
+                                 Foreground="#F4F4F5" />
+                      <TextBlock Text="Captures game stdout/stderr, exit codes, F12 bug bundles, and enables storing a GitHub API key in OS environment variables for private org repos &amp; releases."
+                                 FontSize="11.5"
+                                 Foreground="#94A3B8"
+                                 LineHeight="17"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="DevModeToggle"
+                                  Grid.Column="1"
+                                  OnContent="ON"
+                                  OffContent="OFF"
+                                  VerticalAlignment="Center"
+                                  IsCheckedChanged="OnDevModeToggled" />
+                  </Grid>
+
+                  <StackPanel x:Name="DevGitHubKeyPanel" IsVisible="False" Spacing="10" Margin="0,0,0,14">
+                    <Border Background="#0D1119"
+                            BorderBrush="#252C3D"
+                            BorderThickness="1"
+                            CornerRadius="9"
+                            Padding="14,12">
+                      <StackPanel Spacing="9">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="GitHub API Key (OS Environment)"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F4F4F5" />
+                            <TextBlock x:Name="DevGitHubKeySourceText"
+                                       Text="Passed straight to OS user environment (GOLEM_GITHUB_TOKEN) — never written to Golem settings."
+                                       FontSize="11"
+                                       Foreground="#94A3B8"
+                                       TextWrapping="Wrap" />
+                          </StackPanel>
+                          <Border x:Name="DevGitHubKeyBadge"
+                                  Grid.Column="1"
+                                  Background="#1E293B"
+                                  BorderBrush="#334155"
+                                  BorderThickness="1"
+                                  CornerRadius="999"
+                                  Padding="9,3"
+                                  VerticalAlignment="Center"
+                                  Margin="12,0,0,0">
+                            <TextBlock x:Name="DevGitHubKeyBadgeText"
+                                       Text="NOT SET"
+                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                       FontSize="10.5"
+                                       FontWeight="Bold"
+                                       Foreground="#94A3B8" />
+                          </Border>
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+                          <TextBox x:Name="DevGitHubTokenBox"
+                                   Grid.Column="0"
+                                   Classes="playInput"
+                                   PasswordChar="•"
+                                   Watermark="Paste GitHub PAT (ghp_... or github_pat_...)"
+                                   Margin="0,0,8,0" />
+                          <Button x:Name="DevSaveGitHubKeyBtn"
+                                  Grid.Column="1"
+                                  Classes="primaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="14,5"
+                                  Margin="0,0,8,0"
+                                  Content="Save to OS Env"
+                                  Click="OnSaveDevGitHubKeyClicked" />
+                          <Button x:Name="DevVerifyGitHubKeyBtn"
+                                  Grid.Column="2"
+                                  Classes="secondaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="12,5"
+                                  Content="Verify"
+                                  Click="OnVerifyDevGitHubKeyClicked" />
+                          <Button x:Name="DevClearGitHubKeyBtn"
+                                  Grid.Column="3"
+                                  Classes="secondaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="12,5"
+                                  Margin="8,0,0,0"
+                                  IsVisible="False"
+                                  Content="Clear Key"
+                                  Click="OnClearDevGitHubKeyClicked" />
+                        </Grid>
+
+                        <TextBlock x:Name="DevGitHubKeyFeedbackText"
+                                   IsVisible="False"
+                                   FontSize="11"
+                                   Foreground="#94A3B8"
+                                   TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+
+            <!-- Section 3: Connection & 6-Digit PIN Pairing -->
             <StackPanel x:Name="ConnectionSection" Spacing="10">
               <Grid ColumnDefinitions="*,Auto" Margin="4,0,4,0">
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
@@ -1110,110 +1251,7 @@
                       CornerRadius="12"
                       Padding="20,4">
                 <StackPanel>
-                  <!-- Row 1: Developer Mode -->
-                  <Grid ColumnDefinitions="*,Auto" Margin="0,14">
-                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
-                      <TextBlock Text="Developer Mode"
-                                 FontSize="13.5"
-                                 FontWeight="SemiBold"
-                                 Foreground="#F4F4F5" />
-                      <TextBlock Text="Captures game stdout/stderr, exit codes, F12 reports, Send Bug Bundle to PC, and GitHub API key access for private Golem org repos."
-                                 FontSize="11.5"
-                                 Foreground="#94A3B8"
-                                 LineHeight="17"
-                                 TextWrapping="Wrap" />
-                    </StackPanel>
-                    <ToggleSwitch x:Name="DevModeToggle"
-                                  Grid.Column="1"
-                                  OnContent="ON"
-                                  OffContent="OFF"
-                                  VerticalAlignment="Center"
-                                  IsCheckedChanged="OnDevModeToggled" />
-                  </Grid>
-
-                  <!-- Sub-panel (Only visible when Developer Mode == ON): GitHub API Key passed straight to OS env vars -->
-                  <StackPanel x:Name="DevGitHubKeyPanel" IsVisible="False" Spacing="10" Margin="0,0,0,14">
-                    <Border Background="#0D1119"
-                            BorderBrush="#252C3D"
-                            BorderThickness="1"
-                            CornerRadius="9"
-                            Padding="14,12">
-                      <StackPanel Spacing="9">
-                        <Grid ColumnDefinitions="*,Auto">
-                          <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock Text="GitHub API Key (OS Environment)"
-                                       FontSize="13"
-                                       FontWeight="SemiBold"
-                                       Foreground="#F4F4F5" />
-                            <TextBlock x:Name="DevGitHubKeySourceText"
-                                       Text="Passed straight to OS user environment (GOLEM_GITHUB_TOKEN) — never written to Golem settings."
-                                       FontSize="11"
-                                       Foreground="#94A3B8"
-                                       TextWrapping="Wrap" />
-                          </StackPanel>
-                          <Border x:Name="DevGitHubKeyBadge"
-                                  Grid.Column="1"
-                                  Background="#1E293B"
-                                  BorderBrush="#334155"
-                                  BorderThickness="1"
-                                  CornerRadius="999"
-                                  Padding="9,3"
-                                  VerticalAlignment="Center"
-                                  Margin="12,0,0,0">
-                            <TextBlock x:Name="DevGitHubKeyBadgeText"
-                                       Text="NOT SET"
-                                       FontFamily="Cascadia Mono, Consolas, monospace"
-                                       FontSize="10.5"
-                                       FontWeight="Bold"
-                                       Foreground="#94A3B8" />
-                          </Border>
-                        </Grid>
-
-                        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-                          <TextBox x:Name="DevGitHubTokenBox"
-                                   Grid.Column="0"
-                                   Classes="playInput"
-                                   PasswordChar="•"
-                                   Watermark="Paste GitHub PAT (ghp_... or github_pat_...)"
-                                   Margin="0,0,8,0" />
-                          <Button x:Name="DevSaveGitHubKeyBtn"
-                                  Grid.Column="1"
-                                  Classes="primaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="14,5"
-                                  Margin="0,0,8,0"
-                                  Content="Save to OS Env"
-                                  Click="OnSaveDevGitHubKeyClicked" />
-                          <Button x:Name="DevVerifyGitHubKeyBtn"
-                                  Grid.Column="2"
-                                  Classes="secondaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="12,5"
-                                  Content="Verify"
-                                  Click="OnVerifyDevGitHubKeyClicked" />
-                          <Button x:Name="DevClearGitHubKeyBtn"
-                                  Grid.Column="3"
-                                  Classes="secondaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="12,5"
-                                  Margin="8,0,0,0"
-                                  IsVisible="False"
-                                  Content="Clear Key"
-                                  Click="OnClearDevGitHubKeyClicked" />
-                        </Grid>
-
-                        <TextBlock x:Name="DevGitHubKeyFeedbackText"
-                                   IsVisible="False"
-                                   FontSize="11"
-                                   Foreground="#94A3B8"
-                                   TextWrapping="Wrap" />
-                      </StackPanel>
-                    </Border>
-                  </StackPanel>
-
-                  <Border Height="1" Background="#222634" />
-
-                  <!-- Row 2: Device Alias & Port -->
+                  <!-- Row 1: Device Alias & Port -->
                   <StackPanel Margin="0,14" Spacing="10">
                     <StackPanel Spacing="3">
                       <TextBlock Text="Device Identity &amp; Listener Port"
@@ -1412,7 +1450,7 @@
                             Padding="10,4"
                             VerticalAlignment="Center">
                       <TextBlock x:Name="AboutVersionBadgeText"
-                                 Text="v0.1.14-beta"
+                                 Text="v0.1.15-beta"
                                  FontFamily="Cascadia Mono, Consolas, monospace"
                                  FontSize="11"
                                  Foreground="#CBD5E1" />
