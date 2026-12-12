@@ -111,12 +111,14 @@ public sealed class GameLauncherService
         }
 
         string? romPath = _storage.ResolveRomPath(manifest);
-        if (!string.IsNullOrWhiteSpace(manifest.RomFileName) && string.IsNullOrWhiteSpace(romPath))
+        bool requiresRom = !string.IsNullOrWhiteSpace(manifest.RomFileName)
+            || !string.Equals(manifest.Platform, "pc", StringComparison.OrdinalIgnoreCase);
+        if (requiresRom && string.IsNullOrWhiteSpace(romPath))
         {
             return new LaunchResult
             {
                 Success = false,
-                Message = $"ROM '{manifest.RomFileName}' is not in ROMs/{game.GameId}/ yet. Push the ROM from Golem Build or drop it into ROMs/{game.GameId}/."
+                Message = $"No matching ROM found for {game.GameTitle}. Open Settings → General → Open ROMs Folder and drop your retail ROM/ISO inside."
             };
         }
 

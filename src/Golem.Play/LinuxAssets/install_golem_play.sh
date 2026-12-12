@@ -2,7 +2,7 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-chmod +x "$DIR/Golem.Play" "$DIR/launch_golem_play.sh" "$DIR/install_golem_play.sh" "$DIR/setup_wired_link.sh" 2>/dev/null || true
+chmod +x "$DIR/Golem.Play" "$DIR/launch_golem_play.sh" "$DIR/install_golem_play.sh" "$DIR/setup_wired_link.sh" "$DIR/Install Golem Play.desktop" 2>/dev/null || true
 
 APPS_DIR="$HOME/.local/share/applications"
 DESKTOP_FILE="$APPS_DIR/golem-play.desktop"
@@ -50,3 +50,10 @@ fi
 
 echo "Golem Play registered at: $DESKTOP_FILE"
 echo "Now open Steam -> Games -> Add a Non-Steam Game to My Library... and select 'Golem Play'."
+
+if [ "${1:-}" = "--launch" ]; then
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send "Golem Play Installed" "Ready to add via Steam -> Games -> Add a Non-Steam Game." >/dev/null 2>&1 || true
+  fi
+  nohup "$DIR/launch_golem_play.sh" >/dev/null 2>&1 &
+fi

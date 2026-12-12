@@ -8,6 +8,32 @@ using Microsoft.AspNetCore.Http;
 
 namespace DecompObserver.Services;
 
+public sealed record HandheldSendTarget(
+    string PeerId,
+    string Alias,
+    string Host,
+    int Port,
+    string? AuthToken,
+    bool IsOnline);
+
+public sealed record SaveSendGameResult(
+    string GameId,
+    string GameTitle,
+    SaveSyncStatus? Status,
+    bool SkippedEmpty,
+    bool Success,
+    string Message);
+
+public sealed record BulkSaveSendSummary(
+    string TargetAlias,
+    int SentCount,
+    int IdenticalCount,
+    int ConflictCount,
+    int SkippedEmptyCount,
+    int FailedCount,
+    List<SaveSendGameResult> Results,
+    string? FirstError);
+
 public sealed class GolemBuildSyncService : IDisposable
 {
     private readonly WorkspaceRegistryService _registry;
@@ -1289,7 +1315,240 @@ public sealed class GolemBuildSyncService : IDisposable
                     try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
                 }
             }
+            return;
         }
+
+        if (kind == "push_bug_bundle")
+        {
+            string? tmpZip = null;
+            try
+            {
+                string fileName = Path.GetFileName((req.FileName ?? "").Trim());
+                if (string.IsNullOrWhiteSpace(fileName))
+                {
+                    throw new InvalidOperationException("Missing bug bundle file name.");
+                }
+
+                string stagingDir = Path.Combine(Path.GetTempPath(), $"golem_br_pull_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(stagingDir);
+                tmpZip = Path.Combine(stagingDir, fileName);
+                await _client.PullBugBundleAsync(peer.HostIp, peer.HttpPort, req.GameId, fileName, tmpZip, ct, peerToken).ConfigureAwait(false);
+
+                BugBundleUploadResult res;
+                await using (var fs = new FileStream(tmpZip, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true))
+                {
+                    res = await HandleIncomingBugBundleAsync(
+                        new BugBundleReceiveRequest(req.GameId, req.GameTitle, fileName, fs),
+                        ct).ConfigureAwait(false);
+                }
+
+                ActivityLog?.Invoke($"Pulled bug bundle from {peer.Alias} for {res.GameTitle}: {res.Message}");
+                BugBundleReceived?.Invoke(res);
+
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "completed",
+                    Message = res.Message,
+                    Percentage = 100
+                }, ct, peerToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "failed",
+                    Message = ex.Message,
+                    Percentage = 0
+                }, ct, peerToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!string.IsNullOrWhiteSpace(tmpZip))
+                {
+                    string? parent = Path.GetDirectoryName(tmpZip);
+                    try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                    try { if (!string.IsNullOrWhiteSpace(parent) && Directory.Exists(parent)) Directory.Delete(parent, true); } catch { }
+                }
+            }
+        }
+    }
+
+    public List<HandheldSendTarget> GetAvailableSendTargets()
+    {
+        IReadOnlyList<PeerAnnouncement> livePeers = GetPlayPeers();
+        IReadOnlyList<PairedPeerRecord> paired = _registry.GetPairedPlayDevices();
+        var targets = new List<HandheldSendTarget>();
+        var seenPeerIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (PairedPeerRecord p in paired)
+        {
+            PeerAnnouncement? live = livePeers.FirstOrDefault(lp =>
+                (!string.IsNullOrWhiteSpace(p.PeerId) && string.Equals(lp.PeerId, p.PeerId, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(p.LastIp) && string.Equals(lp.HostIp, p.LastIp, StringComparison.OrdinalIgnoreCase)));
+
+            string host = live is not null && !string.IsNullOrWhiteSpace(live.HostIp)
+                ? live.HostIp.Trim()
+                : (p.LastIp ?? "").Trim();
+            int port = live is not null && live.HttpPort > 0
+                ? live.HttpPort
+                : (p.LastPort > 0 ? p.LastPort : GolemSyncDefaults.DefaultPlayPort);
+            if (string.IsNullOrWhiteSpace(host)) continue;
+
+            string peerId = !string.IsNullOrWhiteSpace(p.PeerId) ? p.PeerId : (live?.PeerId ?? host);
+            string alias = !string.IsNullOrWhiteSpace(p.Alias) ? p.Alias : (live?.Alias ?? host);
+            seenPeerIds.Add(peerId);
+            targets.Add(new HandheldSendTarget(peerId, alias, host, port, p.AuthToken, live is not null));
+        }
+
+        if (!_registry.GetRequireConnectionPin())
+        {
+            foreach (PeerAnnouncement lp in livePeers)
+            {
+                string peerId = !string.IsNullOrWhiteSpace(lp.PeerId) ? lp.PeerId : lp.HostIp;
+                if (seenPeerIds.Contains(peerId) || string.IsNullOrWhiteSpace(lp.HostIp)) continue;
+                int port = lp.HttpPort > 0 ? lp.HttpPort : GolemSyncDefaults.DefaultPlayPort;
+                targets.Add(new HandheldSendTarget(peerId, lp.Alias, lp.HostIp.Trim(), port, null, true));
+            }
+        }
+
+        return targets
+            .OrderByDescending(t => t.IsOnline)
+            .ThenBy(t => t.Alias, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public bool HasLocalSaveFiles(string? portDir)
+    {
+        if (string.IsNullOrWhiteSpace(portDir)) return false;
+        string memcardDir = Path.Combine(portDir, "userdata", "memcard");
+        if (!Directory.Exists(memcardDir)) return false;
+        try
+        {
+            return Directory.EnumerateFiles(memcardDir, "*", SearchOption.AllDirectories).Any();
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<SaveSendGameResult> SendSavesToTargetAsync(
+        ResolvedProjectRecord proj,
+        HandheldSendTarget target,
+        CancellationToken ct = default)
+    {
+        string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
+        string title = proj.Snapshot.Title;
+        string? portDir = proj.Snapshot.PcPortDir;
+        if (string.IsNullOrWhiteSpace(portDir) || !HasLocalSaveFiles(portDir))
+        {
+            return new SaveSendGameResult(gameId, title, null, SkippedEmpty: true, Success: false, $"No local save files found for {title}.");
+        }
+
+        string tmpZip = Path.Combine(Path.GetTempPath(), $"golem_saves_{Guid.NewGuid():N}.zip");
+        try
+        {
+            string memcardDir = Path.Combine(portDir, "userdata", "memcard");
+            string revStatePath = Path.Combine(portDir, "userdata", "save_revision.json");
+            SaveRevisionState revState = SaveRevisionTracker.RefreshAndGetState(memcardDir, revStatePath, gameId, "Golem");
+            await SaveStagingManager.CreateSaveZipAsync(
+                memcardDir,
+                gameId,
+                title,
+                proj.Snapshot.PlatformId,
+                GetDeviceAlias(),
+                tmpZip,
+                revState.Revision,
+                revState.LastSyncedRevision,
+                ct).ConfigureAwait(false);
+
+            SaveSyncResponse? resp = await _client.PushSavesAsync(
+                target.Host,
+                target.Port,
+                gameId,
+                tmpZip,
+                ct: ct,
+                authToken: target.AuthToken).ConfigureAwait(false);
+
+            SaveSyncStatus status = resp?.Status ?? SaveSyncStatus.AutoPromoted;
+            string msg = resp?.Message ?? "Saves sent.";
+            bool ok = status is SaveSyncStatus.AutoPromoted or SaveSyncStatus.Identical;
+            ActivityLog?.Invoke($"Sent saves for {title} -> {target.Alias}: {status} — {msg}");
+            return new SaveSendGameResult(gameId, title, status, SkippedEmpty: false, Success: ok, msg);
+        }
+        catch (Exception ex)
+        {
+            ActivityLog?.Invoke($"Send saves failed for {title} -> {target.Alias}: {ex.Message}");
+            return new SaveSendGameResult(gameId, title, null, SkippedEmpty: false, Success: false, ex.Message);
+        }
+        finally
+        {
+            try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+        }
+    }
+
+    public async Task<BulkSaveSendSummary> SendAllSavesToTargetAsync(
+        IReadOnlyList<ResolvedProjectRecord> projects,
+        HandheldSendTarget target,
+        IProgress<(int Current, int Total, string Message)>? progress = null,
+        CancellationToken ct = default)
+    {
+        var candidates = new List<ResolvedProjectRecord>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int skippedEmpty = 0;
+
+        foreach (ResolvedProjectRecord proj in projects)
+        {
+            string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
+            if (!seen.Add(gameId)) continue;
+            if (!HasLocalSaveFiles(proj.Snapshot.PcPortDir))
+            {
+                skippedEmpty++;
+                continue;
+            }
+            candidates.Add(proj);
+        }
+
+        var results = new List<SaveSendGameResult>();
+        int sent = 0;
+        int identical = 0;
+        int conflict = 0;
+        int failed = 0;
+        string? firstError = null;
+
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            ResolvedProjectRecord proj = candidates[i];
+            progress?.Report((i + 1, candidates.Count, $"Sending {proj.Snapshot.Title} saves to {target.Alias} ({i + 1}/{candidates.Count})..."));
+            SaveSendGameResult res = await SendSavesToTargetAsync(proj, target, ct).ConfigureAwait(false);
+            results.Add(res);
+
+            if (res.SkippedEmpty)
+            {
+                skippedEmpty++;
+            }
+            else if (res.Success)
+            {
+                if (res.Status == SaveSyncStatus.Identical) identical++;
+                else sent++;
+            }
+            else if (res.Status == SaveSyncStatus.ConflictHeld)
+            {
+                conflict++;
+            }
+            else
+            {
+                failed++;
+                firstError ??= res.Message;
+            }
+        }
+
+        return new BulkSaveSendSummary(target.Alias, sent, identical, conflict, skippedEmpty, failed, results, firstError);
     }
 
     public void Dispose()

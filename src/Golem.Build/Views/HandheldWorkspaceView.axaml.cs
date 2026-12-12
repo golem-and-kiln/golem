@@ -970,14 +970,12 @@ public partial class HandheldWorkspaceView : UserControl
                 pushRomBtn.Click += (_, _) => _ = PushRomAsync(proj);
             }
 
-            bool hasMemcard = proj is not null
-                && !string.IsNullOrWhiteSpace(proj.Snapshot.PcPortDir)
-                && Directory.Exists(IOPath.Combine(proj.Snapshot.PcPortDir, "userdata", "memcard"));
+            bool hasMemcard = proj is not null && _syncService?.HasLocalSaveFiles(proj.Snapshot.PcPortDir) == true;
 
             var pushSavesBtn = new Button
             {
                 Classes = { "secondaryPillBtn" },
-                Content = "Push Saves",
+                Content = "Send Saves",
                 MinHeight = 30,
                 Padding = new Thickness(12, 4),
                 FontSize = 11.5,
@@ -1254,38 +1252,36 @@ public partial class HandheldWorkspaceView : UserControl
             return;
         }
 
+        if (!_syncService.HasLocalSaveFiles(proj.Snapshot.PcPortDir))
+        {
+            StatusText.Text = $"No local saves found for {proj.Snapshot.Title}.";
+            AppendLog(StatusText.Text);
+            return;
+        }
+
         _busy = true;
-        string tmpZip = IOPath.Combine(IOPath.GetTempPath(), $"golem_saves_{Guid.NewGuid():N}.zip");
         try
         {
-            string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
-            string memcardDir = IOPath.Combine(proj.Snapshot.PcPortDir, "userdata", "memcard");
-            string revStatePath = IOPath.Combine(proj.Snapshot.PcPortDir, "userdata", "save_revision.json");
-            SaveRevisionState revState = SaveRevisionTracker.RefreshAndGetState(memcardDir, revStatePath, gameId, "Golem");
-            await SaveStagingManager.CreateSaveZipAsync(
-                memcardDir,
-                gameId,
-                proj.Snapshot.Title,
-                proj.Snapshot.PlatformId,
-                _syncService.GetDeviceAlias(),
-                tmpZip,
-                revState.Revision,
-                revState.LastSyncedRevision);
-
-            SaveSyncResponse? resp = await _syncService.Client.PushSavesAsync(target.Value.Host, target.Value.Port, gameId, tmpZip, authToken: target.Value.AuthToken);
-            string msg = resp is null ? "Saves pushed." : $"Handheld Save Sync: {resp.Status} — {resp.Message}";
+            var sendTarget = new HandheldSendTarget(
+                _activeDetailPeerId ?? target.Value.Host,
+                target.Value.Alias,
+                target.Value.Host,
+                target.Value.Port,
+                target.Value.AuthToken,
+                true);
+            SaveSendGameResult res = await _syncService.SendSavesToTargetAsync(proj, sendTarget);
+            string msg = $"Handheld Save Send ({target.Value.Alias}): {(res.Status?.ToString() ?? (res.Success ? "Sent" : "Failed"))} — {res.Message}";
             StatusText.Text = msg;
             AppendLog(msg);
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Push Saves failed: {ex.Message}";
-            AppendLog($"Push Saves failed: {ex.Message}");
+            StatusText.Text = $"Send Saves failed: {ex.Message}";
+            AppendLog($"Send Saves failed: {ex.Message}");
         }
         finally
         {
             _busy = false;
-            try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
         }
     }
 

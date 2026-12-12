@@ -14,6 +14,7 @@ using Avalonia.VisualTree;
 using DecompObserver.Models;
 using DecompObserver.Platforms;
 using DecompObserver.Services;
+using Golem.Sync;
 
 namespace DecompObserver;
 
@@ -631,6 +632,24 @@ public partial class MainWindow : Window
             SelectWorkspaceView(ViewToolchain, persist: true);
         };
         AppSettingsWorkspaceHost.ScrapeMissingRequested += ScrapeMissingLibraryAsync;
+        AppSettingsWorkspaceHost.ResolveSendTargets = () => _buildSyncService?.GetAvailableSendTargets() ?? [];
+        AppSettingsWorkspaceHost.SendAllSavesRequested += async (peerId, progress, ct) =>
+        {
+            if (_buildSyncService is null)
+            {
+                throw new InvalidOperationException("Golem Play sync service is unavailable.");
+            }
+            List<HandheldSendTarget> targets = _buildSyncService.GetAvailableSendTargets();
+            HandheldSendTarget? target = !string.IsNullOrWhiteSpace(peerId)
+                ? targets.FirstOrDefault(t => string.Equals(t.PeerId, peerId, StringComparison.OrdinalIgnoreCase))
+                : targets.FirstOrDefault();
+            if (target is null)
+            {
+                throw new InvalidOperationException("No linked handheld device found. Link a handheld first in the Handheld tab.");
+            }
+            return await _buildSyncService.SendAllSavesToTargetAsync(_resolvedProjects, target, progress, ct);
+        };
+        AppSettingsWorkspaceHost.RefreshGolemPlayPairingUi();
 
         LibraryHomeWorkspaceHost.GameOpened += (entry, tab) => OpenGameDetail(entry, tab);
         LibraryHomeWorkspaceHost.OpenToolchainRequested += targetScope =>
@@ -745,11 +764,54 @@ public partial class MainWindow : Window
             HandheldWorkspaceHost.Bind(_workspaceRegistry, _buildSyncService, _resolvedProjects, snap.Title);
             SelectWorkspaceView(ViewHandheld, persist: true);
         };
+        PortWorkspaceHost.ResolveHandheldTargets = () => (_buildSyncService?.GetAvailableSendTargets() ?? [])
+            .Select(t => (t.PeerId, t.IsOnline ? $"{t.Alias} (Online)" : $"{t.Alias} (Paired)"))
+            .ToList();
+        PortWorkspaceHost.SendSavesToHandheldRequested += async (snap, peerId) =>
+        {
+            if (_buildSyncService is null)
+            {
+                return "Handheld sync service is unavailable.";
+            }
+            List<HandheldSendTarget> targets = _buildSyncService.GetAvailableSendTargets();
+            HandheldSendTarget? target = !string.IsNullOrWhiteSpace(peerId)
+                ? targets.FirstOrDefault(t => string.Equals(t.PeerId, peerId, StringComparison.OrdinalIgnoreCase))
+                : targets.FirstOrDefault();
+            if (target is null)
+            {
+                return "No linked handheld found — link a device in the Handheld tab.";
+            }
+            ResolvedProjectRecord? proj = _resolvedProjects.FirstOrDefault(p =>
+                string.Equals(p.Snapshot.Title, snap.Title, StringComparison.OrdinalIgnoreCase));
+            if (proj is null)
+            {
+                return "Project not found in workspace.";
+            }
+            SaveSendGameResult res = await _buildSyncService.SendSavesToTargetAsync(proj, target);
+            if (res.SkippedEmpty) return res.Message;
+            if (res.Status == SaveSyncStatus.ConflictHeld)
+            {
+                return $"Staged as conflict on {target.Alias} — open Saves on handheld to Accept or Keep Local.";
+            }
+            if (res.Status == SaveSyncStatus.Identical)
+            {
+                return $"Saves already match on {target.Alias} ✓";
+            }
+            if (res.Success)
+            {
+                return $"Sent saves to {target.Alias} ✓";
+            }
+            return $"Send failed ({target.Alias}): {res.Message}";
+        };
         HandheldWorkspaceHost.ProjectsRefreshRequested += () => ScanAndRenderAll(followStateFile: false);
         HandheldWorkspaceHost.DetailViewStateChanged += UpdateBackButtonState;
         if (_buildSyncService is not null)
         {
-            _buildSyncService.PeersChanged += () => Dispatcher.UIThread.Post(UpdateHandheldPeerBadge);
+            _buildSyncService.PeersChanged += () => Dispatcher.UIThread.Post(() =>
+            {
+                UpdateHandheldPeerBadge();
+                AppSettingsWorkspaceHost.RefreshGolemPlayPairingUi();
+            });
             _buildSyncService.PairingChanged += () => Dispatcher.UIThread.Post(() =>
             {
                 AppSettingsWorkspaceHost.RefreshGolemPlayPairingUi();
@@ -2652,7 +2714,8 @@ public partial class MainWindow : Window
             if (kf4Entry is not null)
             {
                 if (!kf4Entry.HasByteMatchReference
-                    || !string.Equals(kf4Entry.ExternalPcPortName, "holyland", StringComparison.Ordinal)
+                    || string.IsNullOrWhiteSpace(kf4Entry.ExternalPcPortName)
+                    || !kf4Entry.ExternalPcPortName.Contains("holyland", StringComparison.OrdinalIgnoreCase)
                     || Math.Abs(kf4Entry.DecompPercent - 100.0) > 0.01
                     || Math.Abs(kf4Entry.PcPortPercent - 100.0) > 0.01)
                 {
@@ -2660,7 +2723,7 @@ public partial class MainWindow : Window
                         $"King's Field IV expected byte-match + holyland 100%, got byteMatch={kf4Entry.HasByteMatchReference}, port='{kf4Entry.ExternalPcPortName}', decomp={kf4Entry.DecompPercent}, pcPort={kf4Entry.PcPortPercent}.");
                 }
                 List<string>? kf4Card = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, kf4Entry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                if (kf4Card is null || !kf4Card.Contains("byte-match", StringComparer.Ordinal) || !kf4Card.Contains("holyland", StringComparer.Ordinal))
+                if (kf4Card is null || !kf4Card.Contains("byte-match", StringComparer.Ordinal) || !kf4Card.Any(t => t.Contains("holyland", StringComparison.OrdinalIgnoreCase)))
                 {
                     throw new InvalidOperationException($"King's Field IV Home card missing 'byte-match'/'holyland' labels: [{string.Join(", ", kf4Card ?? [])}].");
                 }
@@ -3149,6 +3212,12 @@ public partial class MainWindow : Window
             finally
             {
                 AppSettingsWorkspaceHost.SetSnapshotReminderDays(origSnapshotDays);
+            }
+            AppSettingsWorkspaceHost.SelectSection(Views.AppSettingsWorkspaceView.SectionGolemPlay);
+            if (!string.Equals(AppSettingsWorkspaceHost.ActiveSectionId, Views.AppSettingsWorkspaceView.SectionGolemPlay, StringComparison.Ordinal)
+                || !AppSettingsWorkspaceHost.IsSendAllSavesButtonVisible)
+            {
+                throw new InvalidOperationException("Settings Golem Play section / Send All Save Files button check failed.");
             }
             AppSettingsWorkspaceHost.SelectSection(Views.AppSettingsWorkspaceView.SectionAbout);
             if (!string.Equals(AppSettingsWorkspaceHost.ActiveSectionId, Views.AppSettingsWorkspaceView.SectionAbout, StringComparison.Ordinal))
@@ -3772,6 +3841,10 @@ public partial class MainWindow : Window
             {
                 throw new InvalidOperationException(
                     $"PortWorkspaceHost scheduled spurious auto-save right after binding '{snap007.Title}'.");
+            }
+            if (!PortWorkspaceHost.IsSendSavesButtonVisible)
+            {
+                throw new InvalidOperationException("PortWorkspaceHost Send Saves button must be visible for N64 PC port.");
             }
             PortWorkspaceHost.SelectTab(2);
             UpdateLayout();

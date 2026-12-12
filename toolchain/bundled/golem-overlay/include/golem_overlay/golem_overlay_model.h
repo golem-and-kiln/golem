@@ -48,12 +48,12 @@ struct GolemThemeConfig {
     GolemThemePreset preset = GolemThemePreset::Obsidian;
     bool use_custom_accent = false;
     float custom_accent[3] = {0.22f, 0.78f, 0.90f};
-    float ui_scale = 1.0f;       /* 0.75 .. 2.0 */
+    float ui_scale = 1.0f;       /* 0.50 .. 1.75 (user multiplier on top of resolution scale) */
     float rounding = 7.0f;       /* 0 .. 12 */
     float density = 1.0f;        /* 0.8 .. 1.25 */
     float panel_alpha = 0.96f;   /* 0.70 .. 1.0 */
     float backdrop_dim = 0.62f;  /* 0.0 .. 0.85 */
-    float dpi_scale = 1.0f;
+    float dpi_scale = 1.0f;      /* auto-computed resolution scale (720p..4K -> ~1.5x..4.5x) */
 };
 
 struct GolemPadLiveState {
@@ -80,6 +80,8 @@ struct GolemOverlayHostInfo {
     std::string port_version = "1.0";
     bool pause_while_open = true;
     bool game_is_paused = false;
+    bool show_fast_forward_btn = true;
+    bool show_bug_report_btn = true;
     GolemPresentationMode presentation_mode = GolemPresentationMode::InGameOverlay;
     bool allow_presentation_toggle = false;
     std::function<void(bool pause)> on_pause_while_open_changed;
@@ -112,6 +114,7 @@ struct GolemDisplayState {
     float sharpen = 0.0f;
     GolemHudMode hud_mode = GolemHudMode::Off;
     std::function<void()> on_reset_defaults;
+    std::function<void()> custom_page_draw;
 };
 
 struct GolemAudioState {
@@ -124,6 +127,7 @@ struct GolemAudioState {
     bool fast_forward_active = false;
     std::function<void(bool active)> on_toggle_fast_forward;
     std::function<void()> on_reset_defaults;
+    std::function<void()> custom_page_draw;
 };
 
 struct GolemControlBindingRow {
@@ -176,6 +180,7 @@ struct GolemControlsState {
     std::function<void()> on_reset_bindings;
     std::function<void()> on_test_rumble;
     std::function<void()> on_reset_defaults;
+    std::function<void()> custom_page_draw;
 };
 
 struct GolemHotkeyEntry {
@@ -194,6 +199,7 @@ struct GolemHotkeysState {
     std::function<void(int idx)> on_clear_capture;
     std::function<void()> on_cancel_capture;
     std::function<void()> on_reset_defaults;
+    std::function<void()> custom_page_draw;
 };
 
 struct GolemSaveSlot {
@@ -214,6 +220,7 @@ struct GolemSavesState {
     std::function<void(int slot)> on_load;
     std::function<void(int slot)> on_delete;
     std::function<void()> on_open_folder;
+    std::function<void()> custom_page_draw;
 };
 
 struct GolemModItem {
@@ -239,6 +246,7 @@ struct GolemModsState {
     std::function<void()> on_save_and_reload;
     std::function<void()> on_discard_pending;
     std::function<void()> on_open_mods_folder;
+    std::function<void()> custom_page_draw;
 };
 
 struct GolemSystemState {
@@ -255,6 +263,7 @@ struct GolemSystemState {
     std::function<void()> on_reset_media_path;
     std::function<void()> on_open_userdata;
     std::function<void()> on_open_memcard;
+    std::function<void()> custom_page_draw;
 };
 
 struct GolemDebugState {
@@ -277,12 +286,15 @@ struct GolemBugReportState {
     bool focus_note = false;
     bool has_shot = false;
     bool has_audio = false;
+    bool has_state_json = false;
     bool has_savestate = false;
     bool include_shot = true;
-    bool include_audio = true;
+    bool include_audio = false;
+    bool include_state_json = true;
     bool include_savestate = false;
     uint64_t shot_bytes = 0;
     uint64_t audio_bytes = 0;
+    uint64_t state_json_bytes = 0;
     uint64_t savestate_bytes = 0;
     uint64_t base_bytes = 0;
     std::string reports_dir;
@@ -290,6 +302,7 @@ struct GolemBugReportState {
     int shot_thumb_w = 0;
     int shot_thumb_h = 0;
     std::function<bool(const char* note, bool inc_shot, bool inc_audio, bool inc_savestate)> on_save;
+    std::function<bool(const char* note, bool inc_shot, bool inc_audio, bool inc_state_json, bool inc_savestate)> on_save_ex;
     std::function<void()> on_cancel;
 };
 

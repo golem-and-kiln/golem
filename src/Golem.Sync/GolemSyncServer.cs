@@ -367,6 +367,30 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             return Results.Ok();
         });
 
+        app.MapGet("/api/bug-bundles/{gameId}/{fileName}", (HttpContext ctx, string gameId, string fileName) =>
+        {
+            if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
+            string safeId = SyncPathHelper.SanitizeSegment(gameId);
+            string safeFile = SyncPathHelper.SanitizeSegment(Path.GetFileName(WebUtility.UrlDecode(fileName)), "");
+            if (string.IsNullOrWhiteSpace(safeFile))
+            {
+                return Results.BadRequest(new { error = "Invalid file name." });
+            }
+
+            string[] candidates =
+            [
+                Path.Combine(storage.GetGameBugBundleDir(safeId), safeFile),
+                Path.Combine(storage.GetGameInGameReportsDir(safeId), safeFile)
+            ];
+            string? found = candidates.FirstOrDefault(File.Exists);
+            if (string.IsNullOrWhiteSpace(found))
+            {
+                return Results.NotFound(new { error = $"Bug bundle '{safeFile}' not found for '{safeId}'." });
+            }
+
+            return Results.File(found, "application/zip", safeFile);
+        });
+
         app.MapGet("/api/pending-requests", () =>
         {
             List<HandheldPendingRequest> list = PendingRequestsProvider?.Invoke() ?? [];

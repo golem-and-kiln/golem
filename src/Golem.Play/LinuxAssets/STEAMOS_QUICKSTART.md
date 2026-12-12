@@ -1,40 +1,46 @@
 # Golem Play — SteamOS / Linux Handheld Quickstart
 
-## 1. Extract `GolemPlay` on your handheld
-Extract the Linux package into `~/GolemPlayApp/` (for example via Desktop Mode, Konsole, LocalSend, or SCP).
+## 1. Install Golem Play on Steam Deck
 
-## 2. Register Golem Play as an App (for Steam "Add a Non-Steam Game...")
-In Desktop Mode → Konsole, run:
+### Option A: One-Click GUI (Zero Konsole)
+1. Switch to **Desktop Mode** (**STEAM → Power → Switch to Desktop**).
+2. Download and extract `GolemPlay-v0.1.0-beta-linux-x64.tar.gz` into a permanent folder (for example `~/GolemPlayApp/`) using Dolphin (*Right-click → Extract*).
+3. Open the extracted folder and **double-click `Install Golem Play.desktop`**.
+   - It automatically marks permissions, registers **Golem Play** in Steam's app list + your Desktop Menu, and launches Golem Play.
+
+### Option B: One-Line Konsole Installer
+Open Konsole in Desktop Mode and run:
 ```bash
-cd ~/GolemPlayApp
-chmod +x install_golem_play.sh launch_golem_play.sh Golem.Play
-./install_golem_play.sh
+curl -fsSL https://github.com/sheeshfr-mods/golem/releases/download/golem-play-v0.1.0-beta/install-steamdeck.sh | bash
 ```
-This installs `golem-play.desktop` into `~/.local/share/applications/` (plus a Desktop shortcut and app icon) so **Golem Play** shows up automatically in:
-- **Steam → Games → Add a Non-Steam Game to My Library…** (no manual browsing required!)
-- Your KDE / Desktop Application Menu (**Games → Golem Play**)
+This downloads, verifies SHA-256, extracts to `~/GolemPlayApp/`, and registers **Golem Play** for Steam automatically (keeping `~/GolemPlay/ROMs`, `Saves`, and `controls` untouched on upgrades).
 
-*(Launching `launch_golem_play.sh` or `Golem.Play` once also registers the `.desktop` app entry automatically, or you can click **Register Linux / Steam App Shortcut** under **Settings → Handheld & Developer Mode**.)*
+*(Manual script fallback: inside the extracted folder run `./install_golem_play.sh`.)*
 
-## 3. Switch to Gaming Mode
-1. Open Steam in Desktop Mode → **Games → Add a Non-Steam Game to My Library…**
+## 2. Add to Steam & Switch to Gaming Mode
+1. Still in Desktop Mode, open **Steam → Games → Add a Non-Steam Game to My Library…**
 2. Check **Golem Play** in the list and click **Add Selected Programs**.
 3. Switch back to **Gaming Mode** and launch **Golem Play**.
    - Steam Input maps your handheld controls to Xbox/XInput automatically.
 
-## 4. Updates & Token Setup (Private GitHub Repos)
-- Golem Play checks **Golem Build** (over LAN) and your **GitHub Release** on launch and prompts before downloading updates, keeping `~/GolemPlay/ROMs/`, `~/GolemPlay/Saves/`, and `~/GolemPlay/controls/` untouched.
-- For private GitHub repos in **Steam Gaming Mode**, `launch_golem_play.sh` automatically loads `GH_TOKEN` / `GITHUB_TOKEN` from `~/.config/environment.d/*.conf`, `~/.bash_profile`, `~/.profile`, or `~/.bashrc`. Recommended permissions: `chmod 600 ~/.config/environment.d/golem.conf`.
+## 3. Drop ROMs & Play (`~/GolemPlay/ROMs/`)
+1. Open **Settings → General → Open ROMs Folder** (`~/GolemPlay/ROMs/`).
+2. Drop your retail ROMs/ISOs (`.z64`, `.v64`, `.n64`, `.iso`, `.chd`, `.bin`/`.cue`, `.img`) into that folder.
+3. Golem Play performs a strictly **read-only** appraisal (reading headers/serials + titles without dumping, extracting, or modifying your ROMs) and automatically pairs them with matching catalog projects.
+4. Download a port from **Catalog** and hit **Play**! On the first Windows PC port launch, Golem Play automatically prompts to download **`proton-latest`** (GE-Proton x86_64) into `~/GolemPlay/proton/`.
 
-## 5. USB-C Direct PC Link (Bypass Work / Isolated Wi-Fi)
-- Plug your handheld directly into your Windows PC using a **USB-A to USB-C data cable** (no Ethernet adapter or work Wi-Fi needed).
-- In **Golem Play**, click **Wired** under **Link Your Catalog** (or **Settings → Connection → Enable Wired Connection**) and enter your SteamOS password once to install the USB-C `CDC-NCM` gadget helper (`169.254.77.2`). Future USB connections won't ask for your password.
-- *(Optional CLI fallback with root access: `sudo ./setup_wired_link.sh`)*
-- While connected, **Golem Build** displays a **`WIRED`** card automatically and **Golem Play** shows **`WIRED: <PC>`** with zero PIN prompts; unplugging removes it automatically.
+## 4. Reporting Bugs
+- In-game Quick Menu (**F1** or **Select+Start**) includes **Report Bug** right on the front menu: it returns to the game, captures the very first newly rendered frame + notes (20s audio is unchecked by default), and saves a `.zip` bug bundle.
+- Whenever your Steam Deck is paired with **Golem Build** (LAN or USB-C), bug bundles automatically sync back over wireless reverse-pull when you exit the game.
 
-## 6. Games, Proton & Sacred Storage (`~/GolemPlay/`)
-- On first Windows PC port launch, Golem Play prompts to download **`proton-latest`** (GE-Proton x86_64) into `~/GolemPlay/proton/`. Alternative GE-Proton versions can be selected in **Settings → Proton Runtime**.
-- `ROMs/<game>/` — Read-only ROM/ISO vault
-- `Saves/<game>/` — Active per-game memcard saves (never overwritten by RC/app updates)
-- `controls/<game>.json` — Per-game KB/Mouse & Controller bindings
-- `releases/<game>/<version>/` — Installed game builds + `mods/`
+## 5. Developer Mode: Wireless & Wired (USB-to-Ethernet) PC Sync
+- Everyone uses the default public **`sheeshfr-mods`** GitHub catalog automatically (no GitHub PAT or token setup needed).
+- Enable **Settings → Developer → Developer Mode** to sync directly with **Golem Build** on your PC:
+  - **Wireless**: Pair via 6-digit PIN on your local network or enter your PC's IP.
+  - **Wired (USB-to-Ethernet)**: Connect directly using a USB-to-Ethernet adapter or USB-A to USB-C data cable (`CDC-NCM 169.254.77.2`) when wireless isn't available (such as at work). Your settings stay saved, and turning off Developer Mode or Wired mode hides local PC catalog options while keeping installed games in **My Library**.
+
+## 6. Sacred Storage (`~/GolemPlay/`)
+- `ROMs/` — Read-only ROM/ISO vault (drop ROMs directly or per-game subfolder)
+- `Saves/` — Active per-game memcard saves (never overwritten by RC/app updates)
+- `controls/` — Per-game KB/Mouse & Controller bindings
+- `releases/` — Installed game builds + `mods/`

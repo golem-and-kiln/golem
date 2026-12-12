@@ -24,12 +24,15 @@ public partial class AppSettingsWorkspaceView : UserControl
     private bool _suppressScrollSpy;
     private string _activeSectionId = SectionToolchain;
     private CancellationTokenSource? _scrapeCts;
+    private CancellationTokenSource? _sendAllSavesCts;
     private bool _isKeyVisible;
     private readonly DispatcherTimer _savedClearTimer;
 
     public event Action? SettingsChanged;
     public event Action? OpenToolchainRequested;
     public event Func<IProgress<GameScrapeProgress>, CancellationToken, Task<BulkScrapeSummary>>? ScrapeMissingRequested;
+    public event Func<string?, IProgress<(int Current, int Total, string Message)>, CancellationToken, Task<BulkSaveSendSummary>>? SendAllSavesRequested;
+    public Func<List<HandheldSendTarget>>? ResolveSendTargets;
 
     public bool IsRecursiveSearchEnabled => RecursiveSearchToggle?.IsChecked == true;
     public bool IsDownloadToolsAsNeededEnabled => DownloadToolsAsNeededCheckBox?.IsChecked == true;
@@ -37,6 +40,7 @@ public partial class AppSettingsWorkspaceView : UserControl
     public string ActiveSectionId => _activeSectionId;
     public bool HasSteamGridDbApiKey => !string.IsNullOrWhiteSpace(_registry.GetSteamGridDbApiKey());
     public bool IsScrapeMissingButtonVisible => ScrapeMissingBtn?.IsVisible == true;
+    public bool IsSendAllSavesButtonVisible => SendAllSavesBtn?.IsVisible == true;
 
     public AppSettingsWorkspaceView()
     {
@@ -449,10 +453,164 @@ public partial class AppSettingsWorkspaceView : UserControl
             {
                 UnpairAllDevicesBtn.IsEnabled = paired.Count > 0;
             }
+            if (SendAllSavesTargetCombo is not null)
+            {
+                string? prevPeerId = (SendAllSavesTargetCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+                List<HandheldSendTarget> targets = ResolveSendTargets?.Invoke() ?? [];
+                SendAllSavesTargetCombo.Items.Clear();
+                int selectedIdx = 0;
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    HandheldSendTarget t = targets[i];
+                    string label = t.IsOnline ? $"{t.Alias} (Online)" : $"{t.Alias} (Paired)";
+                    SendAllSavesTargetCombo.Items.Add(new ComboBoxItem { Content = label, Tag = t.PeerId });
+                    if (!string.IsNullOrWhiteSpace(prevPeerId) && string.Equals(t.PeerId, prevPeerId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selectedIdx = i;
+                    }
+                }
+                if (targets.Count == 0)
+                {
+                    SendAllSavesTargetCombo.Items.Add(new ComboBoxItem { Content = "No linked device", Tag = "" });
+                    SendAllSavesTargetCombo.SelectedIndex = 0;
+                    SendAllSavesTargetCombo.IsEnabled = false;
+                }
+                else
+                {
+                    SendAllSavesTargetCombo.SelectedIndex = selectedIdx;
+                    SendAllSavesTargetCombo.IsEnabled = true;
+                }
+            }
         }
         finally
         {
             _loading = prevLoading;
+        }
+    }
+
+    private async void OnSendAllSavesClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_sendAllSavesCts is not null)
+        {
+            _sendAllSavesCts.Cancel();
+            if (SendAllSavesStatusText is not null)
+            {
+                SendAllSavesStatusText.Text = "Cancelling save transfer…";
+            }
+            return;
+        }
+
+        if (SendAllSavesRequested is null) return;
+
+        string? selectedPeerId = (SendAllSavesTargetCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (string.IsNullOrWhiteSpace(selectedPeerId) && (ResolveSendTargets?.Invoke().Count ?? 0) == 0)
+        {
+            if (SendAllSavesProgressPanel is not null) SendAllSavesProgressPanel.IsVisible = true;
+            if (SendAllSavesProgressBar is not null)
+            {
+                SendAllSavesProgressBar.IsIndeterminate = false;
+                SendAllSavesProgressBar.Maximum = 100;
+                SendAllSavesProgressBar.Value = 0;
+            }
+            if (SendAllSavesStatusText is not null)
+            {
+                SendAllSavesStatusText.Foreground = Brush.Parse("#F87171");
+                SendAllSavesStatusText.Text = "Link a handheld first in the Handheld tab.";
+            }
+            return;
+        }
+
+        _sendAllSavesCts = new CancellationTokenSource();
+        if (SendAllSavesBtn is not null)
+        {
+            SendAllSavesBtn.Content = "Cancel Send";
+        }
+        if (SendAllSavesTargetCombo is not null)
+        {
+            SendAllSavesTargetCombo.IsEnabled = false;
+        }
+        if (SendAllSavesProgressPanel is not null)
+        {
+            SendAllSavesProgressPanel.IsVisible = true;
+        }
+        if (SendAllSavesProgressBar is not null)
+        {
+            SendAllSavesProgressBar.IsIndeterminate = true;
+            SendAllSavesProgressBar.Value = 0;
+        }
+        if (SendAllSavesStatusText is not null)
+        {
+            SendAllSavesStatusText.Foreground = Brush.Parse("#CBD5E1");
+            SendAllSavesStatusText.Text = "Preparing save files…";
+        }
+
+        var progress = new Progress<(int Current, int Total, string Message)>(p =>
+        {
+            if (SendAllSavesProgressBar is not null)
+            {
+                SendAllSavesProgressBar.IsIndeterminate = false;
+                SendAllSavesProgressBar.Maximum = Math.Max(1, p.Total);
+                SendAllSavesProgressBar.Value = p.Current;
+            }
+            if (SendAllSavesStatusText is not null)
+            {
+                SendAllSavesStatusText.Text = p.Message;
+            }
+        });
+
+        try
+        {
+            BulkSaveSendSummary summary = await SendAllSavesRequested(selectedPeerId, progress, _sendAllSavesCts.Token);
+            if (SendAllSavesProgressBar is not null)
+            {
+                SendAllSavesProgressBar.IsIndeterminate = false;
+                SendAllSavesProgressBar.Maximum = 100;
+                SendAllSavesProgressBar.Value = 100;
+            }
+            if (SendAllSavesStatusText is not null)
+            {
+                if (summary.Results.Count == 0 && summary.FailedCount == 0)
+                {
+                    SendAllSavesStatusText.Foreground = Brush.Parse("#94A3B8");
+                    SendAllSavesStatusText.Text = $"No PC save files found to send to {summary.TargetAlias} ({summary.SkippedEmptyCount} port(s) empty).";
+                }
+                else
+                {
+                    bool allFailed = summary.FailedCount > 0 && summary.SentCount == 0 && summary.IdenticalCount == 0 && summary.ConflictCount == 0;
+                    SendAllSavesStatusText.Foreground = Brush.Parse(allFailed
+                        ? "#F87171"
+                        : (summary.ConflictCount > 0 || summary.FailedCount > 0 ? "#FCD34D" : "#6EE7B7"));
+                    string errNote = !string.IsNullOrWhiteSpace(summary.FirstError) ? $" ({summary.FirstError})" : "";
+                    SendAllSavesStatusText.Text =
+                        $"Done! Sent {summary.SentCount}, up to date {summary.IdenticalCount}, conflict-staged {summary.ConflictCount}, skipped empty {summary.SkippedEmptyCount}, failed {summary.FailedCount} -> {summary.TargetAlias}{errNote}";
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (SendAllSavesStatusText is not null)
+            {
+                SendAllSavesStatusText.Foreground = Brush.Parse("#FCD34D");
+                SendAllSavesStatusText.Text = "Cancelled bulk save transfer.";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (SendAllSavesStatusText is not null)
+            {
+                SendAllSavesStatusText.Foreground = Brush.Parse("#F87171");
+                SendAllSavesStatusText.Text = ex.Message;
+            }
+        }
+        finally
+        {
+            _sendAllSavesCts?.Dispose();
+            _sendAllSavesCts = null;
+            if (SendAllSavesBtn is not null)
+            {
+                SendAllSavesBtn.Content = "Send All Save Files";
+            }
+            RefreshGolemPlayPairingUi();
         }
     }
 

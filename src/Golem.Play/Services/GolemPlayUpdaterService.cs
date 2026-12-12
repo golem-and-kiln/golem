@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Golem.Sync;
@@ -50,12 +49,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
         };
         _noRedirectAuthHttp = new HttpClient(noRedirectHandler) { Timeout = TimeSpan.FromMinutes(5) };
         _noRedirectAuthHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
-    }
-
-    public static (string? Token, string SourceLabel) GetGitHubTokenInfo()
-    {
-        var (token, sourceLabel, _) = DeveloperEnvTokenService.GetGitHubTokenInfo();
-        return (token, sourceLabel);
     }
 
     public async Task<UpdateCheckResult> CheckForUpdateAsync(
@@ -194,7 +187,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
     {
         string repo = string.IsNullOrWhiteSpace(settings.UpdateGitHubRepo) ? "sheeshfr-mods/golem" : settings.UpdateGitHubRepo.Trim();
         string tag = string.IsNullOrWhiteSpace(settings.UpdateReleaseTag) ? "golem-play-v0.1.0-beta" : settings.UpdateReleaseTag.Trim();
-        var (token, _) = GetGitHubTokenInfo();
 
         try
         {
@@ -204,26 +196,21 @@ public sealed class GolemPlayUpdaterService : IDisposable
             bool isWin = OperatingSystem.IsWindows();
             string escapedTag = Uri.EscapeDataString(tag);
 
-            // Fast path for public releases without token: 1 direct HTTP request for golem-play-manifest.json
-            if (string.IsNullOrWhiteSpace(token))
+            // Fast path for public releases: 1 direct HTTP request for golem-play-manifest.json
+            UpdateCheckResult? directPublic = await TryFetchPublicManifestDirectAsync(repo, tag, escapedTag, isWin, timeoutCts.Token).ConfigureAwait(false);
+            if (directPublic is not null)
             {
-                UpdateCheckResult? directPublic = await TryFetchPublicManifestDirectAsync(repo, tag, escapedTag, isWin, timeoutCts.Token).ConfigureAwait(false);
-                if (directPublic is not null)
-                {
-                    return (directPublic, null);
-                }
+                return (directPublic, null);
             }
 
             var (releaseDoc, tagStatus) = await FetchGitHubJsonWithStatusAsync(
                 $"https://api.github.com/repos/{repo}/releases/tags/{escapedTag}",
-                token,
                 timeoutCts.Token).ConfigureAwait(false);
 
             if (releaseDoc is null && tagStatus == HttpStatusCode.NotFound)
             {
                 var (listDoc, _) = await FetchGitHubJsonWithStatusAsync(
                     $"https://api.github.com/repos/{repo}/releases?per_page=10",
-                    token,
                     timeoutCts.Token).ConfigureAwait(false);
                 if (listDoc is not null && listDoc.RootElement.ValueKind == JsonValueKind.Array)
                 {
@@ -243,8 +230,8 @@ public sealed class GolemPlayUpdaterService : IDisposable
 
             if (releaseDoc is null)
             {
-                string hint = (tagStatus == HttpStatusCode.Unauthorized || tagStatus == HttpStatusCode.Forbidden || string.IsNullOrWhiteSpace(token))
-                    ? "GitHub release unreachable (repo is private — enable Developer Mode in Settings to set your GitHub API key in OS environment variables)."
+                string hint = (tagStatus == HttpStatusCode.Unauthorized || tagStatus == HttpStatusCode.Forbidden)
+                    ? "GitHub release unreachable (check internet connection or GitHub rate limit)."
                     : "GitHub release not found.";
                 return (null, hint);
             }
@@ -273,7 +260,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
 
                 if (!string.IsNullOrWhiteSpace(manifestApiUrl))
                 {
-                    byte[]? manifestBytes = await DownloadGitHubAssetBytesAsync(manifestApiUrl, token, timeoutCts.Token).ConfigureAwait(false);
+                    byte[]? manifestBytes = await DownloadGitHubAssetBytesAsync(manifestApiUrl, timeoutCts.Token).ConfigureAwait(false);
                     if (manifestBytes is not null && manifestBytes.Length > 0)
                     {
                         manifest = JsonSerializer.Deserialize<PlayUpdateManifest>(manifestBytes, GolemSyncDefaults.JsonOptions);
@@ -401,13 +388,9 @@ public sealed class GolemPlayUpdaterService : IDisposable
         }
     }
 
-    private async Task<(JsonDocument? Doc, HttpStatusCode? StatusCode)> FetchGitHubJsonWithStatusAsync(string url, string? token, CancellationToken ct)
+    private async Task<(JsonDocument? Doc, HttpStatusCode? StatusCode)> FetchGitHubJsonWithStatusAsync(string url, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
         using HttpResponseMessage resp = await _apiHttp.SendAsync(req, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode) return (null, resp.StatusCode);
         await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -415,17 +398,13 @@ public sealed class GolemPlayUpdaterService : IDisposable
     }
 
     /// <summary>
-    /// GitHub private release assets respond to API asset URLs with 302 Location to a signed CDN/S3 URL.
-    /// The signed URL fails if the GitHub Authorization header is forwarded, so we follow redirect cleanly without auth.
+    /// GitHub release API asset URLs respond with 302 Location to a CDN/S3 URL.
+    /// Follow the redirect cleanly with the plain HTTP client.
     /// </summary>
-    private async Task<byte[]?> DownloadGitHubAssetBytesAsync(string assetApiUrl, string? token, CancellationToken ct)
+    private async Task<byte[]?> DownloadGitHubAssetBytesAsync(string assetApiUrl, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, assetApiUrl);
         req.Headers.Accept.ParseAdd("application/octet-stream");
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
         using HttpResponseMessage resp = await _noRedirectAuthHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
 
         if (IsRedirectStatus(resp.StatusCode) && resp.Headers.Location is Uri redirectUri)
@@ -443,7 +422,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
     private async Task DownloadAssetToFileAsync(
         string url,
         bool requiresGitHubAuth,
-        string? token,
         string destPath,
         string displayName,
         long expectedSize,
@@ -458,10 +436,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.Accept.ParseAdd("application/octet-stream");
-            if (!string.IsNullOrWhiteSpace(token))
-            {
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            }
             initialResp = await _noRedirectAuthHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (IsRedirectStatus(initialResp.StatusCode) && initialResp.Headers.Location is Uri redirectUri)
             {
@@ -559,7 +533,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
 
         try
         {
-            var (token, _) = GetGitHubTokenInfo();
             string dlMsg = $"Downloading Golem Play v{candidate.Manifest.Version} ({candidate.Source})...";
             onStatus?.Invoke(dlMsg);
             onPhaseProgress?.Invoke(dlMsg, 2.0);
@@ -574,7 +547,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
             await DownloadAssetToFileAsync(
                 candidate.DownloadUrl,
                 candidate.RequiresGitHubAuth,
-                token,
                 archivePath,
                 safeAsset,
                 candidate.ExpectedSizeBytes,

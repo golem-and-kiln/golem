@@ -93,6 +93,7 @@ public sealed class GameMetadataPayload
     public string? LibretroName { get; set; }
     public string? WikipediaSlug { get; set; }
     public int? SteamGridDbGameId { get; set; }
+    public string? CoverUrl { get; set; }
 }
 
 public sealed class CatalogMetadataManifest
@@ -113,6 +114,7 @@ public sealed class CatalogMetadataManifest
     public string? LibretroName { get; set; }
     public string? WikipediaSlug { get; set; }
     public int? SteamGridDbGameId { get; set; }
+    public string? CoverUrl { get; set; }
 }
 
 public sealed class CatalogGameItem
@@ -347,8 +349,10 @@ public sealed class CatalogPushEnvelope
 public sealed class HandheldPendingRequest
 {
     public string RequestId { get; set; } = "";
-    public string Kind { get; set; } = ""; // "refresh_catalog", "install_game", "pull_saves", "push_saves", "pair_confirm"
+    public string Kind { get; set; } = ""; // "refresh_catalog", "install_game", "pull_saves", "push_saves", "push_bug_bundle", "pair_confirm"
     public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string FileName { get; set; } = "";
     public string Pin { get; set; } = "";
     public string PeerId { get; set; } = "";
     public string PeerAlias { get; set; } = "";

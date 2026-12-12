@@ -1,44 +1,20 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
-using System.Text.Json;
 
 namespace Golem.Play.Services;
 
 /// <summary>
-/// Manages developer API keys strictly through OS environment variables (<c>GOLEM_GITHUB_TOKEN</c>
-/// and optional <c>GOLEM_STEAMGRIDDB_KEY</c>) so tokens are never written into Golem configuration
-/// files, JSON, or logs.
+/// Manages the optional SteamGridDB API key through OS environment variables (<c>GOLEM_STEAMGRIDDB_KEY</c>)
+/// so keys are never written into Golem configuration files, JSON, or logs.
 /// </summary>
 public static class DeveloperEnvTokenService
 {
-    public const string PrimaryEnvVarName = "GOLEM_GITHUB_TOKEN";
     public const string SteamGridDbEnvVarName = "GOLEM_STEAMGRIDDB_KEY";
 
-    private static readonly HttpClient VerifyHttp = CreateVerifyHttpClient();
-    private static readonly string[] GitHubEnvOrder = [PrimaryEnvVarName, "GH_TOKEN", "GITHUB_TOKEN"];
     private static readonly string[] SgdbEnvOrder = [SteamGridDbEnvVarName, "STEAMGRIDDB_API_KEY"];
-
-    private static HttpClient CreateVerifyHttpClient()
-    {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-DevVerify/1.0");
-        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        return client;
-    }
-
-    public static (string? Token, string SourceLabel, bool IsManagedVar) GetGitHubTokenInfo()
-        => ReadManagedOrFallbackEnvVar(PrimaryEnvVarName, GitHubEnvOrder);
 
     public static (string? Key, string SourceLabel, bool IsManagedVar) GetSteamGridDbKeyInfo()
         => ReadManagedOrFallbackEnvVar(SteamGridDbEnvVarName, SgdbEnvOrder);
-
-    public static Task<(bool Ok, string Message)> SaveTokenToOsEnvAsync(string? rawToken, CancellationToken ct = default)
-        => SaveOsEnvVarAsync(PrimaryEnvVarName, rawToken, "GitHub Personal Access Token", ct);
-
-    public static Task<(bool Ok, string Message)> ClearTokenFromOsEnvAsync(CancellationToken ct = default)
-        => ClearOsEnvVarAsync(PrimaryEnvVarName, ct);
 
     public static Task<(bool Ok, string Message)> SaveSteamGridDbKeyToOsEnvAsync(string? rawKey, CancellationToken ct = default)
         => SaveOsEnvVarAsync(SteamGridDbEnvVarName, rawKey, "SteamGridDB API key", ct);
@@ -201,71 +177,10 @@ public static class DeveloperEnvTokenService
         return (true, $"Cleared {varName} from active environment.");
     }
 
-    public static async Task<(bool Ok, string Summary)> VerifyGitHubAccessAsync(string? repoSlug, CancellationToken ct = default)
-    {
-        var (token, sourceLabel, _) = GetGitHubTokenInfo();
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            return (false, "No GitHub API key is set in OS environment variables.");
-        }
-
-        string repo = string.IsNullOrWhiteSpace(repoSlug) ? "sheeshfr-mods/golem" : repoSlug.Trim();
-        try
-        {
-            using var userReq = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/user");
-            userReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using HttpResponseMessage userResp = await VerifyHttp.SendAsync(userReq, ct).ConfigureAwait(false);
-            if (userResp.StatusCode == HttpStatusCode.Unauthorized)
-            {
-                return (false, $"GitHub rejected API key ({sourceLabel}, HTTP 401 Unauthorized).");
-            }
-            if (!userResp.IsSuccessStatusCode)
-            {
-                return (false, $"GitHub /user check returned HTTP {(int)userResp.StatusCode}.");
-            }
-
-            string userJson = await userResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            using JsonDocument uDoc = JsonDocument.Parse(userJson);
-            string login = uDoc.RootElement.TryGetProperty("login", out var lEl)
-                ? (lEl.GetString() ?? "authenticated")
-                : "authenticated";
-
-            using var repoReq = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{repo}");
-            repoReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using HttpResponseMessage repoResp = await VerifyHttp.SendAsync(repoReq, ct).ConfigureAwait(false);
-            if (repoResp.IsSuccessStatusCode)
-            {
-                return (true, $"Verified @{login} · {repo} accessible ✓");
-            }
-            if (repoResp.StatusCode == HttpStatusCode.NotFound || repoResp.StatusCode == HttpStatusCode.Forbidden)
-            {
-                return (false, $"Authenticated as @{login}, but {repo} returned HTTP {(int)repoResp.StatusCode} (check repo/SSO scope).");
-            }
-            return (false, $"Authenticated as @{login}, but {repo} check returned HTTP {(int)repoResp.StatusCode}.");
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return (false, "GitHub verification timed out (network unreachable).");
-        }
-        catch (Exception ex)
-        {
-            return (false, $"GitHub verification error: {ex.Message}");
-        }
-    }
-
-    internal static void SetProcessOnlyTokenForSelfTest(string? token)
-        => Environment.SetEnvironmentVariable(
-            PrimaryEnvVarName,
-            string.IsNullOrWhiteSpace(token) ? null : token.Trim(),
-            EnvironmentVariableTarget.Process);
-
     private static string GetLinuxEnvDropInPath(string varName)
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string file = string.Equals(varName, SteamGridDbEnvVarName, StringComparison.Ordinal)
-            ? "91-golem-steamgriddb.conf"
-            : "90-golem-developer.conf";
-        return Path.Combine(home, ".config", "environment.d", file);
+        return Path.Combine(home, ".config", "environment.d", "91-golem-steamgriddb.conf");
     }
 
     private static string? TryReadLinuxEnvFileVar(string varName)

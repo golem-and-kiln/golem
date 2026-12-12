@@ -159,6 +159,10 @@ public static class SaveStagingManager
         var diffs = new List<SaveFileDiff>();
         bool allIdentical = true;
         bool safeToAutoPromote = true;
+        bool hasDifferingSharedFile = false;
+        bool hasLocalOnlyFile = false;
+        bool hasDifferingNonMetaFile = false;
+        bool hasLocalOnlyNonMetaFile = false;
         bool? revisionDecision = null;
         string? revisionReason = null;
 
@@ -245,6 +249,11 @@ public static class SaveStagingManager
                 if (!string.Equals(inc.Sha256, loc.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
                     allIdentical = false;
+                    hasDifferingSharedFile = true;
+                    if (!IsMetadataOnlyFile(rel))
+                    {
+                        hasDifferingNonMetaFile = true;
+                    }
                     bool strictlyNewer = inc.LastWriteUtc > loc.LastWriteUtc.AddSeconds(2);
                     if (!strictlyNewer)
                     {
@@ -271,6 +280,11 @@ public static class SaveStagingManager
                 if (!incomingFiles.ContainsKey(kv.Key))
                 {
                     allIdentical = false;
+                    hasLocalOnlyFile = true;
+                    if (!IsMetadataOnlyFile(kv.Key))
+                    {
+                        hasLocalOnlyNonMetaFile = true;
+                    }
                     safeToAutoPromote = false;
                     diffs.Add(new SaveFileDiff
                     {
@@ -294,7 +308,17 @@ public static class SaveStagingManager
             };
         }
 
-        if (revisionDecision.HasValue)
+        if (incomingFiles.Count > 0 && !hasDifferingSharedFile && !hasLocalOnlyFile)
+        {
+            safeToAutoPromote = true;
+            revisionReason = "Incoming saves add new file(s) without overwriting any existing local file";
+        }
+        else if (incomingFiles.Count > 0 && !hasDifferingNonMetaFile && !hasLocalOnlyNonMetaFile)
+        {
+            safeToAutoPromote = true;
+            revisionReason = "Incoming saves add save data with no local save file conflict";
+        }
+        else if (revisionDecision.HasValue)
         {
             safeToAutoPromote = revisionDecision.Value;
         }
@@ -505,6 +529,13 @@ public static class SaveStagingManager
                 File.SetLastWriteTimeUtc(dest, kv.Value.LastWriteUtc);
             }
         }
+    }
+
+    private static bool IsMetadataOnlyFile(string relativePath)
+    {
+        string fileName = Path.GetFileName((relativePath ?? "").Replace('\\', '/'));
+        return string.Equals(fileName, "mods.json", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(fileName, "mods.json.bak", StringComparison.OrdinalIgnoreCase);
     }
 
     private static void TryDeleteDir(string dir)

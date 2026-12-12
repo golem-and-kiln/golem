@@ -90,7 +90,7 @@
         <Grid x:Name="BrowseToolbarGrid"
               Grid.Row="0"
               HorizontalAlignment="Stretch"
-              Margin="32,16,32,10"
+              Margin="18,14,18,8"
               ColumnDefinitions="*,Auto,*">
           <TextBox x:Name="LibrarySearchBox"
                    Grid.Column="0"
@@ -214,7 +214,7 @@
                       VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="BrowseContentStack"
                       HorizontalAlignment="Stretch"
-                      Margin="32,8,32,28"
+                      Margin="12,8,12,28"
                       Spacing="18">
 
             <!-- VIEW A: MY LIBRARY -->
@@ -329,6 +329,17 @@
                             FontWeight="Bold"
                             IsVisible="False"
                             Click="OnLinkCatalogNowClicked" />
+                    <Button x:Name="EnableWiredCatalogBtn"
+                            Classes="primaryActionBtn"
+                            Background="#0E7490"
+                            BorderBrush="#06B6D4"
+                            Content="Wired (USB-to-Ethernet)"
+                            MinWidth="136"
+                            Padding="22,10"
+                            FontSize="14"
+                            FontWeight="Bold"
+                            IsVisible="False"
+                            Click="OnEnableWiredConnectionClicked" />
                     <Button x:Name="DownloadsRetryBtn"
                             Classes="secondaryActionBtn"
                             Content="Retry Catalog"
@@ -336,7 +347,7 @@
                             Click="OnRefreshClicked" />
                     <Button x:Name="OpenDevModeCatalogBtn"
                             Classes="secondaryActionBtn"
-                            Content="Developer Mode"
+                            Content="Developer Settings"
                             IsVisible="False"
                             Click="OnOpenDevModeCatalogClicked" />
                   </StackPanel>
@@ -360,7 +371,7 @@
           <Panel Height="288" ClipToBounds="True">
             <Image x:Name="DetailHeroBgImage"
                    Height="288"
-                   VerticalAlignment="Top"
+                   VerticalAlignment="Center"
                    HorizontalAlignment="Stretch"
                    Stretch="UniformToFill"
                    Opacity="0.50"
@@ -397,6 +408,8 @@
                                HorizontalAlignment="Center"
                                VerticalAlignment="Center" />
                     <Image x:Name="DetailCoverImage"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
                            Stretch="UniformToFill"
                            RenderOptions.BitmapInterpolationMode="HighQuality" />
                   </Panel>
@@ -520,15 +533,15 @@
               <TextBlock Grid.Column="0" Text="SAVES" FontSize="12" FontWeight="ExtraBold" Foreground="#94A3B8" LetterSpacing="0.8" VerticalAlignment="Center" />
               <Button x:Name="PushSavesBtn"
                       Grid.Column="1"
-                      Classes="secondaryActionBtn"
+                      Classes="primaryActionBtn"
+                      Padding="14,8"
                       Margin="0,0,8,0"
-                      Content="Push Saves to Golem"
+                      Content="Send Saves to PC"
                       Click="OnPushSavesClicked" />
               <Button x:Name="PullSavesBtn"
                       Grid.Column="2"
-                      Classes="primaryActionBtn"
-                      Padding="14,8"
-                      Content="Pull Saves from Golem"
+                      Classes="secondaryActionBtn"
+                      Content="Pull Saves from PC"
                       Click="OnPullSavesClicked" />
             </Grid>
 
@@ -733,7 +746,7 @@
                                  FontSize="13.5"
                                  FontWeight="SemiBold"
                                  Foreground="#F4F4F5" />
-                      <TextBlock Text="Checks Golem Play app updates on startup and automatically syncs game &amp; save updates when wirelessly connected."
+                      <TextBlock Text="Checks Golem Play app and game updates on startup when wirelessly connected. Save files only transfer when you choose to send them."
                                  FontSize="11.5"
                                  Foreground="#94A3B8"
                                  LineHeight="17"
@@ -855,6 +868,33 @@
                                TextWrapping="Wrap" />
                   </StackPanel>
 
+                  <Border Height="1" Background="#222634" />
+
+                  <Grid x:Name="RomsFolderRow" ColumnDefinitions="*,Auto" Margin="0,14">
+                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                      <TextBlock Text="ROMs Folder"
+                                 FontSize="13.5"
+                                 FontWeight="SemiBold"
+                                 Foreground="#F4F4F5" />
+                      <TextBlock x:Name="RomsFolderStatusText"
+                                 Text="Drop your retail ROMs/ISOs here — Golem Play pairs them automatically with matching catalog projects (read-only; nothing is dumped or extracted)."
+                                 FontSize="11.5"
+                                 Foreground="#94A3B8"
+                                 LineHeight="17"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <Button x:Name="ScanRomsFolderBtn"
+                              Classes="secondaryPillBtn"
+                              Content="Rescan"
+                              Click="OnRescanRomsClicked" />
+                      <Button x:Name="OpenRomsFolderBtn"
+                              Classes="primaryPillBtn"
+                              Content="Open ROMs Folder"
+                              Click="OnOpenRomsFolderClicked" />
+                    </StackPanel>
+                  </Grid>
+
                   <!-- Steam App Shortcut (Linux / SteamOS) -->
                   <StackPanel x:Name="LinuxDesktopRegPanel" IsVisible="False">
                     <Border Height="1" Background="#222634" />
@@ -879,6 +919,29 @@
                               Click="OnRegisterLinuxAppClicked" />
                     </Grid>
                   </StackPanel>
+
+                  <Border Height="1" Background="#222634" />
+
+                  <Grid x:Name="SendAllSavesRow" ColumnDefinitions="*,Auto" Margin="0,14">
+                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                      <TextBlock Text="Send All Save Files"
+                                 FontSize="13.5"
+                                 FontWeight="SemiBold"
+                                 Foreground="#F4F4F5" />
+                      <TextBlock x:Name="SendAllSavesStatusText"
+                                 Text="Save files only transfer when you send them. Sends all local game saves from this device to your connected Golem Build PC."
+                                 FontSize="11.5"
+                                 Foreground="#94A3B8"
+                                 LineHeight="17"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button x:Name="SendAllSavesBtn"
+                            Grid.Column="1"
+                            Classes="primaryPillBtn"
+                            Content="Send All Save Files"
+                            VerticalAlignment="Center"
+                            Click="OnSendAllSavesClicked" />
+                  </Grid>
                 </StackPanel>
               </Border>
             </StackPanel>
@@ -957,6 +1020,11 @@
                             Content="Clear"
                             Click="OnClearDevSgdbKeyClicked" />
                   </Grid>
+                  <TextBlock x:Name="DevSgdbKeyFeedbackText"
+                             IsVisible="False"
+                             FontSize="11"
+                             Foreground="#94A3B8"
+                             TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
             </StackPanel>
@@ -987,7 +1055,7 @@
                                  FontSize="13.5"
                                  FontWeight="SemiBold"
                                  Foreground="#F4F4F5" />
-                      <TextBlock Text="Captures game stdout/stderr, exit codes, F12 bug bundles, PC sync connections, and OS environment API keys."
+                      <TextBlock Text="Captures game stdout/stderr, exit codes, F12 bug bundles, and local PC sync (Wireless or Wired USB-to-Ethernet). Turning this off saves your settings and hides local PC catalog options."
                                  FontSize="11.5"
                                  Foreground="#94A3B8"
                                  LineHeight="17"
@@ -1001,8 +1069,8 @@
                                   IsCheckedChanged="OnDevModeToggled" />
                   </Grid>
 
-                  <StackPanel x:Name="DevGitHubKeyPanel" IsVisible="False">
-                    <!-- Centered LAN & PC status directly between Developer Mode and GitHub API Key (no lines) -->
+                  <StackPanel x:Name="DevModeOptionsPanel" IsVisible="False">
+                    <!-- Centered LAN & PC status -->
                     <StackPanel x:Name="ConnectionSection" Margin="0,0,0,14" Spacing="8">
                       <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
                         <Border x:Name="LanStatusBadge"
@@ -1040,142 +1108,166 @@
                                    Background="#232734" />
                     </StackPanel>
 
-                    <!-- GitHub API Key -->
-                    <StackPanel Margin="0,0,0,14" Spacing="9">
-                      <Grid ColumnDefinitions="*,Auto">
-                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                          <TextBlock Text="GitHub API Key (OS Environment)"
-                                     FontSize="13"
-                                     FontWeight="SemiBold"
-                                     Foreground="#F4F4F5" />
-                          <TextBlock x:Name="DevGitHubKeySourceText"
-                                     Text="Passed straight to OS user environment (GOLEM_GITHUB_TOKEN) — never written to Golem settings."
-                                     FontSize="11"
-                                     Foreground="#94A3B8"
-                                     TextWrapping="Wrap" />
-                        </StackPanel>
-                        <Border x:Name="DevGitHubKeyBadge"
-                                Grid.Column="1"
-                                Background="#1E293B"
-                                BorderBrush="#334155"
-                                BorderThickness="1"
-                                CornerRadius="999"
-                                Padding="9,3"
-                                VerticalAlignment="Center"
-                                Margin="12,0,0,0">
-                          <TextBlock x:Name="DevGitHubKeyBadgeText"
-                                     Text="NOT SET"
-                                     FontFamily="Cascadia Mono, Consolas, monospace"
-                                     FontSize="10.5"
-                                     FontWeight="Bold"
-                                     Foreground="#94A3B8" />
-                        </Border>
-                      </Grid>
+                    <Border Height="1" Background="#222634" />
 
-                      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-                        <TextBox x:Name="DevGitHubTokenBox"
-                                 Grid.Column="0"
-                                 Classes="playInput"
-                                 PasswordChar="•"
-                                 Watermark="Paste GitHub PAT (ghp_... or github_pat_...)"
-                                 Margin="0,0,8,0" />
-                        <Button x:Name="DevSaveGitHubKeyBtn"
-                                Grid.Column="1"
-                                Classes="primaryPillBtn"
-                                MinHeight="34"
+                    <!-- PC Connection Mode Selector: Wireless vs Wired (USB-to-Ethernet) -->
+                    <Grid x:Name="DevConnectionModeRow" ColumnDefinitions="*,Auto" Margin="0,14">
+                      <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,16,0" VerticalAlignment="Center">
+                        <TextBlock Text="PC Connection Mode"
+                                   FontSize="13"
+                                   FontWeight="SemiBold"
+                                   Foreground="#F4F4F5" />
+                        <TextBlock Text="Choose Wireless (LAN / PIN) or Wired (USB-to-Ethernet) for local Golem Build sync. Your settings for both modes stay saved."
+                                   FontSize="11.5"
+                                   Foreground="#94A3B8"
+                                   LineHeight="17"
+                                   TextWrapping="Wrap" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="DevModeWirelessBtn"
+                                Classes="secondaryPillBtn"
+                                MinHeight="32"
                                 Padding="14,5"
-                                Margin="0,0,8,0"
-                                Content="Save to OS Env"
-                                Click="OnSaveDevGitHubKeyClicked" />
-                        <Button x:Name="DevVerifyGitHubKeyBtn"
-                                Grid.Column="2"
+                                Content="Wireless"
+                                Click="OnSelectWirelessModeClicked" />
+                        <Button x:Name="DevModeWiredBtn"
                                 Classes="secondaryPillBtn"
-                                MinHeight="34"
-                                Padding="12,5"
-                                Content="Verify"
-                                Click="OnVerifyDevGitHubKeyClicked" />
-                        <Button x:Name="DevClearGitHubKeyBtn"
-                                Grid.Column="3"
-                                Classes="secondaryPillBtn"
-                                MinHeight="34"
-                                Padding="12,5"
-                                Margin="8,0,0,0"
-                                IsVisible="False"
-                                Content="Clear Key"
-                                Click="OnClearDevGitHubKeyClicked" />
-                      </Grid>
-
-                      <TextBlock x:Name="DevGitHubKeyFeedbackText"
-                                 IsVisible="False"
-                                 FontSize="11"
-                                 Foreground="#94A3B8"
-                                 TextWrapping="Wrap" />
-                    </StackPanel>
+                                MinHeight="32"
+                                Padding="14,5"
+                                Content="Wired (USB-to-Ethernet)"
+                                Click="OnSelectWiredModeClicked" />
+                      </StackPanel>
+                    </Grid>
 
                     <Border Height="1" Background="#222634" />
 
-                    <!-- Link to Golem Build -->
-                    <StackPanel Margin="0,14" Spacing="8">
-                      <Grid ColumnDefinitions="*,Auto">
-                        <TextBlock Grid.Column="0"
-                                   Text="Link to Golem Build"
+                    <!-- Wireless Mode Controls -->
+                    <StackPanel x:Name="DevWirelessPanel">
+                      <!-- Link to Golem Build -->
+                      <StackPanel Margin="0,14" Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <TextBlock Grid.Column="0"
+                                     Text="Link to Golem Build"
+                                     FontSize="13"
+                                     FontWeight="SemiBold"
+                                     Foreground="#F4F4F5"
+                                     VerticalAlignment="Center" />
+                          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="SettingsLinkCatalogBtn"
+                                    Classes="primaryPillBtn"
+                                    MinHeight="32"
+                                    Padding="14,6"
+                                    FontSize="12"
+                                    Content="Wireless (PIN)"
+                                    Click="OnLinkCatalogNowClicked" />
+                            <Button x:Name="UnpairPcBtn"
+                                    Classes="secondaryPillBtn"
+                                    BorderBrush="#7F1D1D"
+                                    Foreground="#FCA5A5"
+                                    Content="Unlink"
+                                    MinHeight="32"
+                                    Padding="12,5"
+                                    FontSize="11.5"
+                                    IsVisible="False"
+                                    Click="OnUnpairPcClicked" />
+                          </StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="PairStatusText"
+                                   Text=""
+                                   FontSize="11"
+                                   Foreground="#94A3B8"
+                                   TextWrapping="Wrap"
+                                   IsVisible="False" />
+                      </StackPanel>
+
+                      <Border Height="1" Background="#222634" />
+
+                      <!-- Manual PC IP Fallback -->
+                      <StackPanel Margin="0,14" Spacing="8">
+                        <TextBlock Text="Manual PC IP Fallback"
                                    FontSize="13"
                                    FontWeight="SemiBold"
-                                   Foreground="#F4F4F5"
-                                   VerticalAlignment="Center" />
+                                   Foreground="#F4F4F5" />
+                        <Grid ColumnDefinitions="*,110,Auto">
+                          <TextBox x:Name="ManualBuildHostBox"
+                                   Grid.Column="0"
+                                   Classes="playInput"
+                                   Watermark="e.g. 192.168.1.42"
+                                   Margin="0,0,8,0" />
+                          <TextBox x:Name="ManualBuildPortBox"
+                                   Grid.Column="1"
+                                   Classes="playInput"
+                                   Text="53319"
+                                   Margin="0,0,8,0" />
+                          <Button Grid.Column="2"
+                                  Classes="secondaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="12,5"
+                                  Content="Test PC Link"
+                                  Click="OnTestPcLinkClicked" />
+                        </Grid>
+                      </StackPanel>
+                    </StackPanel>
+
+                    <!-- Wired (USB-to-Ethernet) Mode Controls -->
+                    <StackPanel x:Name="DevWiredPanel" IsVisible="False" Margin="0,14" Spacing="8">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,16,0" VerticalAlignment="Center">
+                          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <TextBlock Text="USB-to-Ethernet Direct Link"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F4F4F5"
+                                       VerticalAlignment="Center" />
+                            <Border x:Name="WiredEnabledBadge"
+                                    Background="#0E4F5C"
+                                    BorderBrush="#22D3EE"
+                                    BorderThickness="1"
+                                    CornerRadius="999"
+                                    Padding="8,2"
+                                    IsVisible="False">
+                              <TextBlock x:Name="WiredEnabledBadgeText"
+                                         Text="ENABLED"
+                                         FontSize="10"
+                                         FontWeight="Bold"
+                                         Foreground="#A5F3FC" />
+                            </Border>
+                          </StackPanel>
+                          <TextBlock x:Name="WiredLinkStatusText"
+                                     Text="Connect directly to your Windows PC with a USB-to-Ethernet adapter or USB-A to USB-C cable — no work Wi-Fi needed."
+                                     FontSize="11.5"
+                                     Foreground="#94A3B8"
+                                     LineHeight="17"
+                                     TextWrapping="Wrap" />
+                        </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                          <Button x:Name="SettingsLinkCatalogBtn"
+                          <Button x:Name="EnableWiredSettingsBtn"
                                   Classes="primaryPillBtn"
-                                  MinHeight="32"
+                                  Background="#0E7490"
+                                  BorderBrush="#06B6D4"
                                   Padding="14,6"
                                   FontSize="12"
-                                  Content="Wireless (PIN)"
-                                  Click="OnLinkCatalogNowClicked" />
-                          <Button x:Name="UnpairPcBtn"
+                                  Content="Enable USB-to-Ethernet"
+                                  Click="OnEnableWiredConnectionClicked" />
+                          <Button x:Name="ReapplyWiredSettingsBtn"
                                   Classes="secondaryPillBtn"
-                                  BorderBrush="#7F1D1D"
-                                  Foreground="#FCA5A5"
-                                  Content="Unlink"
                                   MinHeight="32"
                                   Padding="12,5"
                                   FontSize="11.5"
+                                  Content="Activate USB Link"
                                   IsVisible="False"
-                                  Click="OnUnpairPcClicked" />
+                                  Click="OnEnableWiredConnectionClicked" />
+                          <Button x:Name="DisableWiredSettingsBtn"
+                                  Classes="secondaryPillBtn"
+                                  BorderBrush="#7F1D1D"
+                                  Foreground="#FCA5A5"
+                                  MinHeight="32"
+                                  Padding="12,5"
+                                  FontSize="11.5"
+                                  Content="Turn Off USB Mode"
+                                  IsVisible="False"
+                                  Click="OnDisableWiredConnectionClicked" />
                         </StackPanel>
-                      </Grid>
-                      <TextBlock x:Name="PairStatusText"
-                                 Text=""
-                                 FontSize="11"
-                                 Foreground="#94A3B8"
-                                 TextWrapping="Wrap"
-                                 IsVisible="False" />
-                    </StackPanel>
-
-                    <Border Height="1" Background="#222634" />
-
-                    <!-- Manual PC IP Fallback -->
-                    <StackPanel Margin="0,14" Spacing="8">
-                      <TextBlock Text="Manual PC IP Fallback"
-                                 FontSize="13"
-                                 FontWeight="SemiBold"
-                                 Foreground="#F4F4F5" />
-                      <Grid ColumnDefinitions="*,110,Auto">
-                        <TextBox x:Name="ManualBuildHostBox"
-                                 Grid.Column="0"
-                                 Classes="playInput"
-                                 Watermark="e.g. 192.168.1.42"
-                                 Margin="0,0,8,0" />
-                        <TextBox x:Name="ManualBuildPortBox"
-                                 Grid.Column="1"
-                                 Classes="playInput"
-                                 Text="53319"
-                                 Margin="0,0,8,0" />
-                        <Button Grid.Column="2"
-                                Classes="secondaryPillBtn"
-                                MinHeight="34"
-                                Padding="12,5"
-                                Content="Test PC Link"
-                                Click="OnTestPcLinkClicked" />
                       </Grid>
                     </StackPanel>
                   </StackPanel>
@@ -1434,6 +1526,72 @@
                   HorizontalAlignment="Right"
                   Content="Cancel"
                   Click="OnCancelLinkPinClicked" />
+        </StackPanel>
+      </Border>
+    </Border>
+
+    <!-- MODAL 5: ONE-TIME STEAMOS USB-TO-ETHERNET DIRECT-LINK PASSWORD -->
+    <Border x:Name="UsbSudoPasswordOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Background="#B8000000"
+            IsVisible="False"
+            ZIndex="104">
+      <Border Background="#141824"
+              BorderBrush="#06B6D4"
+              BorderThickness="1.5"
+              CornerRadius="12"
+              Padding="26,22"
+              Width="480"
+              ClipToBounds="True"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Grid.Column="0" Background="#0E7490" CornerRadius="5" Padding="9,3" Margin="0,2,10,0" VerticalAlignment="Top">
+              <TextBlock Text="USB LINK SETUP" FontSize="10.5" FontWeight="ExtraBold" Foreground="#ECFEFF" />
+            </Border>
+            <TextBlock Grid.Column="1"
+                       Text="Enable USB-to-Ethernet Link"
+                       FontSize="18"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       TextWrapping="Wrap" />
+          </Grid>
+
+          <TextBlock Text="Enter your SteamOS password once to install the USB-to-Ethernet Direct-Link helper. Future USB connections won't ask again — your password is never saved."
+                     FontSize="13"
+                     LineHeight="19"
+                     Foreground="#CBD5E1"
+                     TextWrapping="Wrap" />
+
+          <TextBox x:Name="UsbSudoPasswordBox"
+                   Classes="playInput"
+                   PasswordChar="•"
+                   Watermark="SteamOS password"
+                   KeyDown="OnUsbSudoPasswordKeyDown" />
+
+          <TextBlock x:Name="UsbSudoErrorText"
+                     Text=""
+                     FontSize="12"
+                     Foreground="#FCA5A5"
+                     TextWrapping="Wrap"
+                     IsVisible="False" />
+
+          <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right">
+            <Button x:Name="CancelUsbSudoBtn"
+                    Classes="secondaryActionBtn"
+                    Padding="18,8"
+                    Content="Cancel"
+                    Click="OnCancelUsbSudoClicked" />
+            <Button x:Name="ConfirmUsbSudoBtn"
+                    Classes="primaryActionBtn"
+                    Background="#0E7490"
+                    BorderBrush="#06B6D4"
+                    Padding="20,8"
+                    Content="Enable USB Link"
+                    Click="OnConfirmUsbSudoClicked" />
+          </StackPanel>
         </StackPanel>
       </Border>
     </Border>

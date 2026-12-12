@@ -1,14 +1,12 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using Golem.Sync;
 
 namespace Golem.Play.Services;
 
 /// <summary>
-/// Loads Golem Play's game catalog directly from the <c>sheeshfr-mods</c> GitHub organization
-/// repositories (excluding <c>farcry-sheesh-mod</c>, <c>.github</c>, and <c>golem</c>), authenticating
-/// private repositories via <see cref="DeveloperEnvTokenService"/> when configured.
+/// Loads Golem Play's default public game catalog directly from the <c>sheeshfr-mods</c> GitHub
+/// organization repositories (excluding <c>farcry-sheesh-mod</c>, <c>.github</c>, and <c>golem</c>).
 /// </summary>
 public sealed class GitHubCatalogService : IDisposable
 {
@@ -33,6 +31,8 @@ public sealed class GitHubCatalogService : IDisposable
             ["kabus22-golem"] = ("pc-kabus-22", "Kabus 22", "pc"),
             ["mrfhps2-golem"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
             ["midgard98-golem"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
+            ["kf4ps2-golem"] = ("ps2-kings-field-iv", "King's Field: The Ancient City", "ps2"),
+            ["sh1ps1-golem"] = ("ps1-silent-hill", "Silent Hill", "ps1"),
         };
 
     private readonly HttpClient _apiHttp;
@@ -57,8 +57,40 @@ public sealed class GitHubCatalogService : IDisposable
         _noRedirectAuthHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Catalog/1.0");
     }
 
+    public static bool IsGolemGameRepo(
+        string? repoName,
+        string? fullName = null,
+        string? ownerLogin = null,
+        string requiredOrg = DefaultOrg)
+    {
+        if (string.IsNullOrWhiteSpace(repoName)) return false;
+        string trimmed = repoName.Trim();
+        if (ExcludedRepos.Contains(trimmed)) return false;
+        if (!trimmed.EndsWith("-golem", StringComparison.OrdinalIgnoreCase) || trimmed.Length <= "-golem".Length)
+        {
+            return false;
+        }
+
+        string cleanOrg = string.IsNullOrWhiteSpace(requiredOrg) ? DefaultOrg : requiredOrg.Trim();
+        if (!string.IsNullOrWhiteSpace(ownerLogin)
+            && !string.Equals(ownerLogin.Trim(), cleanOrg, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(fullName))
+        {
+            int slashIdx = fullName.IndexOf('/', StringComparison.Ordinal);
+            if (slashIdx > 0
+                && !string.Equals(fullName[..slashIdx].Trim(), cleanOrg, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static bool IsExcludedRepo(string? repoName)
-        => string.IsNullOrWhiteSpace(repoName) || ExcludedRepos.Contains(repoName.Trim());
+        => !IsGolemGameRepo(repoName);
 
     public static List<CatalogGameItem> ParseOrgReposJson(string json, string org = DefaultOrg)
     {
@@ -72,14 +104,21 @@ public sealed class GitHubCatalogService : IDisposable
         foreach (JsonElement repo in doc.RootElement.EnumerateArray())
         {
             string name = repo.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
-            if (IsExcludedRepo(name)) continue;
-
-            bool archived = repo.TryGetProperty("archived", out var aEl) && aEl.ValueKind == JsonValueKind.True;
-            if (archived) continue;
-
             string fullName = repo.TryGetProperty("full_name", out var fnEl)
                 ? (fnEl.GetString() ?? $"{cleanOrg}/{name}")
                 : $"{cleanOrg}/{name}";
+            string ownerLogin = repo.TryGetProperty("owner", out var owEl)
+                && owEl.ValueKind == JsonValueKind.Object
+                && owEl.TryGetProperty("login", out var olEl)
+                ? (olEl.GetString() ?? "")
+                : "";
+
+            bool archived = repo.TryGetProperty("archived", out var aEl) && aEl.ValueKind == JsonValueKind.True;
+            bool disabled = repo.TryGetProperty("disabled", out var disEl) && disEl.ValueKind == JsonValueKind.True;
+            if (archived || disabled) continue;
+
+            if (!IsGolemGameRepo(name, fullName, ownerLogin, cleanOrg)) continue;
+
             string htmlUrl = repo.TryGetProperty("html_url", out var urlEl)
                 ? (urlEl.GetString() ?? $"https://github.com/{fullName}")
                 : $"https://github.com/{fullName}";
@@ -118,32 +157,26 @@ public sealed class GitHubCatalogService : IDisposable
             .ToList();
     }
 
-    public async Task<(List<CatalogGameItem> Items, bool AuthUsed, string? Note)> FetchOrgCatalogAsync(
-        string? org,
+    public async Task<(List<CatalogGameItem> Items, string? Note)> FetchOrgCatalogAsync(
+        string? org = null,
         CancellationToken ct = default)
     {
-        string cleanOrg = string.IsNullOrWhiteSpace(org) ? DefaultOrg : org.Trim();
-        var (token, _, _) = DeveloperEnvTokenService.GetGitHubTokenInfo();
-        bool hasAuth = !string.IsNullOrWhiteSpace(token);
+        const string cleanOrg = DefaultOrg;
 
         try
         {
             using var req = new HttpRequestMessage(
                 HttpMethod.Get,
-                $"https://api.github.com/orgs/{Uri.EscapeDataString(cleanOrg)}/repos?per_page=100&type=all&sort=updated");
-            if (hasAuth)
-            {
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            }
-
+                $"https://api.github.com/orgs/{Uri.EscapeDataString(cleanOrg)}/repos?per_page=100&type=public&sort=updated");
             using HttpResponseMessage resp = await _apiHttp.SendAsync(req, ct).ConfigureAwait(false);
+
             if (resp.StatusCode == HttpStatusCode.Unauthorized || resp.StatusCode == HttpStatusCode.Forbidden)
             {
-                return ([], hasAuth, $"GitHub org '{cleanOrg}' returned HTTP {(int)resp.StatusCode} (check Developer Mode API key).");
+                return ([], $"GitHub org '{cleanOrg}' returned HTTP {(int)resp.StatusCode}.");
             }
             if (!resp.IsSuccessStatusCode)
             {
-                return ([], hasAuth, $"GitHub org '{cleanOrg}' returned HTTP {(int)resp.StatusCode}.");
+                return ([], $"GitHub catalog returned HTTP {(int)resp.StatusCode}.");
             }
 
             string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -157,27 +190,27 @@ public sealed class GitHubCatalogService : IDisposable
                     async (item, tokenCt) =>
                     {
                         await Task.WhenAll(
-                            PopulateLatestReleaseAsync(item, token, tokenCt),
-                            PopulateCatalogManifestAsync(item, token, tokenCt)).ConfigureAwait(false);
+                            PopulateLatestReleaseAsync(item, tokenCt),
+                            PopulateCatalogManifestAsync(item, tokenCt)).ConfigureAwait(false);
                     }).ConfigureAwait(false);
             }
 
-            string? note = items.Count == 0 && !hasAuth
-                ? $"No public game repos visible in {cleanOrg} (private repos require a Developer Mode GitHub API key)."
+            string? note = items.Count == 0
+                ? $"No public game repos visible in {cleanOrg}."
                 : null;
-            return (items, hasAuth, note);
+            return (items, note);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return ([], hasAuth, $"GitHub org '{cleanOrg}' lookup timed out.");
+            return ([], $"GitHub org '{cleanOrg}' lookup timed out.");
         }
         catch (Exception ex)
         {
-            return ([], hasAuth, $"GitHub catalog error: {ex.Message}");
+            return ([], $"GitHub catalog error: {ex.Message}");
         }
     }
 
-    private async Task PopulateCatalogManifestAsync(CatalogGameItem item, string? token, CancellationToken ct)
+    private async Task PopulateCatalogManifestAsync(CatalogGameItem item, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(item.GitHubRepoFullName)) return;
         try
@@ -190,10 +223,6 @@ public sealed class GitHubCatalogService : IDisposable
                 $"https://api.github.com/repos/{item.GitHubRepoFullName}/contents/golem_catalog.json");
             req.Headers.Accept.Clear();
             req.Headers.Accept.ParseAdd("application/vnd.github.raw+json");
-            if (!string.IsNullOrWhiteSpace(token))
-            {
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            }
 
             using HttpResponseMessage resp = await _apiHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return;
@@ -236,9 +265,10 @@ public sealed class GitHubCatalogService : IDisposable
         if (!string.IsNullOrWhiteSpace(manifest.LibretroName)) item.Metadata.LibretroName = manifest.LibretroName.Trim();
         if (!string.IsNullOrWhiteSpace(manifest.WikipediaSlug)) item.Metadata.WikipediaSlug = manifest.WikipediaSlug.Trim();
         if (manifest.SteamGridDbGameId is int sgdbId && sgdbId > 0) item.Metadata.SteamGridDbGameId = sgdbId;
+        if (!string.IsNullOrWhiteSpace(manifest.CoverUrl)) item.Metadata.CoverUrl = manifest.CoverUrl.Trim();
     }
 
-    private async Task PopulateLatestReleaseAsync(CatalogGameItem item, string? token, CancellationToken ct)
+    private async Task PopulateLatestReleaseAsync(CatalogGameItem item, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(item.GitHubRepoFullName)) return;
         try
@@ -249,10 +279,6 @@ public sealed class GitHubCatalogService : IDisposable
             using var req = new HttpRequestMessage(
                 HttpMethod.Get,
                 $"https://api.github.com/repos/{item.GitHubRepoFullName}/releases?per_page=3");
-            if (!string.IsNullOrWhiteSpace(token))
-            {
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            }
 
             using HttpResponseMessage resp = await _apiHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return;
@@ -322,13 +348,8 @@ public sealed class GitHubCatalogService : IDisposable
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default)
     {
-        var (token, _, _) = DeveloperEnvTokenService.GetGitHubTokenInfo();
         using var req = new HttpRequestMessage(HttpMethod.Get, apiAssetUrl);
         req.Headers.Accept.ParseAdd("application/octet-stream");
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
 
         HttpResponseMessage? initialResp = null;
         HttpResponseMessage? finalResp = null;

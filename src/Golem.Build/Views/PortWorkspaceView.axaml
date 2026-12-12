@@ -89,6 +89,10 @@
                      FontWeight="SemiBold"
                      Foreground="#6EE7B7"
                      VerticalAlignment="Center" />
+          <Button x:Name="SendSavesToHandheldBtn"
+                  Classes="secondaryPillBtn"
+                  Content="Send Saves"
+                  Click="OnSendSavesToHandheldClicked" />
           <Button x:Name="PushToHandheldBtn"
                   Classes="secondaryPillBtn"
                   Content="Push to Handheld"
@@ -472,14 +476,20 @@
                     <StackPanel Grid.Column="0" Spacing="4">
                       <TextBlock x:Name="McSummaryTitle" Text="8 MB Folder Memory Card (userdata/memcard)" FontSize="12" FontWeight="Bold" Foreground="#F8FAFC" />
                       <TextBlock x:Name="McSummaryDetail" Text="0.0% allocated (0 / 8,000 KB)" FontSize="11" Foreground="#94A3B8" />
+                      <TextBlock x:Name="McSaveTransferStatusText" IsVisible="False" Text="" FontSize="11" Foreground="#6EE7B7" TextWrapping="Wrap" />
                     </StackPanel>
-                    <Button x:Name="OpenMcFolderBtn"
-                            Grid.Column="1"
-                            Classes="secondaryPillBtn"
-                            BorderBrush="#2563EB"
-                            Foreground="#93C5FD"
-                            Content="Open Memcard Folder"
-                            Click="OnOpenMemcardClicked" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <Button x:Name="McSendSavesBtn"
+                              Classes="primaryPillBtn"
+                              Content="Send Saves to Handheld"
+                              Click="OnSendSavesToHandheldClicked" />
+                      <Button x:Name="OpenMcFolderBtn"
+                              Classes="secondaryPillBtn"
+                              BorderBrush="#2563EB"
+                              Foreground="#93C5FD"
+                              Content="Open Memcard Folder"
+                              Click="OnOpenMemcardClicked" />
+                    </StackPanel>
                   </Grid>
 
                   <Grid x:Name="McBarHost" Grid.Row="1" Margin="0,0,0,10" />

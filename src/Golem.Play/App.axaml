@@ -86,9 +86,10 @@
       <Setter Property="BorderBrush" Value="#262A38" />
       <Setter Property="BorderThickness" Value="1.5" />
       <Setter Property="CornerRadius" Value="10" />
-      <Setter Property="Padding" Value="14,12" />
+      <Setter Property="Padding" Value="0" />
       <Setter Property="HorizontalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
       <Setter Property="Cursor" Value="Hand" />
     </Style>
     <Style Selector="Button.gameCardBtn:pointerover /template/ ContentPresenter">

@@ -55,10 +55,10 @@ bool icontains(const std::string& hay, const char* needle) {
 unsigned GolemOverlay_DrawQuickMenuPage(GolemOverlayState& st, const GolemPalette& pal) {
     unsigned flags = GOLEM_ACT_NONE;
     const float s = ImGui::GetFontSize() / 16.0f;
-    const float btn_h = 44.0f * s;
+    const float btn_h = 36.0f * s;
 
-    if (GolemUI::BeginCard("CardQuickMenu", "Quick Menu", "Resume, manage save states, reset, or quit this PC port", GolemIcon::Play)) {
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * s, 10.0f * s));
+    if (GolemUI::BeginCard("CardQuickMenu", "Quick Menu", "Resume, manage save states, report a bug, reset, or quit this PC port", GolemIcon::Play)) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * s, 7.0f * s));
 
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.28f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.44f));
@@ -84,6 +84,14 @@ unsigned GolemOverlay_DrawQuickMenuPage(GolemOverlayState& st, const GolemPalett
         }
         GolemUI::RegisterHelp("Load the saved state from the active slot and resume gameplay.");
 
+        if (st.host.show_bug_report_btn) {
+            if (ImGui::Button("Report Bug", ImVec2(-1.0f, btn_h))) {
+                if (st.debug.on_open_bug_report) st.debug.on_open_bug_report();
+                flags |= GOLEM_ACT_BUG_REPORT | GOLEM_ACT_CLOSE_OVERLAY;
+            }
+            GolemUI::RegisterHelp("Return to the game, capture the next frame, and open the Bug Report dialog.");
+        }
+
         if (ImGui::Button("Reset", ImVec2(-1.0f, btn_h))) {
             flags |= GOLEM_ACT_RESET_PORT | GOLEM_ACT_CLOSE_OVERLAY;
         }
@@ -104,6 +112,10 @@ unsigned GolemOverlay_DrawQuickMenuPage(GolemOverlayState& st, const GolemPalett
 }
 
 unsigned GolemOverlay_DrawDisplayPage(GolemOverlayState& st, const GolemPalette& pal) {
+    if (st.display.custom_page_draw) {
+        st.display.custom_page_draw();
+        return GOLEM_ACT_NONE;
+    }
     unsigned flags = GOLEM_ACT_NONE;
     auto& d = st.display;
     const float s = ImGui::GetFontSize() / 16.0f;
@@ -322,6 +334,10 @@ unsigned GolemOverlay_DrawDisplayPage(GolemOverlayState& st, const GolemPalette&
 }
 
 unsigned GolemOverlay_DrawAudioPage(GolemOverlayState& st, const GolemPalette& pal) {
+    if (st.audio.custom_page_draw) {
+        st.audio.custom_page_draw();
+        return GOLEM_ACT_NONE;
+    }
     unsigned flags = GOLEM_ACT_NONE;
     auto& a = st.audio;
     const float s = ImGui::GetFontSize() / 16.0f;
@@ -391,6 +407,10 @@ unsigned GolemOverlay_DrawAudioPage(GolemOverlayState& st, const GolemPalette& p
 }
 
 unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette& pal) {
+    if (st.controls.custom_page_draw) {
+        st.controls.custom_page_draw();
+        return GOLEM_ACT_NONE;
+    }
     unsigned flags = GOLEM_ACT_NONE;
     auto& c = st.controls;
     const float s = ImGui::GetFontSize() / 16.0f;
@@ -666,6 +686,10 @@ unsigned GolemOverlay_DrawControlsPage(GolemOverlayState& st, const GolemPalette
 }
 
 unsigned GolemOverlay_DrawHotkeysPage(GolemOverlayState& st, const GolemPalette& pal) {
+    if (st.hotkeys.custom_page_draw) {
+        st.hotkeys.custom_page_draw();
+        return GOLEM_ACT_NONE;
+    }
     unsigned flags = GOLEM_ACT_NONE;
     auto& hk = st.hotkeys;
     const float s = ImGui::GetFontSize() / 16.0f;
@@ -746,6 +770,10 @@ unsigned GolemOverlay_DrawHotkeysPage(GolemOverlayState& st, const GolemPalette&
 }
 
 unsigned GolemOverlay_DrawSavesPage(GolemOverlayState& st, const GolemPalette& pal, uint32_t now_ms) {
+    if (st.saves.custom_page_draw) {
+        st.saves.custom_page_draw();
+        return GOLEM_ACT_NONE;
+    }
     unsigned flags = GOLEM_ACT_NONE;
     auto& sv = st.saves;
     const float s = ImGui::GetFontSize() / 16.0f;
@@ -869,6 +897,10 @@ unsigned GolemOverlay_DrawSavesPage(GolemOverlayState& st, const GolemPalette& p
 }
 
 unsigned GolemOverlay_DrawModsPage(GolemOverlayState& st, const GolemPalette& pal) {
+    if (st.mods.custom_page_draw) {
+        st.mods.custom_page_draw();
+        return GOLEM_ACT_NONE;
+    }
     unsigned flags = GOLEM_ACT_NONE;
     auto& m = st.mods;
     const float s = ImGui::GetFontSize() / 16.0f;
@@ -1002,6 +1034,10 @@ unsigned GolemOverlay_DrawModsPage(GolemOverlayState& st, const GolemPalette& pa
 }
 
 unsigned GolemOverlay_DrawSystemPage(GolemOverlayState& st, const GolemPalette& pal) {
+    if (st.system.custom_page_draw) {
+        st.system.custom_page_draw();
+        return GOLEM_ACT_NONE;
+    }
     unsigned flags = GOLEM_ACT_NONE;
     auto& sys = st.system;
     const float s = ImGui::GetFontSize() / 16.0f;
@@ -1122,9 +1158,9 @@ unsigned GolemOverlay_DrawDebugPage(GolemOverlayState& st, const GolemPalette& p
     if (GolemUI::BeginCard("CardDiagActions", "Diagnostics & Styling", "Bug reports, live theme editor, and custom port hooks", GolemIcon::Bug)) {
         if (ImGui::Button("Report Bug... (F12)")) {
             if (dbg.on_open_bug_report) dbg.on_open_bug_report();
-            flags |= GOLEM_ACT_BUG_REPORT;
+            flags |= GOLEM_ACT_BUG_REPORT | GOLEM_ACT_CLOSE_OVERLAY;
         }
-        GolemUI::RegisterHelp("Captures screenshot + last 20s audio + runtime state into userdata/reports/.");
+        GolemUI::RegisterHelp("Returns to the game, captures the next frame, and opens the Bug Report dialog.");
         ImGui::SameLine();
         if (ImGui::Button("Open Theme Studio")) {
             st.theme_inspector_open = !st.theme_inspector_open;
@@ -1145,6 +1181,7 @@ unsigned GolemOverlay_DrawDebugPage(GolemOverlayState& st, const GolemPalette& p
 
 unsigned GolemOverlay_DrawSearchResults(GolemOverlayState& st, const GolemPalette& pal) {
     unsigned flags = GOLEM_ACT_NONE;
+    const float s = ImGui::GetFontSize() / 16.0f;
     const char* q = st.search_query;
 
     struct SearchEntry {
@@ -1179,7 +1216,7 @@ unsigned GolemOverlay_DrawSearchResults(GolemOverlayState& st, const GolemPalett
             ImGui::SameLine();
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(e.title);
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f, ImGui::GetWindowContentRegionMax().x - 110.0f));
+            ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowContentRegionMax().x - 115.0f * s));
             if (ImGui::SmallButton("Open Page ->")) {
                 st.active_tab = e.tab;
                 st.search_query[0] = '\0';

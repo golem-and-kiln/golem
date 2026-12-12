@@ -111,6 +111,8 @@ public partial class PortWorkspaceView : UserControl
     public event Action<GameCanvasSnapshot>? OpenModdedRequested;
     public event Action<GameCanvasSnapshot>? GeneratePromptRequested;
     public event Action<GameCanvasSnapshot>? PushToHandheldRequested;
+    public event Func<GameCanvasSnapshot, string?, Task<string>>? SendSavesToHandheldRequested;
+    public Func<List<(string PeerId, string Label)>>? ResolveHandheldTargets;
     public event Action? ActiveTabChanged;
     public event Action? ModsPrepareRequested;
     public event Action? ModsConnectRequested;
@@ -119,6 +121,7 @@ public partial class PortWorkspaceView : UserControl
     public string PortBadgeText => PortPctBadgeText?.Text ?? "";
     public bool IsPcInGameControlsVisible => PcInGameControlsPanel?.IsVisible ?? false;
     public bool CanLaunchPort => LaunchPortBtn?.IsEnabled ?? false;
+    public bool IsSendSavesButtonVisible => SendSavesToHandheldBtn?.IsVisible == true;
     public bool IsMainTabsVisible => MainTabs?.IsVisible ?? false;
     public bool AreConsolePortTabsVisible => GeneralTabItem?.IsVisible == true && MainTabs?.IsVisible == true;
     public bool IsPcDeployPanelVisible => PcDeployPanel?.IsVisible ?? false;
@@ -218,6 +221,7 @@ public partial class PortWorkspaceView : UserControl
         if (GameSettingsTabItem is not null) GameSettingsTabItem.IsVisible = visible;
         if (WiringTabItem is not null) WiringTabItem.IsVisible = visible;
         if (LogTabItem is not null) LogTabItem.IsVisible = visible;
+        if (SendSavesToHandheldBtn is not null) SendSavesToHandheldBtn.IsVisible = visible;
     }
 
     public void Bind(GameCanvasSnapshot? snapshot, bool preserveSubTab = false)
@@ -1572,10 +1576,26 @@ public partial class PortWorkspaceView : UserControl
     private void PopulateMemoryCardInfo()
     {
         McEntriesPanel.Children.Clear();
+        if (McSaveTransferStatusText is not null)
+        {
+            McSaveTransferStatusText.Text = "";
+            McSaveTransferStatusText.IsVisible = false;
+        }
         string? mcDir = _report.MemcardDir;
         bool hasMc = !string.IsNullOrEmpty(mcDir) && Directory.Exists(mcDir);
+        bool hasSaveFiles = hasMc && Directory.EnumerateFiles(mcDir!, "*", SearchOption.AllDirectories).Any();
         OpenMcFolderBtn.IsEnabled = hasMc;
         OpenMcFolderBtn.Opacity = hasMc ? 1.0 : 0.45;
+        if (McSendSavesBtn is not null)
+        {
+            McSendSavesBtn.IsEnabled = hasSaveFiles;
+            McSendSavesBtn.Opacity = hasSaveFiles ? 1.0 : 0.45;
+        }
+        if (SendSavesToHandheldBtn is not null)
+        {
+            SendSavesToHandheldBtn.IsEnabled = hasSaveFiles;
+            SendSavesToHandheldBtn.Opacity = hasSaveFiles ? 1.0 : 0.55;
+        }
 
         long totalBytes = 0;
         var rows = new List<string>();
@@ -2246,6 +2266,79 @@ public partial class PortWorkspaceView : UserControl
         if (_snapshot is not null)
         {
             PushToHandheldRequested?.Invoke(_snapshot);
+        }
+    }
+
+    private async void OnSendSavesToHandheldClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_snapshot is null || SendSavesToHandheldRequested is null) return;
+
+        List<(string PeerId, string Label)> targets = ResolveHandheldTargets?.Invoke() ?? [];
+        if (targets.Count > 1 && sender is Control anchor)
+        {
+            var menu = new ContextMenu();
+            foreach (var t in targets)
+            {
+                var item = new MenuItem { Header = $"Send Saves to {t.Label}" };
+                string chosenId = t.PeerId;
+                item.Click += async (_, _) => await DispatchSendSavesToTargetAsync(_snapshot, chosenId);
+                menu.Items.Add(item);
+            }
+            menu.Open(anchor);
+            return;
+        }
+
+        string? peerId = targets.Count == 1 ? targets[0].PeerId : null;
+        await DispatchSendSavesToTargetAsync(_snapshot, peerId);
+    }
+
+    private async Task DispatchSendSavesToTargetAsync(GameCanvasSnapshot snap, string? peerId)
+    {
+        if (SendSavesToHandheldRequested is null) return;
+        if (SendSavesToHandheldBtn is not null) SendSavesToHandheldBtn.IsEnabled = false;
+        if (McSendSavesBtn is not null) McSendSavesBtn.IsEnabled = false;
+        if (McSaveTransferStatusText is not null)
+        {
+            McSaveTransferStatusText.Foreground = ParseBrush("#CBD5E1");
+            McSaveTransferStatusText.Text = "Sending save files to handheld...";
+            McSaveTransferStatusText.IsVisible = true;
+        }
+        ShowActionFeedback("Sending saves...");
+
+        try
+        {
+            string message = await SendSavesToHandheldRequested(snap, peerId);
+            bool isErr = message.Contains("failed", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("No linked", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("No local save", StringComparison.OrdinalIgnoreCase);
+            bool isConflict = message.Contains("conflict", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("staged", StringComparison.OrdinalIgnoreCase);
+            if (McSaveTransferStatusText is not null)
+            {
+                McSaveTransferStatusText.Foreground = ParseBrush(isErr ? "#F87171" : (isConflict ? "#FCD34D" : "#6EE7B7"));
+                McSaveTransferStatusText.Text = message;
+                McSaveTransferStatusText.IsVisible = true;
+            }
+            ShowActionFeedback(message);
+        }
+        catch (Exception ex)
+        {
+            if (McSaveTransferStatusText is not null)
+            {
+                McSaveTransferStatusText.Foreground = ParseBrush("#F87171");
+                McSaveTransferStatusText.Text = ex.Message;
+                McSaveTransferStatusText.IsVisible = true;
+            }
+            ShowActionFeedback($"Send failed: {ex.Message}");
+        }
+        finally
+        {
+            string? mcDir = _report.MemcardDir;
+            bool hasSaveFiles = !string.IsNullOrEmpty(mcDir)
+                && Directory.Exists(mcDir)
+                && Directory.EnumerateFiles(mcDir, "*", SearchOption.AllDirectories).Any();
+            if (SendSavesToHandheldBtn is not null) SendSavesToHandheldBtn.IsEnabled = hasSaveFiles;
+            if (McSendSavesBtn is not null) McSendSavesBtn.IsEnabled = hasSaveFiles;
         }
     }
 

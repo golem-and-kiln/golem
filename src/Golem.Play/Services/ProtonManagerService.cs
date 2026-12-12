@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Golem.Sync;
@@ -51,11 +50,6 @@ public sealed class ProtonManagerService : IDisposable
 
         using var req = new HttpRequestMessage(HttpMethod.Get, GeProtonReleasesApi);
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
-        var (token, _) = GolemPlayUpdaterService.GetGitHubTokenInfo();
-        if (!string.IsNullOrWhiteSpace(token))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
 
         using HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();

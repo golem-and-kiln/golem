@@ -199,6 +199,30 @@ public sealed class GolemSyncClient : IDisposable
         return destZipPath;
     }
 
+    public async Task<string> PullBugBundleAsync(
+        string host,
+        int port,
+        string gameId,
+        string fileName,
+        string destZipPath,
+        CancellationToken ct = default,
+        string? authToken = null)
+    {
+        string url = $"{BuildBaseUrl(host, port)}/api/bug-bundles/{Uri.EscapeDataString(gameId)}/{Uri.EscapeDataString(fileName)}";
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(req, authToken);
+        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+
+        string? parent = Path.GetDirectoryName(destZipPath);
+        if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+
+        await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var fs = new FileStream(destZipPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+        await src.CopyToAsync(fs, ct).ConfigureAwait(false);
+        return destZipPath;
+    }
+
     public async Task<List<CatalogGameItem>> GetBuildCatalogAsync(string host, int port, CancellationToken ct = default, string? authToken = null)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

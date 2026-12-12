@@ -6,6 +6,15 @@
 /* Initialize fonts/theme on the currently bound ImGuiContext. */
 void GolemOverlay_InitContext(GolemFonts* out_fonts, const GolemThemeConfig& theme, void* sdl_window = nullptr);
 
+/* Compute resolution-independent scale factor (~3x on 1440p, proportional across 720p..4K). */
+float GolemOverlay_ComputeResolutionScale(float target_ovl_w, float target_ovl_h);
+
+/* Recommended pop-out window size for the monitor hosting ref_sdl_window (or display 0 if null). */
+void GolemOverlay_GetRecommendedWindowSize(void* ref_sdl_window, bool bug_report_modal, int* out_w, int* out_h);
+
+/* Sync theme.dpi_scale + ImGuiStyle to ref_w x ref_h. Call BEFORE ImGui::NewFrame()! */
+bool GolemOverlay_SyncScaleForSize(GolemThemeConfig& theme, float ref_w, float ref_h, bool docked_fill_viewport);
+
 /* Render the full F1 Settings window (either centered over a dimmed game viewport or docked to fill a pop-out OS window). */
 unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewport, uint32_t now_ms);
 

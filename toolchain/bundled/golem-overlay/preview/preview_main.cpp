@@ -246,6 +246,7 @@ struct PreviewApp {
     int platform_preset_idx = 0;
     bool menu_open = true;
     bool bug_modal_open = false;
+    bool pending_bug_modal = false;
     bool show_harness_bar = true;
     int capture_bind_row = -1;
     int capture_hotkey_row = -1;
@@ -563,22 +564,8 @@ void setup_callbacks(PreviewApp& app) {
     };
 
     st.debug.on_open_bug_report = [&app]() {
-        app.bug_modal_open = true;
-        app.st.bug_report.active = true;
-        app.st.bug_report.report_id = "04821";
-        app.st.bug_report.focus_note = true;
-        app.st.bug_report.has_shot = true;
-        app.st.bug_report.has_audio = true;
-        app.st.bug_report.has_savestate = true;
-        app.st.bug_report.include_shot = true;
-        app.st.bug_report.include_audio = true;
-        app.st.bug_report.include_savestate = false;
-        app.st.bug_report.shot_bytes = 186400;
-        app.st.bug_report.audio_bytes = 412000;
-        app.st.bug_report.savestate_bytes = 1650000;
-        app.st.bug_report.base_bytes = 18400;
-        app.st.bug_report.reports_dir = "userdata/reports/";
-        sync_thumb_ids(app, app.pop_visible);
+        app.st.bug_report.include_audio = false;
+        app.pending_bug_modal = true;
     };
     st.bug_report.on_save = [&app](const char*, bool, bool, bool) -> bool {
         app.bug_modal_open = false;
@@ -682,8 +669,35 @@ void draw_harness_bar(PreviewApp& app) {
     ImGui::End();
 }
 
+void open_preview_bug_modal(PreviewApp& app) {
+    app.pending_bug_modal = false;
+    app.bug_modal_open = true;
+    app.st.bug_report.active = true;
+    app.st.bug_report.report_id = "04821";
+    app.st.bug_report.focus_note = true;
+    app.st.bug_report.has_shot = true;
+    app.st.bug_report.has_audio = true;
+    app.st.bug_report.has_savestate = true;
+    app.st.bug_report.include_shot = true;
+    app.st.bug_report.include_audio = false;
+    app.st.bug_report.include_savestate = false;
+    app.st.bug_report.shot_bytes = 186400;
+    app.st.bug_report.audio_bytes = 412000;
+    app.st.bug_report.savestate_bytes = 1650000;
+    app.st.bug_report.base_bytes = 18400;
+    app.st.bug_report.reports_dir = "userdata/reports/";
+    sync_thumb_ids(app, app.pop_visible);
+}
+
 void render_one_frame(PreviewApp& app, float t_sec, uint32_t now_ms, const std::filesystem::path* capture_path = nullptr) {
+    if (app.pending_bug_modal && !app.menu_open) {
+        open_preview_bug_modal(app);
+    }
+    int mw = 1280, mh = 720;
+    SDL_GetRendererOutputSize(app.main_ren, &mw, &mh);
+
     ImGui::SetCurrentContext(app.main_ctx);
+    GolemOverlay_SyncScaleForSize(app.st.theme, (float)mw, (float)mh, false);
     ImGui_ImplSDLRenderer2_NewFrame();
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
@@ -728,8 +742,6 @@ void render_one_frame(PreviewApp& app, float t_sec, uint32_t now_ms, const std::
     GolemOverlay_RenderHudOverlays(app.st, now_ms, !app.pop_visible && (app.menu_open || app.bug_modal_open));
 
     ImGui::Render();
-    int mw = 1280, mh = 720;
-    SDL_GetRendererOutputSize(app.main_ren, &mw, &mh);
     draw_animated_scene(app.main_ren, mw, mh, t_sec, app.st);
     ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), app.main_ren);
     if (capture_path) {
@@ -739,7 +751,10 @@ void render_one_frame(PreviewApp& app, float t_sec, uint32_t now_ms, const std::
     SDL_RenderPresent(app.main_ren);
 
     if (app.pop_visible && app.pop_ctx && app.pop_ren) {
+        int pw = 960, ph = 650;
+        SDL_GetWindowSize(app.pop_win, &pw, &ph);
         ImGui::SetCurrentContext(app.pop_ctx);
+        GolemOverlay_SyncScaleForSize(app.st.theme, (float)pw, (float)ph, true);
         ImGui_ImplSDLRenderer2_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
@@ -798,6 +813,9 @@ void run_screenshot_suite(PreviewApp& app, const std::filesystem::path& out_dir)
     };
 
     app.menu_open = true; app.bug_modal_open = false; app.st.theme_inspector_open = false;
+    app.st.active_tab = GolemOverlayTab::QuickMenu;
+    snap("00_quick_menu.png");
+
     app.st.active_tab = GolemOverlayTab::Display;
     snap("01_display_overlay.png");
 
@@ -816,7 +834,7 @@ void run_screenshot_suite(PreviewApp& app, const std::filesystem::path& out_dir)
     snap("04_mods_reload.png");
 
     app.menu_open = false;
-    if (app.st.debug.on_open_bug_report) app.st.debug.on_open_bug_report();
+    open_preview_bug_modal(app);
     snap("05_bug_report.png");
 
     app.bug_modal_open = false;
@@ -845,9 +863,15 @@ int main(int argc, char** argv) {
 #endif
 
     std::string screenshot_dir;
+    int init_w = 1920;
+    int init_h = 1080;
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--screenshot-dir") == 0 && i + 1 < argc) {
             screenshot_dir = argv[++i];
+        } else if (std::strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
+            init_w = std::max(640, std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
+            init_h = std::max(420, std::atoi(argv[++i]));
         }
     }
 
@@ -859,13 +883,15 @@ int main(int argc, char** argv) {
     PreviewApp app{};
     app.main_win = SDL_CreateWindow("Golem F1 Overlay — Live Preview Sandbox",
                                     SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                    1280, 760, SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+                                    init_w, init_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
     app.main_ren = SDL_CreateRenderer(app.main_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!app.main_ren) app.main_ren = SDL_CreateRenderer(app.main_win, -1, SDL_RENDERER_SOFTWARE);
 
+    int pop_w = 1280, pop_h = 720;
+    GolemOverlay_GetRecommendedWindowSize(app.main_win, false, &pop_w, &pop_h);
     app.pop_win = SDL_CreateWindow("Golem F1 Overlay — Pop-Out Settings",
                                    SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                   960, 650, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+                                   pop_w, pop_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
     app.pop_ren = SDL_CreateRenderer(app.pop_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!app.pop_ren) app.pop_ren = SDL_CreateRenderer(app.pop_win, -1, SDL_RENDERER_SOFTWARE);
 

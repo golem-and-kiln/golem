@@ -20,7 +20,8 @@ public sealed class LanDiscoveryService : IDisposable
 
     private static readonly string[] WiredAdapterKeywords =
     [
-        "usbncm", "rndis", "usb4", "thunderbolt", "usb gadget", "g_ether", "cdc", "ncm", "ecm", "usb0", "p2p"
+        "usbncm", "rndis", "usb4", "thunderbolt", "usb gadget", "g_ether", "cdc", "ncm", "ecm", "usb0", "p2p",
+        "usb gbe", "usb ethernet", "asix", "realtek usb"
     ];
 
     private readonly string _peerId;

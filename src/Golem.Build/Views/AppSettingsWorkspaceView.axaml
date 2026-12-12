@@ -503,6 +503,55 @@
                         VerticalAlignment="Center"
                         Click="OnUnpairAllPlayDevicesClicked" />
               </Grid>
+
+              <Border Height="1" Background="#222634" />
+
+              <StackPanel Margin="0,14" Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                    <TextBlock Text="Send All Save Files"
+                               FontSize="13.5"
+                               FontWeight="SemiBold"
+                               Foreground="#F4F4F5" />
+                    <TextBlock Text="Save files only transfer when you send them. Manually sends all PC port save files to the selected linked Golem Play handheld (existing differing saves on the handheld are backed up and staged safely)."
+                               FontSize="11.5"
+                               Foreground="#94A3B8"
+                               LineHeight="17"
+                               TextWrapping="Wrap" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <ComboBox x:Name="SendAllSavesTargetCombo"
+                              Width="185"
+                              MinHeight="30"
+                              FontSize="11.5"
+                              VerticalAlignment="Center" />
+                    <Button x:Name="SendAllSavesBtn"
+                            Classes="primaryPillBtn"
+                            Content="Send All Save Files"
+                            MinHeight="32"
+                            Padding="14,5"
+                            FontSize="11.5"
+                            VerticalAlignment="Center"
+                            Click="OnSendAllSavesClicked" />
+                  </StackPanel>
+                </Grid>
+
+                <StackPanel x:Name="SendAllSavesProgressPanel" IsVisible="False" Spacing="5">
+                  <ProgressBar x:Name="SendAllSavesProgressBar"
+                               Minimum="0"
+                               Maximum="100"
+                               Value="0"
+                               Height="6"
+                               CornerRadius="3"
+                               Background="#1A1E2B"
+                               Foreground="#3B82F6" />
+                  <TextBlock x:Name="SendAllSavesStatusText"
+                             Text=""
+                             FontSize="11.5"
+                             Foreground="#CBD5E1"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
             </StackPanel>
           </Border>
         </StackPanel>

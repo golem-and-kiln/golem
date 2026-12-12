@@ -104,17 +104,14 @@ GolemPalette GolemOverlay_GetPalette(const GolemThemeConfig& cfg) {
 }
 
 float GolemOverlay_QueryDpiScale(void* sdl_window) {
-#ifdef _WIN32
     if (sdl_window) {
         int disp = SDL_GetWindowDisplayIndex(static_cast<SDL_Window*>(sdl_window));
-        float ddpi = 96.0f;
-        if (disp >= 0 && SDL_GetDisplayDPI(disp, &ddpi, nullptr, nullptr) == 0 && ddpi > 96.0f) {
-            return std::clamp(ddpi / 96.0f, 1.0f, 2.5f);
+        SDL_Rect usable{};
+        if (disp >= 0 && SDL_GetDisplayUsableBounds(disp, &usable) == 0 && usable.w > 0 && usable.h > 0) {
+            float eff_h = std::min(usable.h * 0.90f, usable.w * 0.92f * (9.0f / 16.0f));
+            return std::clamp(eff_h / 418.0f, 0.85f, 6.0f);
         }
     }
-#else
-    (void)sdl_window;
-#endif
     return 1.0f;
 }
 
@@ -149,7 +146,7 @@ void GolemOverlay_LoadFonts(GolemFonts& out_fonts) {
     out_fonts.bold = try_load_font(io, kBoldPaths, 5, 16.0f);
     if (!out_fonts.bold) out_fonts.bold = out_fonts.regular;
 
-    out_fonts.title = try_load_font(io, kBoldPaths, 5, 21.0f);
+    out_fonts.title = try_load_font(io, kBoldPaths, 5, 19.0f);
     if (!out_fonts.title) out_fonts.title = out_fonts.bold;
 
     out_fonts.mono = try_load_font(io, kMonoPaths, 4, 14.5f);
@@ -161,7 +158,7 @@ void GolemOverlay_ApplyTheme(const GolemThemeConfig& cfg) {
     t_active_pal = p;
     t_has_pal = true;
 
-    const float scale = std::clamp(cfg.ui_scale, 0.75f, 2.0f) * std::clamp(cfg.dpi_scale, 1.0f, 2.5f);
+    const float scale = std::clamp(cfg.ui_scale, 0.50f, 1.75f) * std::clamp(cfg.dpi_scale, 0.75f, 6.0f);
     const float dens  = std::clamp(cfg.density, 0.80f, 1.25f);
     const float rnd   = std::clamp(cfg.rounding, 0.0f, 12.0f);
 
@@ -520,6 +517,7 @@ void SettingRowLabel(const char* label, bool modified) {
 
 bool ToggleSwitch(const char* id, const char* label, bool* value, bool modified, const char* help) {
     static std::unordered_map<ImGuiID, float> s_anim;
+    static std::unordered_map<ImGuiID, uint32_t> s_last_toggle_ms;
     const float s = ImGui::GetFontSize() / 16.0f;
     const float h = ImGui::GetFrameHeight() * 0.88f;
     const float w = h * 1.82f;
@@ -530,28 +528,42 @@ bool ToggleSwitch(const char* id, const char* label, bool* value, bool modified,
 
     ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowContentRegionMax().x - w));
     ImVec2 p = ImGui::GetCursorScreenPos();
-    bool pressed = ImGui::InvisibleButton("##sw", ImVec2(w, h));
-    if (pressed && value) *value = !(*value);
+    ImGuiButtonFlags btn_flags = ImGuiButtonFlags_None;
+#ifdef ImGuiButtonFlags_EnableNav
+    btn_flags |= ImGuiButtonFlags_EnableNav;
+#endif
+    bool pressed = ImGui::InvisibleButton("##sw", ImVec2(w, h), btn_flags);
+    ImGuiID gid = ImGui::GetID("##sw");
+    if (pressed) {
+        const uint32_t now_ms = SDL_GetTicks();
+        auto it = s_last_toggle_ms.find(gid);
+        if (it != s_last_toggle_ms.end() && (now_ms - it->second) < 180u) {
+            pressed = false;
+        } else {
+            s_last_toggle_ms[gid] = now_ms;
+            if (value) *value = !(*value);
+        }
+    }
     RegisterHelp(help);
 
     const bool hovered = ImGui::IsItemHovered();
-    ImGuiID gid = ImGui::GetID("##sw");
+    const bool focused = ImGui::IsItemFocused();
     float target = (value && *value) ? 1.0f : 0.0f;
     float& cur = s_anim.try_emplace(gid, target).first->second;
     float dt = ImGui::GetIO().DeltaTime;
-    cur += (target - cur) * std::clamp(dt * 16.0f, 0.1f, 1.0f);
+    cur += (target - cur) * std::clamp(dt * 16.0f, 0.05f, 1.0f);
 
     ImVec4 track_off = t_has_pal ? t_active_pal.control_bg : rgba(0.20f, 0.22f, 0.27f, 1.0f);
     ImVec4 track_on  = t_has_pal ? t_active_pal.accent : rgba(0.22f, 0.78f, 0.90f, 1.0f);
     ImVec4 track_col = mix_col(track_off, track_on, cur);
-    if (hovered) track_col = mix_col(track_col, rgba(1, 1, 1, 1), 0.12f);
+    if (hovered || focused) track_col = mix_col(track_col, rgba(1, 1, 1, 1), 0.14f);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float rad = h * 0.5f;
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::ColorConvertFloat4ToU32(track_col), rad);
-    if (hovered || ImGui::IsItemFocused()) {
-        ImVec4 bd = t_has_pal ? t_active_pal.accent_hover : rgba(1, 1, 1, 0.7f);
-        dl->AddRect(p, ImVec2(p.x + w, p.y + h), ImGui::ColorConvertFloat4ToU32(bd), rad, 0, 1.5f);
+    if (hovered || focused) {
+        ImVec4 bd = t_has_pal ? t_active_pal.accent_hover : rgba(1, 1, 1, 0.85f);
+        dl->AddRect(p, ImVec2(p.x + w, p.y + h), ImGui::ColorConvertFloat4ToU32(bd), rad, 0, focused ? (2.2f * s) : (1.5f * s));
     }
     float knob_r = rad - 3.0f * s;
     float kx = p.x + rad + cur * (w - h);
@@ -571,17 +583,42 @@ bool SegmentedControl(const char* id,
     if (!current_idx || !items || item_count <= 0) return false;
     bool changed = false;
     const float s = ImGui::GetFontSize() / 16.0f;
+    const float pad_x = ImGui::GetStyle().FramePadding.x;
+    const float spacing = 4.0f * s;
+
+    float min_btn_w[16] = {};
+    float total_min_w = spacing * (float)(item_count - 1);
+    for (int i = 0; i < item_count && i < 16; i++) {
+        float w_i = ImGui::CalcTextSize(items[i]).x + pad_x * 2.0f + 4.0f * s;
+        min_btn_w[i] = std::max(44.0f * s, w_i);
+        total_min_w += min_btn_w[i];
+    }
 
     ImGui::PushID(id);
     if (label && label[0]) {
         ImGui::AlignTextToFramePadding();
         SettingRowLabel(label, modified);
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 12.0f * s, ImGui::GetWindowWidth() * 0.42f));
+        float same_line_x = std::max(ImGui::GetCursorPosX() + 10.0f * s, ImGui::GetWindowWidth() * 0.40f);
+        float rem_on_line = ImGui::GetWindowContentRegionMax().x - same_line_x;
+        if (rem_on_line >= total_min_w) {
+            ImGui::SameLine(same_line_x);
+        }
     }
 
-    float avail = ImGui::GetContentRegionAvail().x;
-    float spacing = 4.0f * s;
-    float btn_w = std::max(54.0f * s, (avail - spacing * (item_count - 1)) / (float)item_count);
+    float avail = std::max(80.0f * s, ImGui::GetContentRegionAvail().x);
+    float btn_widths[16] = {};
+    if (avail >= total_min_w) {
+        float extra = (avail - total_min_w) / (float)item_count;
+        for (int i = 0; i < item_count && i < 16; i++) {
+            btn_widths[i] = min_btn_w[i] + extra;
+        }
+    } else {
+        float eq_w = std::max(40.0f * s, (avail - spacing * (float)(item_count - 1)) / (float)item_count);
+        for (int i = 0; i < item_count && i < 16; i++) {
+            btn_widths[i] = eq_w;
+        }
+    }
+
     ImVec4 acc = t_has_pal ? t_active_pal.accent : rgba(0.22f, 0.78f, 0.90f, 1.0f);
     ImVec4 acc_h = t_has_pal ? t_active_pal.accent_hover : rgba(0.35f, 0.85f, 0.95f, 1.0f);
 
@@ -593,7 +630,8 @@ bool SegmentedControl(const char* id,
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, with_alpha(acc_h, 0.36f));
             ImGui::PushStyleColor(ImGuiCol_Text, rgba(0.98f, 0.99f, 1.0f, 1.0f));
         }
-        if (ImGui::Button(items[i], ImVec2(btn_w, 0.0f))) {
+        float bw = (i < 16) ? btn_widths[i] : (54.0f * s);
+        if (ImGui::Button(items[i], ImVec2(bw, 0.0f))) {
             if (*current_idx != i) {
                 *current_idx = i;
                 changed = true;
@@ -609,7 +647,7 @@ bool SegmentedControl(const char* id,
 void DrawControllerVisualizer(const GolemPadLiveState& pad, float deadzone, GolemPlatform platform, const GolemPalette& pal) {
     const float s = ImGui::GetFontSize() / 16.0f;
     const float w = std::max(340.0f * s, ImGui::GetContentRegionAvail().x);
-    const float h = 152.0f * s;
+    const float h = 144.0f * s;
     ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(w, h));
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -626,10 +664,10 @@ void DrawControllerVisualizer(const GolemPadLiveState& pad, float deadzone, Gole
 
     auto draw_stick = [&](ImVec2 center, float radius, float sx, float sy, const char* cap) {
         dl->AddCircleFilled(center, radius, col_off, 28);
-        dl->AddCircle(center, radius, col_bd, 28, 1.5f);
+        dl->AddCircle(center, radius, col_bd, 28, std::max(1.2f, 1.2f * s));
         float dz_r = radius * std::clamp(deadzone, 0.0f, 0.8f);
         if (dz_r > 2.0f) {
-            dl->AddCircle(center, dz_r, ImGui::ColorConvertFloat4ToU32(with_alpha(pal.warning, 0.55f)), 24, 1.2f);
+            dl->AddCircle(center, dz_r, ImGui::ColorConvertFloat4ToU32(with_alpha(pal.warning, 0.55f)), 24, std::max(1.0f, 1.0f * s));
         }
         dl->AddLine(ImVec2(center.x - radius, center.y), ImVec2(center.x + radius, center.y), IM_COL32(255, 255, 255, 22), 1.0f);
         dl->AddLine(ImVec2(center.x, center.y - radius), ImVec2(center.x, center.y + radius), IM_COL32(255, 255, 255, 22), 1.0f);
@@ -639,36 +677,37 @@ void DrawControllerVisualizer(const GolemPadLiveState& pad, float deadzone, Gole
         if (mag > 1.0f) { cx /= mag; cy /= mag; }
         ImVec2 dot(center.x + cx * (radius - 4.0f * s), center.y - cy * (radius - 4.0f * s));
         bool outside_dz = mag >= deadzone;
-        dl->AddCircleFilled(dot, 6.0f * s, outside_dz ? col_acc : col_muted);
-        dl->AddText(ImVec2(center.x - ImGui::CalcTextSize(cap).x * 0.5f, center.y + radius + 5.0f * s), col_muted, cap);
+        dl->AddCircleFilled(dot, 5.5f * s, outside_dz ? col_acc : col_muted);
+        dl->AddText(ImVec2(center.x - ImGui::CalcTextSize(cap).x * 0.5f, center.y + radius + 4.0f * s), col_muted, cap);
     };
 
-    float stick_r = 38.0f * s;
-    draw_stick(ImVec2(p.x + 64.0f * s, p.y + 68.0f * s), stick_r, pad.lx, pad.ly, "Left Stick");
+    float stick_r = 34.0f * s;
+    float stick_y = p.y + 66.0f * s;
+    draw_stick(ImVec2(p.x + w * 0.13f, stick_y), stick_r, pad.lx, pad.ly, "Left Stick");
     if (pad.has_right_stick) {
-        draw_stick(ImVec2(p.x + 168.0f * s, p.y + 68.0f * s), stick_r, pad.rx, pad.ry,
+        draw_stick(ImVec2(p.x + w * 0.34f, stick_y), stick_r, pad.rx, pad.ry,
                    platform == GolemPlatform::N64 ? "Right / C" : "Right Stick");
     }
 
     auto draw_btn = [&](ImVec2 center, float r, bool active, const char* lbl) {
         dl->AddCircleFilled(center, r, active ? col_acc : col_off, 18);
-        dl->AddCircle(center, r, active ? col_acc : col_bd, 18, 1.2f);
+        dl->AddCircle(center, r, active ? col_acc : col_bd, 18, std::max(1.0f, 1.0f * s));
         ImVec2 ts = ImGui::CalcTextSize(lbl);
         dl->AddText(ImVec2(center.x - ts.x * 0.5f, center.y - ts.y * 0.5f),
                     active ? IM_COL32(12, 16, 22, 255) : col_text, lbl);
     };
 
     /* D-Pad */
-    ImVec2 dc(p.x + 258.0f * s, p.y + 72.0f * s);
-    float dr = 11.5f * s;
-    float doff = 20.0f * s;
+    ImVec2 dc(p.x + w * 0.55f, p.y + 72.0f * s);
+    float dr = 11.0f * s;
+    float doff = 19.0f * s;
     draw_btn(ImVec2(dc.x, dc.y - doff), dr, (pad.buttons_mask & (1u << 10)) != 0, "U");
     draw_btn(ImVec2(dc.x, dc.y + doff), dr, (pad.buttons_mask & (1u << 11)) != 0, "D");
     draw_btn(ImVec2(dc.x - doff, dc.y), dr, (pad.buttons_mask & (1u << 12)) != 0, "L");
     draw_btn(ImVec2(dc.x + doff, dc.y), dr, (pad.buttons_mask & (1u << 13)) != 0, "R");
 
     /* Face Buttons */
-    ImVec2 fc(p.x + w - 74.0f * s, p.y + 72.0f * s);
+    ImVec2 fc(p.x + w * 0.86f, p.y + 72.0f * s);
     const char* f_down  = (platform == GolemPlatform::N64) ? "A" : "X";
     const char* f_right = (platform == GolemPlatform::N64) ? "C>" : "O";
     const char* f_left  = (platform == GolemPlatform::N64) ? "B" : "Sq";
@@ -680,23 +719,23 @@ void DrawControllerVisualizer(const GolemPadLiveState& pad, float deadzone, Gole
 
     /* Center Start / Select & Shoulder / Triggers */
     float mid_x = (dc.x + fc.x) * 0.5f;
-    if (mid_x - dc.x > 48.0f * s) {
-        draw_btn(ImVec2(mid_x - 18.0f * s, p.y + 72.0f * s), 10.0f * s, (pad.buttons_mask & (1u << 6)) != 0, "Sel");
-        draw_btn(ImVec2(mid_x + 18.0f * s, p.y + 72.0f * s), 10.0f * s, (pad.buttons_mask & (1u << 7)) != 0, "St");
+    if (mid_x - dc.x > 46.0f * s) {
+        draw_btn(ImVec2(mid_x - 16.0f * s, p.y + 72.0f * s), 10.0f * s, (pad.buttons_mask & (1u << 6)) != 0, "Sel");
+        draw_btn(ImVec2(mid_x + 16.0f * s, p.y + 72.0f * s), 10.0f * s, (pad.buttons_mask & (1u << 7)) != 0, "St");
     }
 
     auto draw_trigger = [&](float x, float y, float bar_w, float val, bool shoulder_btn, const char* lbl) {
         dl->AddText(ImVec2(x, y), shoulder_btn ? col_acc : col_muted, lbl);
-        float bx = x + 28.0f * s;
-        dl->AddRectFilled(ImVec2(bx, y + 3.0f * s), ImVec2(bx + bar_w, y + 12.0f * s), col_off, 3.0f * s);
+        float bx = x + ImGui::CalcTextSize(lbl).x + 8.0f * s;
+        dl->AddRectFilled(ImVec2(bx, y + 4.0f * s), ImVec2(bx + bar_w, y + 12.0f * s), col_off, 3.0f * s);
         float fill = std::clamp(val, 0.0f, 1.0f);
         if (fill > 0.01f) {
-            dl->AddRectFilled(ImVec2(bx, y + 3.0f * s), ImVec2(bx + bar_w * fill, y + 12.0f * s), col_acc, 3.0f * s);
+            dl->AddRectFilled(ImVec2(bx, y + 4.0f * s), ImVec2(bx + bar_w * fill, y + 12.0f * s), col_acc, 3.0f * s);
         }
     };
-    draw_trigger(p.x + 218.0f * s, p.y + 14.0f * s, 68.0f * s, pad.lt, (pad.buttons_mask & (1u << 4)) != 0,
+    draw_trigger(p.x + w * 0.48f, p.y + 12.0f * s, 64.0f * s, pad.lt, (pad.buttons_mask & (1u << 4)) != 0,
                  platform == GolemPlatform::N64 ? "L/Z" : "LT");
-    draw_trigger(p.x + w - 122.0f * s, p.y + 14.0f * s, 68.0f * s, pad.rt, (pad.buttons_mask & (1u << 5)) != 0,
+    draw_trigger(p.x + w * 0.74f, p.y + 12.0f * s, 64.0f * s, pad.rt, (pad.buttons_mask & (1u << 5)) != 0,
                  platform == GolemPlatform::N64 ? "R/Z" : "RT");
 }
 

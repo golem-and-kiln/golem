@@ -25,6 +25,7 @@ public sealed class PlaySettings
     public int PairedBuildPort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
     public string PairedAuthToken { get; set; } = "";
     public bool WiredLinkEnabled { get; set; }
+    public string DeveloperConnectionMode { get; set; } = "wireless";
 }
 
 public sealed class ActiveReleasePointer
@@ -250,6 +251,11 @@ public sealed class HandheldStorageManager
                             loaded.UpdateGitHubRepo = "sheeshfr-mods/golem";
                         if (string.IsNullOrWhiteSpace(loaded.UpdateReleaseTag))
                             loaded.UpdateReleaseTag = "golem-play-v0.1.0-beta";
+                        if (string.IsNullOrWhiteSpace(loaded.CatalogGitHubOrg))
+                            loaded.CatalogGitHubOrg = "sheeshfr-mods";
+                        loaded.DeveloperConnectionMode = string.Equals(loaded.DeveloperConnectionMode?.Trim(), "wired", StringComparison.OrdinalIgnoreCase)
+                            ? "wired"
+                            : "wireless";
                         if (string.IsNullOrWhiteSpace(loaded.SelectedProtonVersion))
                             loaded.SelectedProtonVersion = "proton-latest";
                         if (string.IsNullOrWhiteSpace(loaded.DevicePeerId))
@@ -449,6 +455,29 @@ public sealed class HandheldStorageManager
                 }
             }
 
+            if (!string.IsNullOrWhiteSpace(req.Platform) &&
+                !string.Equals(req.Platform, "pc", StringComparison.OrdinalIgnoreCase))
+            {
+                List<AppraisedRomFile> scanned = RomAppraisalService.ScanRomsFolder(RomsDir);
+                RomPairingResult? match = RomAppraisalService.FindBestRomForProject(
+                    scanned,
+                    new RomProjectCandidate
+                    {
+                        GameId = req.GameId ?? "",
+                        Platform = req.Platform ?? "",
+                        RomFileName = req.FileName,
+                        RomSha256 = req.Sha256
+                    });
+                if (match is not null && File.Exists(match.Rom.FullPath))
+                {
+                    return new RomCheckResponse
+                    {
+                        Exists = true,
+                        StoredPath = match.Rom.FullPath
+                    };
+                }
+            }
+
             return new RomCheckResponse { Exists = false };
         }
     }
@@ -573,6 +602,26 @@ public sealed class HandheldStorageManager
                 {
                     string abs = SyncPathHelper.GetSafeSubPath(RomsDir, byName.RelativePath);
                     if (File.Exists(abs)) return abs;
+                }
+            }
+
+            if (!string.Equals(manifest.Platform, "pc", StringComparison.OrdinalIgnoreCase))
+            {
+                List<AppraisedRomFile> scanned = RomAppraisalService.ScanRomsFolder(RomsDir);
+                RomPairingResult? match = RomAppraisalService.FindBestRomForProject(
+                    scanned,
+                    new RomProjectCandidate
+                    {
+                        GameId = manifest.GameId,
+                        Title = manifest.GameTitle,
+                        DisplayTitle = manifest.Metadata?.DisplayTitle ?? manifest.GameTitle,
+                        Platform = manifest.Platform,
+                        RomFileName = manifest.RomFileName,
+                        RomSha256 = manifest.RomSha256
+                    });
+                if (match is not null && File.Exists(match.Rom.FullPath))
+                {
+                    return match.Rom.FullPath;
                 }
             }
         }
