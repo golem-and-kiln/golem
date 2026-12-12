@@ -38,6 +38,25 @@ public static class SteamGridDbService
     private static readonly Regex MultiSpaceRegex = new(@"\s{2,}", RegexOptions.Compiled);
     private static readonly Regex TrailingParenDisambigRegex = new(@"\s*\([^)]*\)\s*$", RegexOptions.Compiled);
     private static readonly Regex NonAlnumTokenRegex = new(@"[^a-z0-9]+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DeveloperExtractRegex = new(
+        @"\bdeveloped (?:and published )?by\s+([A-Z][A-Za-z0-9&'.,\- ]{1,45}?)(?=\s+(?:and published|for |in \d{4}|on |\(|[.,;]))",
+        RegexOptions.Compiled);
+
+    private static readonly Regex Ps1ExtractRegex = new(
+        @"\bplaystation(?!\s*[2345])\b|\bps1\b|\bpsx\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly HashSet<string> LeadingArticleTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "the", "a", "an"
+    };
+
+    private static readonly HashSet<string> SequelMarkerTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "2", "3", "4", "5", "6", "7", "8", "9", "10",
+        "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x",
+        "part", "episode"
+    };
 
     private static readonly string[] RejectedWikiTitlePrefixes =
     [
@@ -289,9 +308,10 @@ public static class SteamGridDbService
     public static async Task<ScrapedWikiMetadata?> ScrapeWikipediaMetadataAsync(
         string cleanTitle,
         string platform,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? fallbackTitle = null)
     {
-        if (string.IsNullOrWhiteSpace(cleanTitle)) return null;
+        if (string.IsNullOrWhiteSpace(cleanTitle) && string.IsNullOrWhiteSpace(fallbackTitle)) return null;
 
         try
         {
@@ -304,103 +324,75 @@ public static class SteamGridDbService
                 _ => null
             };
 
-            var queries = new List<string>();
-            if (!string.IsNullOrWhiteSpace(platHint))
+            var titleQueue = new List<string>();
+            if (!string.IsNullOrWhiteSpace(cleanTitle)) titleQueue.Add(cleanTitle.Trim());
+            if (!string.IsNullOrWhiteSpace(fallbackTitle)
+                && !string.Equals(fallbackTitle.Trim(), cleanTitle.Trim(), StringComparison.OrdinalIgnoreCase))
             {
-                queries.Add($"{cleanTitle} {platHint} video game");
+                titleQueue.Add(fallbackTitle.Trim());
             }
-            queries.Add($"{cleanTitle} video game");
 
-            string? bestPageTitle = null;
-            foreach (string q in queries)
+            foreach (string titleTerm in titleQueue)
             {
-                string searchUrl =
-                    $"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={Uri.EscapeDataString(q)}&srlimit=8&format=json";
-                using HttpResponseMessage searchResp = await Http.GetAsync(searchUrl, ct).ConfigureAwait(false);
-                if (!searchResp.IsSuccessStatusCode) continue;
-
-                await using Stream searchStream = await searchResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                using JsonDocument searchDoc = await JsonDocument.ParseAsync(searchStream, cancellationToken: ct).ConfigureAwait(false);
-                if (!searchDoc.RootElement.TryGetProperty("query", out JsonElement queryEl)
-                    || !queryEl.TryGetProperty("search", out JsonElement resultsEl)
-                    || resultsEl.ValueKind != JsonValueKind.Array)
+                var queries = new List<string>();
+                if (!string.IsNullOrWhiteSpace(platHint))
                 {
-                    continue;
+                    queries.Add($"{titleTerm} {platHint} video game");
                 }
+                queries.Add($"{titleTerm} video game");
 
-                var items = new List<(string Title, string Snippet)>();
-                foreach (JsonElement item in resultsEl.EnumerateArray())
+                var allHits = new List<(string Title, string Snippet)>();
+                var seenTitles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (string q in queries)
                 {
-                    string t = item.TryGetProperty("title", out JsonElement tEl) ? (tEl.GetString() ?? "") : "";
-                    string s = item.TryGetProperty("snippet", out JsonElement sEl) ? (sEl.GetString() ?? "") : "";
-                    if (!string.IsNullOrWhiteSpace(t))
+                    string searchUrl =
+                        $"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={Uri.EscapeDataString(q)}&srlimit=10&format=json";
+                    using HttpResponseMessage searchResp = await Http.GetAsync(searchUrl, ct).ConfigureAwait(false);
+                    if (!searchResp.IsSuccessStatusCode) continue;
+
+                    await using Stream searchStream = await searchResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                    using JsonDocument searchDoc = await JsonDocument.ParseAsync(searchStream, cancellationToken: ct).ConfigureAwait(false);
+                    if (!searchDoc.RootElement.TryGetProperty("query", out JsonElement queryEl)
+                        || !queryEl.TryGetProperty("search", out JsonElement resultsEl)
+                        || resultsEl.ValueKind != JsonValueKind.Array)
                     {
-                        items.Add((t, s));
+                        continue;
+                    }
+
+                    foreach (JsonElement item in resultsEl.EnumerateArray())
+                    {
+                        string t = item.TryGetProperty("title", out JsonElement tEl) ? (tEl.GetString() ?? "") : "";
+                        string s = item.TryGetProperty("snippet", out JsonElement sEl) ? (sEl.GetString() ?? "") : "";
+                        if (!string.IsNullOrWhiteSpace(t) && seenTitles.Add(t))
+                        {
+                            allHits.Add((t, s));
+                        }
+                    }
+
+                    List<string> earlyRanked = RankWikipediaPages(allHits, titleTerm, platform);
+                    foreach (string pageCandidate in earlyRanked.Take(3))
+                    {
+                        ScrapedWikiMetadata? validated = await TryFetchValidatedWikipediaPageAsync(pageCandidate, platform, ct).ConfigureAwait(false);
+                        if (validated is not null)
+                        {
+                            return validated;
+                        }
                     }
                 }
 
-                bestPageTitle = PickBestWikipediaPage(items, cleanTitle, platform);
-                if (!string.IsNullOrWhiteSpace(bestPageTitle)) break;
+                List<string> remainingRanked = RankWikipediaPages(allHits, titleTerm, platform);
+                foreach (string pageCandidate in remainingRanked.Skip(3).Take(3))
+                {
+                    ScrapedWikiMetadata? validated = await TryFetchValidatedWikipediaPageAsync(pageCandidate, platform, ct).ConfigureAwait(false);
+                    if (validated is not null)
+                    {
+                        return validated;
+                    }
+                }
             }
 
-            if (string.IsNullOrWhiteSpace(bestPageTitle)) return null;
-
-            string summaryUrl = $"https://en.wikipedia.org/api/rest_v1/page/summary/{Uri.EscapeDataString(bestPageTitle)}";
-            using HttpResponseMessage sumResp = await Http.GetAsync(summaryUrl, ct).ConfigureAwait(false);
-            if (!sumResp.IsSuccessStatusCode) return null;
-
-            await using Stream sumStream = await sumResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            using JsonDocument sumDoc = await JsonDocument.ParseAsync(sumStream, cancellationToken: ct).ConfigureAwait(false);
-            JsonElement root = sumDoc.RootElement;
-
-            string? pageType = root.TryGetProperty("type", out JsonElement typeEl) ? typeEl.GetString() : null;
-            if (string.Equals(pageType, "disambiguation", StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            string? extract = root.TryGetProperty("extract", out JsonElement extEl) ? extEl.GetString() : null;
-            if (!string.IsNullOrWhiteSpace(extract) && !ContainsGameContext(extract))
-            {
-                return null;
-            }
-
-            string? canonicalTitle = root.TryGetProperty("title", out JsonElement titleEl) ? titleEl.GetString() : bestPageTitle;
-            if (!string.IsNullOrWhiteSpace(canonicalTitle))
-            {
-                canonicalTitle = Regex.Replace(canonicalTitle, @"\s*\((?:video game|[\d]{4} video game)\)$", "", RegexOptions.IgnoreCase).Trim();
-            }
-
-            string? wikiUrl = null;
-            if (root.TryGetProperty("content_urls", out JsonElement cuEl)
-                && cuEl.TryGetProperty("desktop", out JsonElement deskEl)
-                && deskEl.TryGetProperty("page", out JsonElement pageEl))
-            {
-                wikiUrl = pageEl.GetString();
-            }
-            string? wikibaseId = root.TryGetProperty("wikibase_item", out JsonElement wbEl) ? wbEl.GetString() : null;
-
-            string? developer = null;
-            string? publisher = null;
-            string? genre = null;
-            string? releaseDate = null;
-            string? releaseYear = null;
-
-            if (!string.IsNullOrWhiteSpace(wikibaseId))
-            {
-                (developer, publisher, genre, releaseDate, releaseYear) =
-                    await FetchWikidataFactsAsync(wikibaseId, ct).ConfigureAwait(false);
-            }
-
-            return new ScrapedWikiMetadata(
-                canonicalTitle,
-                string.IsNullOrWhiteSpace(extract) ? null : extract.Trim(),
-                developer,
-                publisher,
-                genre,
-                releaseDate,
-                releaseYear,
-                wikiUrl);
+            return null;
         }
         catch (OperationCanceledException)
         {
@@ -410,6 +402,80 @@ public static class SteamGridDbService
         {
             return null;
         }
+    }
+
+    private static async Task<ScrapedWikiMetadata?> TryFetchValidatedWikipediaPageAsync(
+        string pageTitle,
+        string platform,
+        CancellationToken ct)
+    {
+        string summaryUrl = $"https://en.wikipedia.org/api/rest_v1/page/summary/{Uri.EscapeDataString(pageTitle)}";
+        using HttpResponseMessage sumResp = await Http.GetAsync(summaryUrl, ct).ConfigureAwait(false);
+        if (!sumResp.IsSuccessStatusCode) return null;
+
+        await using Stream sumStream = await sumResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using JsonDocument sumDoc = await JsonDocument.ParseAsync(sumStream, cancellationToken: ct).ConfigureAwait(false);
+        JsonElement root = sumDoc.RootElement;
+
+        string? pageType = root.TryGetProperty("type", out JsonElement typeEl) ? typeEl.GetString() : null;
+        if (string.Equals(pageType, "disambiguation", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        string? extract = root.TryGetProperty("extract", out JsonElement extEl) ? extEl.GetString() : null;
+        if (!string.IsNullOrWhiteSpace(extract) && !ContainsGameContext(extract))
+        {
+            return null;
+        }
+
+        string? canonicalTitle = root.TryGetProperty("title", out JsonElement titleEl) ? titleEl.GetString() : pageTitle;
+        if (!string.IsNullOrWhiteSpace(canonicalTitle))
+        {
+            canonicalTitle = Regex.Replace(canonicalTitle, @"\s*\((?:video game|[\d]{4} video game|(?:Nintendo 64|PlayStation(?: 2)?|Xbox) video game)\)$", "", RegexOptions.IgnoreCase).Trim();
+        }
+
+        string? wikiUrl = null;
+        if (root.TryGetProperty("content_urls", out JsonElement cuEl)
+            && cuEl.TryGetProperty("desktop", out JsonElement deskEl)
+            && deskEl.TryGetProperty("page", out JsonElement pageEl))
+        {
+            wikiUrl = pageEl.GetString();
+        }
+        string? wikibaseId = root.TryGetProperty("wikibase_item", out JsonElement wbEl) ? wbEl.GetString() : null;
+
+        string? developer = null;
+        string? publisher = null;
+        string? genre = null;
+        string? releaseDate = null;
+        string? releaseYear = null;
+        List<string> platformQids = [];
+
+        if (!string.IsNullOrWhiteSpace(wikibaseId))
+        {
+            (developer, publisher, genre, releaseDate, releaseYear, platformQids) =
+                await FetchWikidataFactsAsync(wikibaseId, ct).ConfigureAwait(false);
+        }
+
+        if (!IsCompatiblePlatformAndYear(platform, extract, platformQids, releaseYear))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(developer) && !string.IsNullOrWhiteSpace(extract))
+        {
+            developer = ExtractDeveloperFromSummary(extract);
+        }
+
+        return new ScrapedWikiMetadata(
+            canonicalTitle,
+            string.IsNullOrWhiteSpace(extract) ? null : extract.Trim(),
+            developer,
+            publisher,
+            genre,
+            releaseDate,
+            releaseYear,
+            wikiUrl);
     }
 
     public static async Task<GameScrapeResult> ScrapeSingleGameAsync(
@@ -427,9 +493,10 @@ public static class SteamGridDbService
         {
             rec.SuppressAutoScrape = false;
         }
+        string cleanRawTitle = CleanTitleForSearch(game.RawTitle);
         string searchQuery = !string.IsNullOrWhiteSpace(customSearchQuery)
             ? customSearchQuery.Trim()
-            : CleanTitleForSearch(game.RawTitle);
+            : (!string.IsNullOrWhiteSpace(rec.DisplayTitle) ? CleanTitleForSearch(rec.DisplayTitle) : cleanRawTitle);
 
         bool coverDownloaded = false;
         bool heroDownloaded = false;
@@ -448,10 +515,10 @@ public static class SteamGridDbService
                 || string.IsNullOrWhiteSpace(rec.Genre)
                 || string.IsNullOrWhiteSpace(rec.ReleaseDate));
 
-        if (!string.IsNullOrWhiteSpace(apiKey) && (needCover || needHero || needYear))
+        SteamGridDbGameCandidate? matchedGame = null;
+        if (!string.IsNullOrWhiteSpace(apiKey) && (needCover || needHero || needYear || needWikiMeta || string.IsNullOrWhiteSpace(rec.DisplayTitle)))
         {
             int? sgdbId = rec.SteamGridDbGameId;
-            SteamGridDbGameCandidate? matchedGame = null;
             try
             {
                 if (sgdbId is null || !string.IsNullOrWhiteSpace(customSearchQuery))
@@ -464,7 +531,7 @@ public static class SteamGridDbService
                         rec.SteamGridDbGameId = sgdbId;
                     }
                 }
-                else if (needYear)
+                else
                 {
                     matchedGame = await GetGameByIdAsync(apiKey, sgdbId.Value, ct).ConfigureAwait(false);
                 }
@@ -585,10 +652,30 @@ public static class SteamGridDbService
 
         if (needWikiMeta)
         {
-            ScrapedWikiMetadata? wiki = await ScrapeWikipediaMetadataAsync(searchQuery, game.Platform, ct).ConfigureAwait(false);
+            bool sgdbIsExpandedTitle = matchedGame is not null
+                && ShouldAdoptCanonicalTitle(searchQuery, matchedGame.Name)
+                && !string.Equals(matchedGame.Name.Trim(), searchQuery.Trim(), StringComparison.OrdinalIgnoreCase);
+            string primaryWikiQuery = sgdbIsExpandedTitle ? matchedGame!.Name.Trim() : searchQuery;
+            string? fallbackWikiQuery = sgdbIsExpandedTitle ? searchQuery : null;
+
+            ScrapedWikiMetadata? wiki = await ScrapeWikipediaMetadataAsync(
+                primaryWikiQuery,
+                game.Platform,
+                ct,
+                fallbackWikiQuery).ConfigureAwait(false);
             if (wiki is not null)
             {
-                // NOTE: Never overwrite DisplayTitle automatically from Wikipedia/SGDB; keep user's workspace title intact.
+                if (!rec.MetadataIsCustom && string.IsNullOrWhiteSpace(rec.DisplayTitle))
+                {
+                    string? fullCandidate = ShouldAdoptCanonicalTitle(cleanRawTitle, wiki.CanonicalTitle)
+                        ? wiki.CanonicalTitle
+                        : (matchedGame is not null && ShouldAdoptCanonicalTitle(cleanRawTitle, matchedGame.Name) ? matchedGame.Name : null);
+                    if (!string.IsNullOrWhiteSpace(fullCandidate))
+                    {
+                        rec.DisplayTitle = fullCandidate.Trim();
+                        metadataUpdated = true;
+                    }
+                }
                 if ((overwriteMetadata || string.IsNullOrWhiteSpace(rec.Summary)) && !string.IsNullOrWhiteSpace(wiki.Summary))
                 {
                     rec.Summary = wiki.Summary;
@@ -619,12 +706,18 @@ public static class SteamGridDbService
                     rec.ReleaseYear = wiki.ReleaseYear;
                     metadataUpdated = true;
                 }
-                if (string.IsNullOrWhiteSpace(rec.WikipediaUrl) && !string.IsNullOrWhiteSpace(wiki.WikipediaUrl))
+                if ((overwriteMetadata || string.IsNullOrWhiteSpace(rec.WikipediaUrl)) && !string.IsNullOrWhiteSpace(wiki.WikipediaUrl))
                 {
                     rec.WikipediaUrl = wiki.WikipediaUrl;
                     metadataUpdated = true;
                 }
             }
+        }
+        else if (!rec.MetadataIsCustom && string.IsNullOrWhiteSpace(rec.DisplayTitle) && matchedGame is not null
+            && ShouldAdoptCanonicalTitle(cleanRawTitle, matchedGame.Name))
+        {
+            rec.DisplayTitle = matchedGame.Name.Trim();
+            metadataUpdated = true;
         }
 
         if (string.IsNullOrWhiteSpace(rec.PlatformLabel))
@@ -796,15 +889,20 @@ public static class SteamGridDbService
         IEnumerable<(string Title, string Snippet)> results,
         string cleanTitle,
         string platform)
+        => RankWikipediaPages(results, cleanTitle, platform).FirstOrDefault();
+
+    internal static List<string> RankWikipediaPages(
+        IEnumerable<(string Title, string Snippet)> results,
+        string cleanTitle,
+        string platform)
     {
-        if (string.IsNullOrWhiteSpace(cleanTitle)) return null;
+        if (string.IsNullOrWhiteSpace(cleanTitle)) return [];
 
         List<List<string>> queryVariants = BuildWikiQueryTokenVariants(cleanTitle);
-        if (queryVariants.Count == 0) return null;
+        if (queryVariants.Count == 0) return [];
 
         string normPlat = (platform ?? "").Trim().ToLowerInvariant();
-        string? bestTitle = null;
-        int bestScore = int.MinValue;
+        var scored = new List<(string Title, int Score)>();
 
         foreach ((string title, string snippet) in results)
         {
@@ -829,14 +927,13 @@ public static class SteamGridDbService
             if (HasPreferredPlatformHint(lowerTitle, snippet, normPlat)) score += 60;
             if (lowerTitle.Contains("video game", StringComparison.Ordinal)) score += 35;
 
-            if (score > bestScore)
-            {
-                bestScore = score;
-                bestTitle = title;
-            }
+            scored.Add((title, score));
         }
 
-        return bestTitle;
+        return scored
+            .OrderByDescending(x => x.Score)
+            .Select(x => x.Title)
+            .ToList();
     }
 
     private static List<List<string>> BuildWikiQueryTokenVariants(string cleanTitle)
@@ -867,17 +964,162 @@ public static class SteamGridDbService
                 continue;
             }
 
-            if (qTokens.All(qt => coreTokens.Contains(qt, StringComparer.Ordinal)))
+            if (StartsWithTokens(coreTokens, qTokens, out int extra) && extra >= 1 && extra <= 5)
             {
-                int extra = coreTokens.Count - qTokens.Count;
-                if (extra >= 0 && extra <= 2)
+                string firstExtra = coreTokens[qTokens.Count];
+                bool queryEndedWithMarker = SequelMarkerTokens.Contains(qTokens[^1]);
+                if (!SequelMarkerTokens.Contains(firstExtra) || queryEndedWithMarker)
                 {
-                    best = Math.Max(best, 300 - (extra * 80));
+                    best = Math.Max(best, 420 - (extra * 15));
+                }
+                continue;
+            }
+
+            if (coreTokens.Count > 1
+                && LeadingArticleTokens.Contains(coreTokens[0])
+                && !LeadingArticleTokens.Contains(qTokens[0]))
+            {
+                List<string> strippedCore = coreTokens.Skip(1).ToList();
+                if (strippedCore.Count == qTokens.Count && string.Equals(string.Join(" ", strippedCore), joinedQ, StringComparison.Ordinal))
+                {
+                    best = Math.Max(best, 470);
+                }
+                else if (StartsWithTokens(strippedCore, qTokens, out int strippedExtra) && strippedExtra is >= 1 and <= 5)
+                {
+                    string firstExtra = strippedCore[qTokens.Count];
+                    bool queryEndedWithMarker = SequelMarkerTokens.Contains(qTokens[^1]);
+                    if (!SequelMarkerTokens.Contains(firstExtra) || queryEndedWithMarker)
+                    {
+                        best = Math.Max(best, 390 - (strippedExtra * 15));
+                    }
                 }
             }
         }
 
         return best;
+    }
+
+    private static bool StartsWithTokens(List<string> full, List<string> prefix, out int extraCount)
+    {
+        extraCount = full.Count - prefix.Count;
+        if (full.Count < prefix.Count) return false;
+        for (int i = 0; i < prefix.Count; i++)
+        {
+            if (!string.Equals(full[i], prefix[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    internal static bool ShouldAdoptCanonicalTitle(string? cleanRawTitle, string? canonicalTitle)
+    {
+        if (string.IsNullOrWhiteSpace(cleanRawTitle) || string.IsNullOrWhiteSpace(canonicalTitle))
+        {
+            return false;
+        }
+
+        string cleanTrim = cleanRawTitle.Trim();
+        string candTrim = canonicalTitle.Trim();
+        if (candTrim.Length > 96) return false;
+
+        List<string> rawTokens = TokenizeTitle(cleanTrim);
+        List<string> candTokens = TokenizeTitle(candTrim);
+        if (rawTokens.Count == 0 || candTokens.Count < rawTokens.Count) return false;
+
+        if (candTokens.Count == rawTokens.Count && StartsWithTokens(candTokens, rawTokens, out _))
+        {
+            return !string.Equals(cleanTrim, candTrim, StringComparison.Ordinal);
+        }
+
+        if (StartsWithTokens(candTokens, rawTokens, out int extra) && extra is >= 1 and <= 6)
+        {
+            string firstExtra = candTokens[rawTokens.Count];
+            bool queryEndedWithMarker = SequelMarkerTokens.Contains(rawTokens[^1]);
+            if (SequelMarkerTokens.Contains(firstExtra) && !queryEndedWithMarker)
+            {
+                return false;
+            }
+
+            if (candTrim.StartsWith(cleanTrim, StringComparison.OrdinalIgnoreCase))
+            {
+                char next = candTrim[cleanTrim.Length];
+                return next is ':' or '-' or '—' or ' ';
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static bool IsCompatiblePlatformAndYear(
+        string platform,
+        string? summaryExtract,
+        IReadOnlyList<string> wikidataPlatformQids,
+        string? releaseYear)
+    {
+        string normPlat = (platform ?? "").Trim().ToLowerInvariant();
+        string lowerExtract = (summaryExtract ?? "").ToLowerInvariant();
+
+        bool summaryConfirmsTarget = normPlat switch
+        {
+            PlatformIds.Ps2 => lowerExtract.Contains("playstation 2", StringComparison.Ordinal) || lowerExtract.Contains("ps2", StringComparison.Ordinal),
+            PlatformIds.N64 => lowerExtract.Contains("nintendo 64", StringComparison.Ordinal) || lowerExtract.Contains("n64", StringComparison.Ordinal),
+            PlatformIds.Ps1 => Ps1ExtractRegex.IsMatch(lowerExtract),
+            PlatformIds.Pc => lowerExtract.Contains("microsoft windows", StringComparison.Ordinal)
+                              || lowerExtract.Contains("windows", StringComparison.Ordinal)
+                              || lowerExtract.Contains("ms-dos", StringComparison.Ordinal)
+                              || lowerExtract.Contains("personal computer", StringComparison.Ordinal),
+            _ => true
+        };
+
+        if (wikidataPlatformQids.Count > 0)
+        {
+            string[] expectedQids = normPlat switch
+            {
+                PlatformIds.Ps2 => ["Q10680"],
+                PlatformIds.N64 => ["Q184839"],
+                PlatformIds.Ps1 => ["Q10677"],
+                PlatformIds.Pc => ["Q1406", "Q16338", "Q170434", "Q388", "Q14116"],
+                _ => []
+            };
+            if (expectedQids.Length > 0)
+            {
+                bool qidMatches = wikidataPlatformQids.Any(q => expectedQids.Contains(q, StringComparer.OrdinalIgnoreCase));
+                if (!qidMatches && !summaryConfirmsTarget)
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (!summaryConfirmsTarget
+            && int.TryParse((releaseYear ?? "").Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int yr))
+        {
+            bool plausibleYear = normPlat switch
+            {
+                PlatformIds.Ps2 => yr is >= 1999 and <= 2015,
+                PlatformIds.N64 => yr is >= 1995 and <= 2004,
+                PlatformIds.Ps1 => yr is >= 1994 and <= 2007,
+                _ => true
+            };
+            if (!plausibleYear)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string? ExtractDeveloperFromSummary(string extract)
+    {
+        Match m = DeveloperExtractRegex.Match(extract);
+        if (!m.Success) return null;
+        string studio = m.Groups[1].Value.Trim(' ', ',', '.');
+        return studio.Length >= 2 && studio.Length <= 45 ? studio : null;
     }
 
     private static bool IsWrongPlatformParenthetical(string lowerTitle, string normPlat)
@@ -1015,14 +1257,14 @@ public static class SteamGridDbService
         return items;
     }
 
-    private static async Task<(string? Developer, string? Publisher, string? Genre, string? ReleaseDate, string? ReleaseYear)>
+    private static async Task<(string? Developer, string? Publisher, string? Genre, string? ReleaseDate, string? ReleaseYear, List<string> PlatformQids)>
         FetchWikidataFactsAsync(string qid, CancellationToken ct)
     {
         try
         {
             string entityUrl = $"https://www.wikidata.org/wiki/Special:EntityData/{Uri.EscapeDataString(qid)}.json";
             using HttpResponseMessage resp = await Http.GetAsync(entityUrl, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return (null, null, null, null, null);
+            if (!resp.IsSuccessStatusCode) return (null, null, null, null, null, []);
 
             await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             using JsonDocument doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
@@ -1031,12 +1273,13 @@ public static class SteamGridDbService
                 || !entitiesEl.TryGetProperty(qid, out JsonElement qEl)
                 || !qEl.TryGetProperty("claims", out JsonElement claimsEl))
             {
-                return (null, null, null, null, null);
+                return (null, null, null, null, null, []);
             }
 
             List<string> devIds = ExtractEntityIds(claimsEl, "P178", 3);
             List<string> pubIds = ExtractEntityIds(claimsEl, "P123", 3);
             List<string> genreIds = ExtractEntityIds(claimsEl, "P136", 4);
+            List<string> platformQids = ExtractEntityIds(claimsEl, "P400", 12);
             (string? releaseDate, string? releaseYear) = ExtractEarliestReleaseDate(claimsEl, "P577");
 
             HashSet<string> allIds = [.. devIds, .. pubIds, .. genreIds];
@@ -1047,7 +1290,7 @@ public static class SteamGridDbService
             string? developer = JoinResolved(devIds, labels);
             string? publisher = JoinResolved(pubIds, labels);
             string? genre = JoinResolved(genreIds, labels);
-            return (developer, publisher, genre, releaseDate, releaseYear);
+            return (developer, publisher, genre, releaseDate, releaseYear, platformQids);
         }
         catch (OperationCanceledException)
         {
@@ -1055,7 +1298,7 @@ public static class SteamGridDbService
         }
         catch
         {
-            return (null, null, null, null, null);
+            return (null, null, null, null, null, []);
         }
     }
 
@@ -1260,6 +1503,45 @@ public static class SteamGridDbService
         if (!string.Equals(goodBh, "Body Harvest", StringComparison.Ordinal))
         {
             throw new InvalidOperationException($"PickBestWikipediaPage failed on Body Harvest: '{goodBh}'.");
+        }
+
+        string? goodMerc = PickBestWikipediaPage(
+            [
+                ("MechWarrior 2: Mercenaries", "1996 mech simulation game developed by Activision for Microsoft Windows"),
+                ("Mercenaries 2: World in Flames", "2008 action-adventure video game for PlayStation 2"),
+                ("Mercenaries: Playground of Destruction", "2005 third-person shooter video game developed by Pandemic Studios for PlayStation 2")
+            ],
+            "Mercenaries",
+            PlatformIds.Ps2);
+        if (!string.Equals(goodMerc, "Mercenaries: Playground of Destruction", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"PickBestWikipediaPage failed on PS2 Mercenaries: '{goodMerc}'.");
+        }
+
+        string? badMidgard = PickBestWikipediaPage(
+            [("Tribes of Midgard", "2021 survival action role-playing video game for PlayStation 5 and Windows")],
+            "Midgard",
+            PlatformIds.Pc);
+        if (badMidgard is not null)
+        {
+            throw new InvalidOperationException($"PickBestWikipediaPage should have rejected '{badMidgard}' for 'Midgard'.");
+        }
+
+        if (IsCompatiblePlatformAndYear(PlatformIds.Ps2, "MechWarrior 2: Mercenaries is a 1996 game for MS-DOS.", ["Q1406", "Q170434"], "1996"))
+        {
+            throw new InvalidOperationException("IsCompatiblePlatformAndYear should reject 1996 PC/DOS game on PS2.");
+        }
+        if (!IsCompatiblePlatformAndYear(PlatformIds.Ps2, "Mercenaries: Playground of Destruction is a 2005 game for PlayStation 2.", ["Q10680"], "2005"))
+        {
+            throw new InvalidOperationException("IsCompatiblePlatformAndYear should accept 2005 PS2 game on PS2.");
+        }
+        if (!ShouldAdoptCanonicalTitle("Mercenaries", "Mercenaries: Playground of Destruction"))
+        {
+            throw new InvalidOperationException("ShouldAdoptCanonicalTitle should adopt subtitle expansion for Mercenaries.");
+        }
+        if (ShouldAdoptCanonicalTitle("007 The World Is Not Enough", "The World Is Not Enough"))
+        {
+            throw new InvalidOperationException("ShouldAdoptCanonicalTitle must not drop '007' prefix.");
         }
 
         string tempRoot = Path.Combine(Path.GetTempPath(), $"golem_meta_test_{Guid.NewGuid():N}");
