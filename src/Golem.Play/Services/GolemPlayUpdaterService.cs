@@ -54,17 +54,8 @@ public sealed class GolemPlayUpdaterService : IDisposable
 
     public static (string? Token, string SourceLabel) GetGitHubTokenInfo()
     {
-        string? gh = Environment.GetEnvironmentVariable("GH_TOKEN");
-        if (!string.IsNullOrWhiteSpace(gh))
-        {
-            return (gh.Trim(), "Detected (GH_TOKEN)");
-        }
-        string? github = Environment.GetEnvironmentVariable("GITHUB_TOKEN");
-        if (!string.IsNullOrWhiteSpace(github))
-        {
-            return (github.Trim(), "Detected (GITHUB_TOKEN)");
-        }
-        return (null, "Not set");
+        var (token, sourceLabel, _) = DeveloperEnvTokenService.GetGitHubTokenInfo();
+        return (token, sourceLabel);
     }
 
     public async Task<UpdateCheckResult> CheckForUpdateAsync(
@@ -253,7 +244,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
             if (releaseDoc is null)
             {
                 string hint = (tagStatus == HttpStatusCode.Unauthorized || tagStatus == HttpStatusCode.Forbidden || string.IsNullOrWhiteSpace(token))
-                    ? "GitHub release unreachable (repo is private and GH_TOKEN is not set or lacks access)."
+                    ? "GitHub release unreachable (repo is private — enable Developer Mode in Settings to set your GitHub API key in OS environment variables)."
                     : "GitHub release not found.";
                 return (null, hint);
             }

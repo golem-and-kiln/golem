@@ -1117,7 +1117,7 @@
                                  FontSize="13.5"
                                  FontWeight="SemiBold"
                                  Foreground="#F4F4F5" />
-                      <TextBlock Text="Captures game stdout/stderr, exit codes, F12 reports, and enables Send Bug Bundle to PC."
+                      <TextBlock Text="Captures game stdout/stderr, exit codes, F12 reports, Send Bug Bundle to PC, and GitHub API key access for private Golem org repos."
                                  FontSize="11.5"
                                  Foreground="#94A3B8"
                                  LineHeight="17"
@@ -1130,6 +1130,86 @@
                                   VerticalAlignment="Center"
                                   IsCheckedChanged="OnDevModeToggled" />
                   </Grid>
+
+                  <!-- Sub-panel (Only visible when Developer Mode == ON): GitHub API Key passed straight to OS env vars -->
+                  <StackPanel x:Name="DevGitHubKeyPanel" IsVisible="False" Spacing="10" Margin="0,0,0,14">
+                    <Border Background="#0D1119"
+                            BorderBrush="#252C3D"
+                            BorderThickness="1"
+                            CornerRadius="9"
+                            Padding="14,12">
+                      <StackPanel Spacing="9">
+                        <Grid ColumnDefinitions="*,Auto">
+                          <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="GitHub API Key (OS Environment)"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F4F4F5" />
+                            <TextBlock x:Name="DevGitHubKeySourceText"
+                                       Text="Passed straight to OS user environment (GOLEM_GITHUB_TOKEN) — never written to Golem settings."
+                                       FontSize="11"
+                                       Foreground="#94A3B8"
+                                       TextWrapping="Wrap" />
+                          </StackPanel>
+                          <Border x:Name="DevGitHubKeyBadge"
+                                  Grid.Column="1"
+                                  Background="#1E293B"
+                                  BorderBrush="#334155"
+                                  BorderThickness="1"
+                                  CornerRadius="999"
+                                  Padding="9,3"
+                                  VerticalAlignment="Center"
+                                  Margin="12,0,0,0">
+                            <TextBlock x:Name="DevGitHubKeyBadgeText"
+                                       Text="NOT SET"
+                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                       FontSize="10.5"
+                                       FontWeight="Bold"
+                                       Foreground="#94A3B8" />
+                          </Border>
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+                          <TextBox x:Name="DevGitHubTokenBox"
+                                   Grid.Column="0"
+                                   Classes="playInput"
+                                   PasswordChar="•"
+                                   Watermark="Paste GitHub PAT (ghp_... or github_pat_...)"
+                                   Margin="0,0,8,0" />
+                          <Button x:Name="DevSaveGitHubKeyBtn"
+                                  Grid.Column="1"
+                                  Classes="primaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="14,5"
+                                  Margin="0,0,8,0"
+                                  Content="Save to OS Env"
+                                  Click="OnSaveDevGitHubKeyClicked" />
+                          <Button x:Name="DevVerifyGitHubKeyBtn"
+                                  Grid.Column="2"
+                                  Classes="secondaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="12,5"
+                                  Content="Verify"
+                                  Click="OnVerifyDevGitHubKeyClicked" />
+                          <Button x:Name="DevClearGitHubKeyBtn"
+                                  Grid.Column="3"
+                                  Classes="secondaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="12,5"
+                                  Margin="8,0,0,0"
+                                  IsVisible="False"
+                                  Content="Clear Key"
+                                  Click="OnClearDevGitHubKeyClicked" />
+                        </Grid>
+
+                        <TextBlock x:Name="DevGitHubKeyFeedbackText"
+                                   IsVisible="False"
+                                   FontSize="11"
+                                   Foreground="#94A3B8"
+                                   TextWrapping="Wrap" />
+                      </StackPanel>
+                    </Border>
+                  </StackPanel>
 
                   <Border Height="1" Background="#222634" />
 
@@ -1332,7 +1412,7 @@
                             Padding="10,4"
                             VerticalAlignment="Center">
                       <TextBlock x:Name="AboutVersionBadgeText"
-                                 Text="v0.1.13-beta"
+                                 Text="v0.1.14-beta"
                                  FontFamily="Cascadia Mono, Consolas, monospace"
                                  FontSize="11"
                                  Foreground="#CBD5E1" />

@@ -3063,6 +3063,7 @@ public partial class MainWindow : Window
         SettingsVersionFooterText.Text = $"Golem Play v{_currentBuild.Version} · build {_currentBuild.BuildId}";
         RefreshPairingUi();
         RefreshWiredLinkUi();
+        UpdateDevModeUi();
     }
 
     private void OnRegisterLinuxAppClicked(object? sender, RoutedEventArgs e)
@@ -3243,6 +3244,14 @@ public partial class MainWindow : Window
     {
         bool on = _storage.Settings.DeveloperMode;
         DevModeBadge.IsVisible = on;
+        if (DevGitHubKeyPanel is not null)
+        {
+            DevGitHubKeyPanel.IsVisible = on;
+            if (on)
+            {
+                RefreshDevGitHubKeyUi();
+            }
+        }
         DetailDevPanel.IsVisible = on && _selectedGame is not null && _activePage == PageDetail;
         if (DetailDevPanel.IsVisible && _selectedGame is not null)
         {
@@ -3254,6 +3263,89 @@ public partial class MainWindow : Window
                 ? ReadTailText(logPath, 8192)
                 : "(port.log has no output yet)";
         }
+    }
+
+    private void RefreshDevGitHubKeyUi()
+    {
+        var (token, sourceLabel, isManaged) = DeveloperEnvTokenService.GetGitHubTokenInfo();
+        bool hasToken = !string.IsNullOrWhiteSpace(token);
+
+        DevGitHubKeyBadge.Background = Brush.Parse(hasToken ? "#132A1F" : "#1E293B");
+        DevGitHubKeyBadge.BorderBrush = Brush.Parse(hasToken ? "#16A34A" : "#334155");
+        DevGitHubKeyBadgeText.Foreground = Brush.Parse(hasToken ? "#86EFAC" : "#94A3B8");
+        DevGitHubKeyBadgeText.Text = hasToken ? "ENV SET" : "NOT SET";
+
+        DevGitHubKeySourceText.Text = hasToken
+            ? $"Active key source: {sourceLabel}. Never stored in Golem files; unlocks private Golem GitHub releases."
+            : "Handed directly to your OS user environment (GOLEM_GITHUB_TOKEN) — never saved inside Golem Play config files.";
+
+        DevVerifyGitHubKeyBtn.IsEnabled = hasToken;
+        DevClearGitHubKeyBtn.IsVisible = isManaged;
+    }
+
+    private async void OnSaveDevGitHubKeyClicked(object? sender, RoutedEventArgs e)
+    {
+        string rawToken = DevGitHubTokenBox.Text ?? "";
+        DevGitHubTokenBox.Text = "";
+
+        DevSaveGitHubKeyBtn.IsEnabled = false;
+        DevVerifyGitHubKeyBtn.IsEnabled = false;
+        DevGitHubKeyFeedbackText.IsVisible = true;
+        DevGitHubKeyFeedbackText.Foreground = Brush.Parse("#94A3B8");
+        DevGitHubKeyFeedbackText.Text = "Handing key off to OS environment variables...";
+
+        try
+        {
+            var (ok, saveMsg) = await DeveloperEnvTokenService.SaveTokenToOsEnvAsync(rawToken);
+            RefreshDevGitHubKeyUi();
+            if (!ok)
+            {
+                DevGitHubKeyFeedbackText.Foreground = Brush.Parse("#F87171");
+                DevGitHubKeyFeedbackText.Text = saveMsg;
+                SetStatus(saveMsg);
+                return;
+            }
+
+            var (verified, verifyMsg) = await DeveloperEnvTokenService.VerifyGitHubAccessAsync(_storage.Settings.UpdateGitHubRepo);
+            DevGitHubKeyFeedbackText.Foreground = Brush.Parse(verified ? "#86EFAC" : "#FCD34D");
+            DevGitHubKeyFeedbackText.Text = verified ? $"{saveMsg} {verifyMsg}" : $"{saveMsg} ({verifyMsg})";
+            SetStatus(verified ? verifyMsg : saveMsg);
+        }
+        finally
+        {
+            DevSaveGitHubKeyBtn.IsEnabled = true;
+            RefreshDevGitHubKeyUi();
+        }
+    }
+
+    private async void OnVerifyDevGitHubKeyClicked(object? sender, RoutedEventArgs e)
+    {
+        DevVerifyGitHubKeyBtn.IsEnabled = false;
+        DevGitHubKeyFeedbackText.IsVisible = true;
+        DevGitHubKeyFeedbackText.Foreground = Brush.Parse("#94A3B8");
+        DevGitHubKeyFeedbackText.Text = "Checking GitHub API access...";
+        try
+        {
+            var (ok, summary) = await DeveloperEnvTokenService.VerifyGitHubAccessAsync(_storage.Settings.UpdateGitHubRepo);
+            DevGitHubKeyFeedbackText.Foreground = Brush.Parse(ok ? "#86EFAC" : "#F87171");
+            DevGitHubKeyFeedbackText.Text = summary;
+            SetStatus(summary);
+        }
+        finally
+        {
+            RefreshDevGitHubKeyUi();
+        }
+    }
+
+    private async void OnClearDevGitHubKeyClicked(object? sender, RoutedEventArgs e)
+    {
+        DevGitHubTokenBox.Text = "";
+        var (ok, msg) = await DeveloperEnvTokenService.ClearTokenFromOsEnvAsync();
+        RefreshDevGitHubKeyUi();
+        DevGitHubKeyFeedbackText.IsVisible = true;
+        DevGitHubKeyFeedbackText.Foreground = Brush.Parse(ok ? "#CBD5E1" : "#F87171");
+        DevGitHubKeyFeedbackText.Text = msg;
+        SetStatus(msg);
     }
 
     private void SetStatus(string message)
@@ -4907,6 +4999,56 @@ public partial class MainWindow : Window
             _storage.Settings.PairedBuildPeerId = savedPairedPeer;
             _storage.Settings.WiredLinkEnabled = savedWiredEnabled;
             Console.WriteLine("[self-test] Wired setup button lifecycle (Catalog Wireless+Wired -> remove Wired -> Settings Connection ENABLED) (OK)");
+
+            bool savedDevMode = _storage.Settings.DeveloperMode;
+            string? savedProcToken = Environment.GetEnvironmentVariable(DeveloperEnvTokenService.PrimaryEnvVarName, EnvironmentVariableTarget.Process);
+            try
+            {
+                DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(null);
+                _storage.Settings.DeveloperMode = false;
+                UpdateDevModeUi();
+                UpdateLayout();
+                Assert(!DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel must stay hidden when Developer Mode is OFF");
+
+                const string syntheticToken = "ghp_selftest_ephemeral_token_000000";
+                _storage.Settings.DeveloperMode = true;
+                DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(syntheticToken);
+                SwitchPage(PageSettings);
+                UpdateDevModeUi();
+                UpdateLayout();
+                SelectSettingsSection(SettingsSecDevice);
+                UpdateLayout();
+
+                Assert(DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel must be visible when Developer Mode is ON");
+                Assert(DevGitHubTokenBox.PasswordChar == '•', "DevGitHubTokenBox must mask input with PasswordChar");
+                Assert(DevSaveGitHubKeyBtn.IsVisible, "DevSaveGitHubKeyBtn must be visible");
+                Assert(Equals(DevGitHubKeyBadgeText.Text, "ENV SET"), $"Expected 'ENV SET', got '{DevGitHubKeyBadgeText.Text}'");
+                Assert(DevClearGitHubKeyBtn.IsVisible, "DevClearGitHubKeyBtn must be visible for GOLEM_GITHUB_TOKEN");
+
+                _storage.SaveSettings(_storage.Settings);
+                if (File.Exists(_storage.PlaySettingsPath))
+                {
+                    string settingsRaw = File.ReadAllText(_storage.PlaySettingsPath);
+                    Assert(!settingsRaw.Contains(syntheticToken, StringComparison.Ordinal), "Token must NEVER be saved inside golem_play_settings.json");
+                }
+
+                if (!string.IsNullOrWhiteSpace(previewBasePath))
+                {
+                    string devPng = Path.GetFullPath(previewBasePath + "_settings_devmode.png");
+                    Directory.CreateDirectory(Path.GetDirectoryName(devPng)!);
+                    using var rtbDev = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+                    rtbDev.Render(this);
+                    rtbDev.Save(devPng);
+                }
+
+                Console.WriteLine("[self-test] Developer Mode GitHub API key OS env handoff (masked input, ENV SET, zero JSON storage) (OK)");
+            }
+            finally
+            {
+                DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(savedProcToken);
+                _storage.Settings.DeveloperMode = savedDevMode;
+                UpdateDevModeUi();
+            }
 
             return true;
         }
