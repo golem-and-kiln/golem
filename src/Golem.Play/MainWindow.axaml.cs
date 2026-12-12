@@ -770,8 +770,6 @@ public partial class MainWindow : Window
 
         ApplyButton("title", SortTitleBtn, SortTitleText, SortTitleArrow);
         ApplyButton("console", SortConsoleBtn, SortConsoleText, SortConsoleArrow);
-        ApplyButton("recent", SortRecentBtn, SortRecentText, SortRecentArrow);
-        ApplyButton("version", SortVersionBtn, SortVersionText, SortVersionArrow);
     }
 
     private static string GetDisplayTitle(InstalledGameState game)
@@ -917,7 +915,7 @@ public partial class MainWindow : Window
             ? Bounds.Width
             : (BrowseScrollViewer.Bounds.Width > 100 ? BrowseScrollViewer.Bounds.Width : Width);
         double innerW = Math.Max(600, toolbarContainerW - (toolbarSidePad * 2.0));
-        double sortW = SortButtonsStack?.Bounds.Width > 50 ? SortButtonsStack.Bounds.Width : 296.0;
+        double sortW = SortButtonsStack?.Bounds.Width > 50 ? SortButtonsStack.Bounds.Width : 156.0;
         double sideW = (innerW - sortW) / 2.0;
         if (LibrarySearchBox is not null)
         {
@@ -6100,7 +6098,7 @@ public partial class MainWindow : Window
                 return (swRect, swRect.X - leftEdge, rightEdge - (swRect.X + swRect.Width));
             }
 
-            var libMeas = MeasureSwitchButton(this, SwitchViewBtn, SortVersionBtn, RefreshLibraryBtn);
+            var libMeas = MeasureSwitchButton(this, SwitchViewBtn, SortConsoleBtn, RefreshLibraryBtn);
             Assert(Math.Abs(libMeas.LeftGap - libMeas.RightGap) <= 2.0,
                 $"SwitchViewBtn not centered on Library: leftGap={libMeas.LeftGap:F2}, rightGap={libMeas.RightGap:F2}");
 
@@ -6126,7 +6124,7 @@ public partial class MainWindow : Window
             Assert(!UniversalBackBtn.IsVisible, "Back button hidden on root Catalog view");
             Assert(Equals(SwitchViewBtn.Content?.ToString(), "Switch to Library"), $"SwitchViewBtn text on Catalog={SwitchViewBtn.Content}");
 
-            var catMeas = MeasureSwitchButton(this, SwitchViewBtn, SortVersionBtn, RefreshLibraryBtn);
+            var catMeas = MeasureSwitchButton(this, SwitchViewBtn, SortConsoleBtn, RefreshLibraryBtn);
             Assert(Math.Abs(libMeas.Btn.X - catMeas.Btn.X) < 0.5
                 && Math.Abs(libMeas.Btn.Y - catMeas.Btn.Y) < 0.5
                 && Math.Abs(libMeas.Btn.Width - catMeas.Btn.Width) < 0.5

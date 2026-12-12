@@ -138,28 +138,6 @@
                 <TextBlock x:Name="SortConsoleArrow" Text="↕" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
               </StackPanel>
             </Button>
-
-            <Button x:Name="SortRecentBtn"
-                    Classes="filterBtn"
-                    Tag="recent"
-                    ToolTip.Tip="Sort by Recently Played"
-                    Click="OnLibrarySortButtonClicked">
-              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                <TextBlock x:Name="SortRecentText" Text="Recent" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                <TextBlock x:Name="SortRecentArrow" Text="↕" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-
-            <Button x:Name="SortVersionBtn"
-                    Classes="filterBtn"
-                    Tag="version"
-                    ToolTip.Tip="Sort by Version / Updates"
-                    Click="OnLibrarySortButtonClicked">
-              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                <TextBlock x:Name="SortVersionText" Text="Version" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                <TextBlock x:Name="SortVersionArrow" Text="↕" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
           </StackPanel>
 
           <Grid Grid.Column="2"
