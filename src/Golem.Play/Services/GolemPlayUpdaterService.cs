@@ -1,9 +1,12 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Golem.Sync;
+using Microsoft.Win32.SafeHandles;
 
 namespace Golem.Play.Services;
 
@@ -32,6 +35,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
     private readonly HttpClient _apiHttp;
     private readonly HttpClient _plainHttp;
     private readonly HttpClient _noRedirectAuthHttp;
+    private readonly HttpClient _rangeHttp;
 
     public GolemPlayUpdaterService()
     {
@@ -39,7 +43,13 @@ public sealed class GolemPlayUpdaterService : IDisposable
         _apiHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
         _apiHttp.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
 
-        _plainHttp = new HttpClient { Timeout = TimeSpan.FromMinutes(15) };
+        var plainHandler = new SocketsHttpHandler
+        {
+            MaxConnectionsPerServer = 16,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            AutomaticDecompression = DecompressionMethods.All
+        };
+        _plainHttp = new HttpClient(plainHandler) { Timeout = TimeSpan.FromMinutes(15) };
         _plainHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
 
         var noRedirectHandler = new HttpClientHandler
@@ -49,6 +59,21 @@ public sealed class GolemPlayUpdaterService : IDisposable
         };
         _noRedirectAuthHttp = new HttpClient(noRedirectHandler) { Timeout = TimeSpan.FromMinutes(5) };
         _noRedirectAuthHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
+
+        var rangeHandler = new SocketsHttpHandler
+        {
+            MaxConnectionsPerServer = 16,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            AutomaticDecompression = DecompressionMethods.None,
+            AllowAutoRedirect = true
+        };
+        _rangeHttp = new HttpClient(rangeHandler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+            DefaultRequestVersion = HttpVersion.Version11,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact
+        };
+        _rangeHttp.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay-Updater/1.0");
     }
 
     public async Task<UpdateCheckResult> CheckForUpdateAsync(
@@ -422,13 +447,35 @@ public sealed class GolemPlayUpdaterService : IDisposable
     private async Task DownloadAssetToFileAsync(
         string url,
         bool requiresGitHubAuth,
+        bool isLanSource,
         string destPath,
         string displayName,
         long expectedSize,
         IProgress<TransferProgress>? progress,
+        Action<TransferProgress, double>? onThrottledProgress,
         CancellationToken ct,
         string? lanAuthToken = null)
     {
+        string? parent = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+
+        if (!isLanSource)
+        {
+            bool parallelOk = await TryDownloadParallelRangesAsync(
+                url,
+                requiresGitHubAuth,
+                destPath,
+                displayName,
+                expectedSize,
+                progress,
+                onThrottledProgress,
+                ct).ConfigureAwait(false);
+            if (parallelOk)
+            {
+                return;
+            }
+        }
+
         HttpResponseMessage? initialResp = null;
         HttpResponseMessage finalResp;
 
@@ -452,50 +499,311 @@ public sealed class GolemPlayUpdaterService : IDisposable
         }
         else
         {
-            using var lanReq = new HttpRequestMessage(HttpMethod.Get, url);
-            if (!string.IsNullOrWhiteSpace(lanAuthToken))
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (isLanSource && !string.IsNullOrWhiteSpace(lanAuthToken))
             {
-                lanReq.Headers.TryAddWithoutValidation("X-Golem-Pair-Token", lanAuthToken.Trim());
+                req.Headers.TryAddWithoutValidation("X-Golem-Pair-Token", lanAuthToken.Trim());
             }
-            finalResp = await _plainHttp.SendAsync(lanReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            finalResp = await _plainHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         }
 
         using (finalResp)
         {
             finalResp.EnsureSuccessStatusCode();
             long total = finalResp.Content.Headers.ContentLength ?? expectedSize;
-            string? parent = Path.GetDirectoryName(destPath);
-            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
 
             await using Stream src = await finalResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             await using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
             byte[] buffer = new byte[128 * 1024];
             long done = 0;
+            var sw = Stopwatch.StartNew();
+            long lastReportMs = -150;
+            long lastReportBytes = 0;
+            double smoothedBps = 0;
             int read;
             while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
                 await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 done += read;
-                long reportedTotal = total > 0 ? total : Math.Max(done + (512 * 1024), 60L * 1024 * 1024);
-                progress?.Report(new TransferProgress
+                long nowMs = sw.ElapsedMilliseconds;
+                if (nowMs - lastReportMs >= 150)
                 {
-                    Operation = "Downloading Update",
-                    FileName = displayName,
-                    BytesTransferred = done,
-                    TotalBytes = reportedTotal
-                });
+                    double dtSec = Math.Max(0.001, (nowMs - lastReportMs) / 1000.0);
+                    double instBps = lastReportMs < 0
+                        ? (done / Math.Max(0.05, sw.Elapsed.TotalSeconds))
+                        : ((done - lastReportBytes) / dtSec);
+                    smoothedBps = smoothedBps <= 0 ? instBps : (smoothedBps * 0.65 + instBps * 0.35);
+                    lastReportMs = nowMs;
+                    lastReportBytes = done;
+
+                    long reportedTotal = total > 0 ? total : Math.Max(done + (512 * 1024), 60L * 1024 * 1024);
+                    var tp = new TransferProgress
+                    {
+                        Operation = "Downloading Update",
+                        FileName = displayName,
+                        BytesTransferred = done,
+                        TotalBytes = reportedTotal
+                    };
+                    progress?.Report(tp);
+                    onThrottledProgress?.Invoke(tp, smoothedBps);
+                }
             }
-            if (total <= 0 && done > 0)
+            if (done > 0)
             {
-                progress?.Report(new TransferProgress
+                double avgBps = done / Math.Max(0.001, sw.Elapsed.TotalSeconds);
+                var finalTp = new TransferProgress
                 {
                     Operation = "Downloading Update",
                     FileName = displayName,
                     BytesTransferred = done,
-                    TotalBytes = done
-                });
+                    TotalBytes = total > 0 ? total : done
+                };
+                progress?.Report(finalTp);
+                onThrottledProgress?.Invoke(finalTp, smoothedBps > 0 ? smoothedBps : avgBps);
             }
             await fs.FlushAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<(string? CdnUrl, long TotalLength)> ResolveRangeEndpointAsync(
+        string url,
+        bool requiresGitHubAuth,
+        long expectedSize,
+        CancellationToken ct)
+    {
+        string targetUrl = url;
+        if (requiresGitHubAuth)
+        {
+            using var authReq = new HttpRequestMessage(HttpMethod.Get, url);
+            authReq.Headers.Accept.ParseAdd("application/octet-stream");
+            using HttpResponseMessage authResp = await _noRedirectAuthHttp.SendAsync(authReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (IsRedirectStatus(authResp.StatusCode) && authResp.Headers.Location is Uri redirectUri)
+            {
+                targetUrl = redirectUri.IsAbsoluteUri ? redirectUri.ToString() : new Uri(new Uri(url), redirectUri).ToString();
+            }
+        }
+
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probeCts.CancelAfter(TimeSpan.FromSeconds(15));
+
+        using var probeReq = new HttpRequestMessage(HttpMethod.Get, targetUrl)
+        {
+            Version = HttpVersion.Version11,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact
+        };
+        probeReq.Headers.Range = new RangeHeaderValue(0, 0);
+
+        using HttpResponseMessage probeResp = await _rangeHttp.SendAsync(probeReq, HttpCompletionOption.ResponseHeadersRead, probeCts.Token).ConfigureAwait(false);
+        string resolvedUrl = probeResp.RequestMessage?.RequestUri?.AbsoluteUri ?? targetUrl;
+
+        if (probeResp.StatusCode != HttpStatusCode.PartialContent && !string.Equals(resolvedUrl, targetUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            using var reProbeReq = new HttpRequestMessage(HttpMethod.Get, resolvedUrl)
+            {
+                Version = HttpVersion.Version11,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact
+            };
+            reProbeReq.Headers.Range = new RangeHeaderValue(0, 0);
+            using HttpResponseMessage reProbeResp = await _rangeHttp.SendAsync(reProbeReq, HttpCompletionOption.ResponseHeadersRead, probeCts.Token).ConfigureAwait(false);
+            if (reProbeResp.StatusCode != HttpStatusCode.PartialContent)
+            {
+                return (null, 0);
+            }
+            long len2 = reProbeResp.Content.Headers.ContentRange?.Length ?? expectedSize;
+            return (reProbeResp.RequestMessage?.RequestUri?.AbsoluteUri ?? resolvedUrl, len2);
+        }
+
+        if (probeResp.StatusCode != HttpStatusCode.PartialContent)
+        {
+            return (null, 0);
+        }
+
+        long totalLength = probeResp.Content.Headers.ContentRange?.Length ?? expectedSize;
+        return (resolvedUrl, totalLength);
+    }
+
+    private async Task<bool> TryDownloadParallelRangesAsync(
+        string url,
+        bool requiresGitHubAuth,
+        string destPath,
+        string displayName,
+        long expectedSize,
+        IProgress<TransferProgress>? progress,
+        Action<TransferProgress, double>? onThrottledProgress,
+        CancellationToken ct)
+    {
+        const long minParallelBytes = 4L * 1024 * 1024;
+        const long chunkSize = 2L * 1024 * 1024;
+        const int maxWorkers = 8;
+
+        try
+        {
+            var (cdnUrl, totalLength) = await ResolveRangeEndpointAsync(url, requiresGitHubAuth, expectedSize, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(cdnUrl) || totalLength < minParallelBytes)
+            {
+                return false;
+            }
+
+            var queue = new ConcurrentQueue<(long Start, long End)>();
+            for (long start = 0; start < totalLength; start += chunkSize)
+            {
+                long end = Math.Min(totalLength - 1, start + chunkSize - 1);
+                queue.Enqueue((start, end));
+            }
+
+            int workerCount = Math.Min(maxWorkers, queue.Count);
+            long totalDone = 0;
+            var sw = Stopwatch.StartNew();
+            object reportLock = new();
+            long lastReportMs = -150;
+            long lastReportBytes = 0;
+            double smoothedBps = 0;
+            string activeCdnUrl = cdnUrl;
+
+            void MaybeReport(bool force = false)
+            {
+                long doneSnapshot = Interlocked.Read(ref totalDone);
+                lock (reportLock)
+                {
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (!force && (nowMs - lastReportMs) < 150)
+                    {
+                        return;
+                    }
+                    double dtSec = Math.Max(0.001, (nowMs - lastReportMs) / 1000.0);
+                    double instBps = lastReportMs < 0
+                        ? (doneSnapshot / Math.Max(0.05, sw.Elapsed.TotalSeconds))
+                        : Math.Max(0.0, (doneSnapshot - lastReportBytes) / dtSec);
+                    smoothedBps = smoothedBps <= 0 ? instBps : (smoothedBps * 0.65 + instBps * 0.35);
+                    lastReportMs = nowMs;
+                    lastReportBytes = doneSnapshot;
+
+                    var tp = new TransferProgress
+                    {
+                        Operation = "Downloading Update",
+                        FileName = displayName,
+                        BytesTransferred = Math.Clamp(doneSnapshot, 0, totalLength),
+                        TotalBytes = totalLength
+                    };
+                    progress?.Report(tp);
+                    onThrottledProgress?.Invoke(tp, smoothedBps);
+                }
+            }
+
+            using SafeFileHandle fileHandle = File.OpenHandle(
+                destPath,
+                FileMode.Create,
+                FileAccess.Write,
+                FileShare.None,
+                FileOptions.Asynchronous,
+                preallocationSize: totalLength);
+            RandomAccess.SetLength(fileHandle, totalLength);
+
+            Task[] workers = Enumerable.Range(0, workerCount).Select(_ => Task.Run(async () =>
+            {
+                byte[] buffer = new byte[64 * 1024];
+                while (queue.TryDequeue(out var range))
+                {
+                    long expectedBytes = (range.End - range.Start) + 1;
+                    Exception? lastErr = null;
+                    bool chunkDone = false;
+
+                    for (int attempt = 1; attempt <= 3 && !chunkDone; attempt++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        long chunkWritten = 0;
+                        try
+                        {
+                            using var chunkReq = new HttpRequestMessage(HttpMethod.Get, activeCdnUrl)
+                            {
+                                Version = HttpVersion.Version11,
+                                VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                            };
+                            chunkReq.Headers.Range = new RangeHeaderValue(range.Start, range.End);
+
+                            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            connectCts.CancelAfter(TimeSpan.FromSeconds(25));
+                            using HttpResponseMessage resp = await _rangeHttp.SendAsync(chunkReq, HttpCompletionOption.ResponseHeadersRead, connectCts.Token).ConfigureAwait(false);
+
+                            if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Gone)
+                            {
+                                var (refreshedUrl, refreshedLen) = await ResolveRangeEndpointAsync(url, requiresGitHubAuth, expectedSize, ct).ConfigureAwait(false);
+                                if (!string.IsNullOrWhiteSpace(refreshedUrl) && refreshedLen == totalLength)
+                                {
+                                    activeCdnUrl = refreshedUrl;
+                                }
+                                throw new HttpRequestException($"Signed CDN URL expired (HTTP {(int)resp.StatusCode}).");
+                            }
+
+                            if (resp.StatusCode != HttpStatusCode.PartialContent)
+                            {
+                                throw new HttpRequestException($"Expected HTTP 206 Partial Content for range {range.Start}-{range.End}, got HTTP {(int)resp.StatusCode}.");
+                            }
+
+                            await using Stream stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                            long offset = range.Start;
+                            while (chunkWritten < expectedBytes)
+                            {
+                                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                                readCts.CancelAfter(TimeSpan.FromSeconds(30));
+                                int read = await stream.ReadAsync(buffer, readCts.Token).ConfigureAwait(false);
+                                if (read == 0)
+                                {
+                                    break;
+                                }
+                                int toWrite = (int)Math.Min(read, expectedBytes - chunkWritten);
+                                await RandomAccess.WriteAsync(fileHandle, buffer.AsMemory(0, toWrite), offset, ct).ConfigureAwait(false);
+                                offset += toWrite;
+                                chunkWritten += toWrite;
+                                Interlocked.Add(ref totalDone, toWrite);
+                                MaybeReport();
+                            }
+
+                            if (chunkWritten != expectedBytes)
+                            {
+                                throw new IOException($"Short read on range {range.Start}-{range.End}: {chunkWritten}/{expectedBytes} bytes.");
+                            }
+
+                            chunkDone = true;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            if (chunkWritten > 0)
+                            {
+                                Interlocked.Add(ref totalDone, -chunkWritten);
+                            }
+                            lastErr = ex;
+                            if (attempt < 3)
+                            {
+                                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), ct).ConfigureAwait(false);
+                            }
+                        }
+                    }
+
+                    if (!chunkDone)
+                    {
+                        throw lastErr ?? new IOException($"Failed to download range {range.Start}-{range.End}.");
+                    }
+                }
+            }, ct)).ToArray();
+
+            await Task.WhenAll(workers).ConfigureAwait(false);
+            MaybeReport(force: true);
+            return Interlocked.Read(ref totalDone) == totalLength;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            try { if (File.Exists(destPath)) File.Delete(destPath); } catch { }
+            throw;
+        }
+        catch
+        {
+            try { if (File.Exists(destPath)) File.Delete(destPath); } catch { }
+            return false;
         }
     }
 
@@ -537,20 +845,21 @@ public sealed class GolemPlayUpdaterService : IDisposable
             onStatus?.Invoke(dlMsg);
             onPhaseProgress?.Invoke(dlMsg, 2.0);
 
-            var scaledDlProgress = new Progress<TransferProgress>(p =>
-            {
-                progress?.Report(p);
-                double pct = Math.Clamp(p.Percentage * 0.75, 0.0, 75.0);
-                onPhaseProgress?.Invoke($"Downloading v{candidate.Manifest.Version}: {p.Percentage:0}%", pct);
-            });
-
+            bool isLanSource = string.Equals(candidate.Source, "LAN", StringComparison.OrdinalIgnoreCase);
             await DownloadAssetToFileAsync(
                 candidate.DownloadUrl,
                 candidate.RequiresGitHubAuth,
+                isLanSource,
                 archivePath,
                 safeAsset,
                 candidate.ExpectedSizeBytes,
-                scaledDlProgress,
+                progress,
+                (p, bytesPerSec) =>
+                {
+                    double pct = Math.Clamp(p.Percentage * 0.75, 0.0, 75.0);
+                    string speedSuffix = bytesPerSec > 1024 ? $" ({FormatSpeed(bytesPerSec)})" : "";
+                    onPhaseProgress?.Invoke($"Downloading v{candidate.Manifest.Version}: {p.Percentage:0}%{speedSuffix}", pct);
+                },
                 ct,
                 lanAuthToken).ConfigureAwait(false);
 
@@ -914,10 +1223,24 @@ Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
     private static string EscapePsSingleQuoted(string value) => value.Replace("'", "''");
     private static string EscapeShSingleQuoted(string value) => value.Replace("'", "'\"'\"'");
 
+    private static string FormatSpeed(double bytesPerSec)
+    {
+        if (bytesPerSec >= 1024.0 * 1024.0)
+        {
+            return $"{bytesPerSec / (1024.0 * 1024.0):0.0} MB/s";
+        }
+        if (bytesPerSec >= 1024.0)
+        {
+            return $"{bytesPerSec / 1024.0:0} KB/s";
+        }
+        return $"{bytesPerSec:0} B/s";
+    }
+
     public void Dispose()
     {
         _apiHttp.Dispose();
         _plainHttp.Dispose();
         _noRedirectAuthHttp.Dispose();
+        _rangeHttp.Dispose();
     }
 }
