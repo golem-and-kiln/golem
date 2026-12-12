@@ -200,14 +200,33 @@ public partial class MainWindow : Window
 
             _discovery.PeersChanged += () => Dispatcher.UIThread.Post(() =>
             {
+                if (IsDevMode && IsWirelessMode && IsLatchedToBuild && _discovery is not null)
+                {
+                    string pairedPeerId = _storage.Settings.PairedBuildPeerId.Trim();
+                    PeerAnnouncement? livePaired = _discovery.GetPeers().FirstOrDefault(p =>
+                        string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)
+                        && !p.IsDirectWired
+                        && string.Equals(p.PeerId, pairedPeerId, StringComparison.OrdinalIgnoreCase));
+                    if (livePaired is not null && !string.IsNullOrWhiteSpace(livePaired.HostIp))
+                    {
+                        int livePort = livePaired.HttpPort > 0 ? livePaired.HttpPort : GolemSyncDefaults.DefaultBuildPort;
+                        if (!string.Equals(_storage.Settings.PairedBuildHost, livePaired.HostIp.Trim(), StringComparison.OrdinalIgnoreCase)
+                            || _storage.Settings.PairedBuildPort != livePort)
+                        {
+                            _storage.Settings.PairedBuildHost = livePaired.HostIp.Trim();
+                            _storage.Settings.PairedBuildPort = livePort;
+                            _storage.SaveSettings(_storage.Settings);
+                        }
+                    }
+                }
                 UpdatePeersUi();
                 UpdateLanStatusBadge();
                 if (HasActiveDevPcConnection)
                 {
                     _ = SyncMissingArtAndMetaFromBuildAsync();
-                    if (IsBrowsePage(_activePage))
+                    if (_lastWorkingBuildTarget is null && !_catalogViaReversePush)
                     {
-                        _ = LoadCatalogAsync(forceRefresh: _catalog.Count == 0);
+                        _ = LoadCatalogAsync(forceRefresh: true);
                     }
                 }
                 else
@@ -306,38 +325,45 @@ public partial class MainWindow : Window
 
     private bool IsWiredConnected => GetActiveWiredBuildPeer() is not null;
 
+    private async Task ProbeWiredPeersOnceAsync(CancellationToken ct)
+    {
+        List<string> candidates = LanDiscoveryService.GetWiredNeighborIps();
+        if (candidates.Count == 0) return;
+
+        await Task.WhenAll(candidates.Select(async ip =>
+        {
+            if (ct.IsCancellationRequested) return;
+            try
+            {
+                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                probeCts.CancelAfter(TimeSpan.FromMilliseconds(1000));
+                PeerAnnouncement? info = await _client.ProbePeerAsync(ip, GolemSyncDefaults.DefaultBuildPort, probeCts.Token).ConfigureAwait(false);
+                if (info is not null && string.Equals(info.Role, "build", StringComparison.OrdinalIgnoreCase))
+                {
+                    info.HostIp = ip;
+                    if (info.HttpPort <= 0) info.HttpPort = GolemSyncDefaults.DefaultBuildPort;
+                    info.Transport = "wired";
+                    info.LastSeenUtc = DateTime.UtcNow;
+                    _discovery?.InjectOrRefreshPeer(info);
+                }
+            }
+            catch
+            {
+            }
+        })).ConfigureAwait(false);
+    }
+
     private async Task WiredMonitorLoopAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
         try
         {
-            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            do
             {
                 bool wiredAllowed = IsDevMode && IsWiredMode && IsWiredLinkConfigured;
                 if (wiredAllowed)
                 {
-                    List<string> candidates = LanDiscoveryService.GetWiredNeighborIps();
-                    foreach (string ip in candidates)
-                    {
-                        if (ct.IsCancellationRequested) break;
-                        try
-                        {
-                            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                            probeCts.CancelAfter(TimeSpan.FromMilliseconds(1200));
-                            PeerAnnouncement? info = await _client.ProbePeerAsync(ip, GolemSyncDefaults.DefaultBuildPort, probeCts.Token).ConfigureAwait(false);
-                            if (info is not null && string.Equals(info.Role, "build", StringComparison.OrdinalIgnoreCase))
-                            {
-                                info.HostIp = ip;
-                                if (info.HttpPort <= 0) info.HttpPort = GolemSyncDefaults.DefaultBuildPort;
-                                info.Transport = "wired";
-                                info.LastSeenUtc = DateTime.UtcNow;
-                                _discovery?.InjectOrRefreshPeer(info);
-                            }
-                        }
-                        catch
-                        {
-                        }
-                    }
+                    await ProbeWiredPeersOnceAsync(ct).ConfigureAwait(false);
                 }
 
                 bool pushExpired = _wiredPushBuildTarget is not null && (DateTime.UtcNow - _lastWiredPushUtc) >= TimeSpan.FromSeconds(35);
@@ -367,6 +393,7 @@ public partial class MainWindow : Window
                     }
                 }
             }
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false));
         }
         catch (OperationCanceledException)
         {
@@ -505,6 +532,32 @@ public partial class MainWindow : Window
             await _server.StartAsync();
         }
         _discovery?.Start();
+
+        if (IsDevMode && IsWirelessMode && IsLatchedToBuild && _discovery is not null && !string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildHost))
+        {
+            string pairedHost = _storage.Settings.PairedBuildHost.Trim();
+            int pairedPort = _storage.Settings.PairedBuildPort > 0 ? _storage.Settings.PairedBuildPort : GolemSyncDefaults.DefaultBuildPort;
+            LanDiscoveryService disc = _discovery;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var probeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+                    PeerAnnouncement? info = await _client.ProbePeerAsync(pairedHost, pairedPort, probeCts.Token).ConfigureAwait(false);
+                    if (info is not null && string.Equals(info.Role, "build", StringComparison.OrdinalIgnoreCase) && !_shuttingDown)
+                    {
+                        info.HostIp = pairedHost;
+                        if (info.HttpPort <= 0) info.HttpPort = pairedPort;
+                        if (string.IsNullOrWhiteSpace(info.Transport)) info.Transport = "lan";
+                        info.LastSeenUtc = DateTime.UtcNow;
+                        disc.InjectOrRefreshPeer(info);
+                    }
+                }
+                catch
+                {
+                }
+            });
+        }
 
         UpdateLanStatusBadge();
         SetStatus(_server?.IsRunning == true
@@ -1696,39 +1749,91 @@ public partial class MainWindow : Window
             var attemptErrors = new List<string>();
             bool sawUnauthorized = false;
 
-            foreach (var cand in candidates)
+            if (candidates.Count > 0)
             {
-                if (ct.IsCancellationRequested) break;
-                try
+                var candResults = await Task.WhenAll(candidates.Select(async cand =>
                 {
-                    using var directCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    directCts.CancelAfter(TimeSpan.FromSeconds(4));
-                    lanFetched = await _client.GetBuildCatalogAsync(cand.Host, cand.Port, directCts.Token);
-                    workingTarget = cand;
-                    break;
-                }
-                catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized
-                    || ex.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
-                    || ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
+                    try
+                    {
+                        using var directCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        directCts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                        List<CatalogGameItem> items = await _client.GetBuildCatalogAsync(cand.Host, cand.Port, directCts.Token);
+                        return (Cand: cand, Items: (List<CatalogGameItem>?)items, Unauthorized: false, Err: (string?)null);
+                    }
+                    catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized
+                        || ex.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
+                        || ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return (Cand: cand, Items: (List<CatalogGameItem>?)null, Unauthorized: true, Err: (string?)null);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return (Cand: cand, Items: (List<CatalogGameItem>?)null, Unauthorized: false, Err: (string?)null);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return (Cand: cand, Items: (List<CatalogGameItem>?)null, Unauthorized: false, Err: $"{cand.Host}:{cand.Port} (timed out)");
+                    }
+                    catch (Exception ex)
+                    {
+                        return (Cand: cand, Items: (List<CatalogGameItem>?)null, Unauthorized: false, Err: $"{cand.Host}:{cand.Port} ({ShortCatalogError(ex)})");
+                    }
+                }));
+
+                if (_shuttingDown || ct.IsCancellationRequested) return false;
+
+                foreach (var res in candResults)
                 {
-                    sawUnauthorized = true;
-                    break;
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    return false;
-                }
-                catch (OperationCanceledException)
-                {
-                    attemptErrors.Add($"{cand.Host}:{cand.Port} (timed out)");
-                }
-                catch (Exception ex)
-                {
-                    attemptErrors.Add($"{cand.Host}:{cand.Port} ({ShortCatalogError(ex)})");
+                    if (res.Items is not null)
+                    {
+                        lanFetched = res.Items;
+                        workingTarget = res.Cand;
+                        break;
+                    }
+                    if (res.Unauthorized) sawUnauthorized = true;
+                    if (!string.IsNullOrWhiteSpace(res.Err)) attemptErrors.Add(res.Err);
                 }
             }
 
-            var (ghItems, ghNote) = await ghTask.ConfigureAwait(false);
+            // Render local LAN/Wired catalog immediately without waiting for GitHub API
+            bool artStartedForLan = false;
+            if (lanFetched is not null)
+            {
+                if (IsLatchedToBuild
+                    && !LanDiscoveryService.IsLinkLocalIpv4(workingTarget.Host)
+                    && (!string.Equals(_storage.Settings.PairedBuildHost, workingTarget.Host, StringComparison.OrdinalIgnoreCase)
+                        || _storage.Settings.PairedBuildPort != workingTarget.Port))
+                {
+                    _storage.Settings.PairedBuildHost = workingTarget.Host;
+                    _storage.Settings.PairedBuildPort = workingTarget.Port;
+                    _storage.SaveSettings(_storage.Settings);
+                }
+
+                _lastWorkingBuildTarget = workingTarget;
+                _catalog = MergeCatalogItems(_defaultGitHubCatalog, lanFetched);
+                _catalogNeedsLink = false;
+                _catalogStatusError = null;
+                _catalogLoadedOnce = true;
+                _catalogViaReversePush = false;
+
+                foreach (CatalogGameItem item in _catalog)
+                {
+                    if (item.Metadata is not null)
+                    {
+                        _storage.SaveGameMetadata(item.GameId, item.Metadata);
+                    }
+                }
+
+                SetStatus($"Catalog ready ({_catalog.Count} available from {workingTarget.Label}).");
+                UpdateLanStatusBadge();
+                RenderLibraryCards();
+                RenderDownloadsCards();
+                _ = ReappraiseRomsAsync();
+                artStartedForLan = true;
+                _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
+            }
+
+            var (ghItems, ghNote) = await ghTask;
             if (_shuttingDown || ct.IsCancellationRequested) return false;
 
             _defaultGitHubCatalog = ghItems.ToList();
@@ -1793,7 +1898,7 @@ public partial class MainWindow : Window
             RenderDownloadsCards();
             _ = ReappraiseRomsAsync();
 
-            if (lanFetched is not null)
+            if (lanFetched is not null && !artStartedForLan)
             {
                 _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
             }
@@ -1814,7 +1919,7 @@ public partial class MainWindow : Window
             _catalogViaReversePush = false;
             _catalogLoadedOnce = true;
             _catalogStatusError = ex.Message;
-            SetStatus($"Catalog unavailable ({ex.Message}). Library games remain ready.");
+            SetStatus("Connecting to catalog... Library games remain ready.");
             RenderLibraryCards();
             RenderDownloadsCards();
             return false;
@@ -2122,10 +2227,12 @@ public partial class MainWindow : Window
             else if (!string.IsNullOrWhiteSpace(_catalogStatusError))
             {
                 DownloadsRetryBtn.IsVisible = true;
-                DownloadsEmptyTitleText.Text = devMode ? "Could not load Golem Build catalog" : "Could not load catalog";
+                DownloadsEmptyTitleText.Text = "Connecting...";
                 DownloadsEmptyHintText.Text = devMode
-                    ? $"{_catalogStatusError} — Your installed Library games still work normally."
-                    : "Check your internet connection and tap Retry Catalog.";
+                    ? (wiredMode
+                        ? "Waiting for Golem Build over USB-to-Ethernet — your installed Library games still work normally."
+                        : "Waiting for Golem Build on your local network — your installed Library games still work normally.")
+                    : "Waiting for the Golem catalog — your installed Library games still work normally.";
                 DownloadsEmptyHintText.IsVisible = true;
             }
             else if (devMode && ResolveBuildTarget() is null)
@@ -2140,7 +2247,7 @@ public partial class MainWindow : Window
             else if (!_catalogLoadedOnce || _activeCatalogTask is { IsCompleted: false })
             {
                 DownloadsRetryBtn.IsVisible = false;
-                DownloadsEmptyTitleText.Text = devMode ? "Searching for Golem Build..." : "Loading Golem Catalog...";
+                DownloadsEmptyTitleText.Text = "Connecting...";
                 DownloadsEmptyHintText.Text = devMode ? "Looking for Golem on GitHub / local PC..." : "Checking released projects...";
                 DownloadsEmptyHintText.IsVisible = true;
             }

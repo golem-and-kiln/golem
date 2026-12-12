@@ -244,6 +244,17 @@ public partial class GameDetailWorkspaceView : UserControl
         if (PublishedGithubBadge is not null)
         {
             PublishedGithubBadge.IsVisible = _game.IsPublishedOnGitHub;
+            if (_game.IsPublishedOnGitHub)
+            {
+                bool finished = _game.IsPlayableOnGitHub;
+                PublishedGithubBadge.Background = ParseBrush(finished ? "#422006" : "#064E3B", "#064E3B");
+                PublishedGithubBadge.BorderBrush = ParseBrush(finished ? "#FACC15" : "#10B981", "#10B981");
+                if (PublishedGithubBadgeText is not null)
+                {
+                    PublishedGithubBadgeText.Text = finished ? "★ Finished on GitHub" : "☆ Working on GitHub";
+                    PublishedGithubBadgeText.Foreground = ParseBrush(finished ? "#FEF08A" : "#6EE7B7", "#6EE7B7");
+                }
+            }
         }
 
         var subParts = new List<string>();
@@ -587,6 +598,36 @@ public partial class GameDetailWorkspaceView : UserControl
             PublishedRepoSyncStatusText.Text = string.IsNullOrWhiteSpace(pub.LastSyncedUtc)
                 ? ""
                 : $"Synced {pub.LastSyncedUtc}";
+        }
+
+        if (ToggleFinishedBtn is not null)
+        {
+            bool finished = pub.IsPlayable;
+            ToggleFinishedBtn.Content = finished ? "★ Declared Finished" : "☆ Declare Finished";
+            ToggleFinishedBtn.Background = ParseBrush(finished ? "#854D0E" : "#1A1F2E", "#1A1F2E");
+            ToggleFinishedBtn.BorderBrush = ParseBrush(finished ? "#FACC15" : "#CA8A04", "#CA8A04");
+            ToggleFinishedBtn.Foreground = ParseBrush(finished ? "#FEF9C3" : "#FDE047", "#FDE047");
+            ToolTip.SetTip(
+                ToggleFinishedBtn,
+                finished
+                    ? "Declared Finished (★). Click to switch back to Working (☆)."
+                    : "Declare this GitHub project Finished (fills the gold star ★).");
+        }
+    }
+
+    private void OnTogglePublishedFinishedClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_game?.PublishedRepo is not { } pub) return;
+        bool nextFinished = !pub.IsPlayable;
+        if (PublishedWorkspaceService.SetPublishedFinished(pub, nextFinished))
+        {
+            RenderHeader();
+            PopulatePublishedRepoPanel(sameGame: true);
+            PublishedRepoSyncStatusText.Foreground = ParseBrush(nextFinished ? "#FACC15" : "#6EE7B7", "#6EE7B7");
+            PublishedRepoSyncStatusText.Text = nextFinished
+                ? "★ Declared Finished (solid star)"
+                : "☆ Marked as Working (hollow star)";
+            MetadataChanged?.Invoke();
         }
     }
 

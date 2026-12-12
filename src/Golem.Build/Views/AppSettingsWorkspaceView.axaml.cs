@@ -442,6 +442,10 @@ public partial class AppSettingsWorkspaceView : UserControl
             {
                 RequireConnectionPinToggle.IsChecked = _registry.GetRequireConnectionPin();
             }
+            if (BackupDeviceIpBox is not null)
+            {
+                BackupDeviceIpBox.Text = _registry.GetBackupDeviceIp();
+            }
             var paired = _registry.GetPairedPlayDevices();
             if (PairedDevicesSummaryText is not null)
             {
@@ -627,6 +631,17 @@ public partial class AppSettingsWorkspaceView : UserControl
     {
         _registry.ClearPairedPlayDevices();
         RefreshGolemPlayPairingUi();
+        ShowSavedBadge();
+        SettingsChanged?.Invoke();
+    }
+
+    private void OnSaveBackupDeviceIpClicked(object? sender, RoutedEventArgs e)
+    {
+        _registry.SetBackupDeviceIp(BackupDeviceIpBox?.Text);
+        if (BackupDeviceIpBox is not null)
+        {
+            BackupDeviceIpBox.Text = _registry.GetBackupDeviceIp();
+        }
         ShowSavedBadge();
         SettingsChanged?.Invoke();
     }

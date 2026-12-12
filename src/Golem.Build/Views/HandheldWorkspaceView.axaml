@@ -3,47 +3,8 @@
              x:Class="DecompObserver.Views.HandheldWorkspaceView">
   <Panel>
     <!-- LAYER 1: Devices Hub Grid (Home-style presynced device cards + dotted Add New Device card) -->
-    <Grid x:Name="DevicesHubGrid" RowDefinitions="Auto,*" IsVisible="True">
-      <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
-        <TextBox x:Name="DeviceSearchBox"
-                 Grid.Column="0"
-                 HorizontalAlignment="Left"
-                 Width="320"
-                 MinWidth="180"
-                 MinHeight="30"
-                 Height="30"
-                 FontSize="12"
-                 Padding="10,4"
-                 VerticalAlignment="Center"
-                 VerticalContentAlignment="Center"
-                 Watermark="Search devices…"
-                 Background="#13151D"
-                 Foreground="#F8FAFC"
-                 BorderBrush="#252834"
-                 CornerRadius="7"
-                 TextChanged="OnDeviceSearchChanged" />
-
-        <StackPanel Grid.Column="1"
-                    Orientation="Horizontal"
-                    Spacing="10"
-                    VerticalAlignment="Center">
-          <TextBlock x:Name="DevicesCountText"
-                     Text="0 devices"
-                     FontSize="11.5"
-                     FontWeight="SemiBold"
-                     Foreground="#64748B"
-                     VerticalAlignment="Center" />
-          <Button Classes="secondaryPillBtn"
-                  Content="Refresh LAN"
-                  MinHeight="30"
-                  Height="30"
-                  Padding="12,4"
-                  Click="OnRefreshLanClicked" />
-        </StackPanel>
-      </Grid>
-
-      <ScrollViewer Grid.Row="1"
-                    VerticalScrollBarVisibility="Auto"
+    <Grid x:Name="DevicesHubGrid" IsVisible="True">
+      <ScrollViewer VerticalScrollBarVisibility="Auto"
                     HorizontalScrollBarVisibility="Disabled">
         <WrapPanel x:Name="DeviceCardsWrapPanel"
                    Orientation="Horizontal"
@@ -256,11 +217,33 @@
                        TextWrapping="Wrap" />
           </Grid>
 
-          <TextBlock Text="Open Golem Play on your handheld and press Link Catalog Now to show its 6-digit PIN. Enter a device name and that PIN below."
+          <TextBlock Text="Open Golem Play on your handheld and press Link Catalog Now to show its 6-digit PIN. Enter that PIN and a name for this device below."
                      FontSize="12.5"
                      LineHeight="18"
                      Foreground="#CBD5E1"
                      TextWrapping="Wrap" />
+
+          <StackPanel Spacing="5">
+            <TextBlock Text="6-DIGIT PIN" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" />
+            <TextBox x:Name="LinkDevicePinBox"
+                     Height="44"
+                     MinHeight="44"
+                     MaxLength="7"
+                     Background="#0D0F14"
+                     Foreground="#60A5FA"
+                     BorderBrush="#2E5AA8"
+                     CornerRadius="7"
+                     Padding="12,6"
+                     FontFamily="Cascadia Mono, Consolas, monospace"
+                     FontSize="20"
+                     FontWeight="ExtraBold"
+                     LetterSpacing="3"
+                     HorizontalContentAlignment="Center"
+                     VerticalContentAlignment="Center"
+                     Watermark="000 000"
+                     TextChanged="OnLinkDevicePinTextChanged"
+                     KeyDown="OnLinkDeviceInputKeyDown" />
+          </StackPanel>
 
           <StackPanel Spacing="5">
             <TextBlock Text="DEVICE NAME" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" />
@@ -275,42 +258,6 @@
                      FontSize="13"
                      VerticalContentAlignment="Center"
                      Watermark="e.g. Steam Deck"
-                     KeyDown="OnLinkDeviceInputKeyDown" />
-          </StackPanel>
-
-          <StackPanel Spacing="5">
-            <TextBlock Text="6-DIGIT PIN" FontSize="10.5" FontWeight="Bold" Foreground="#94A3B8" />
-            <TextBox x:Name="LinkDevicePinBox"
-                     Height="44"
-                     MinHeight="44"
-                     MaxLength="6"
-                     Background="#0D0F14"
-                     Foreground="#60A5FA"
-                     BorderBrush="#2E5AA8"
-                     CornerRadius="7"
-                     Padding="12,6"
-                     FontFamily="Cascadia Mono, Consolas, monospace"
-                     FontSize="20"
-                     FontWeight="ExtraBold"
-                     HorizontalContentAlignment="Center"
-                     VerticalContentAlignment="Center"
-                     Watermark="000000"
-                     KeyDown="OnLinkDeviceInputKeyDown" />
-          </StackPanel>
-
-          <StackPanel Spacing="5">
-            <TextBlock Text="DEVICE IP (OPTIONAL — AUTO-DETECTED ON LAN)" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
-            <TextBox x:Name="LinkDeviceManualIpBox"
-                     Height="32"
-                     MinHeight="32"
-                     Background="#0D0F14"
-                     Foreground="#CBD5E1"
-                     BorderBrush="#252834"
-                     CornerRadius="7"
-                     Padding="10,5"
-                     FontSize="12"
-                     VerticalContentAlignment="Center"
-                     Watermark="Leave blank for automatic LAN discovery"
                      KeyDown="OnLinkDeviceInputKeyDown" />
           </StackPanel>
 

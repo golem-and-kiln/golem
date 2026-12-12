@@ -130,22 +130,15 @@ public sealed class UnifiedGameEntry
     {
         get
         {
-            bool isFinished = (IsNativePc && (DecompComplete || HasSourceLeakReference))
-                || (!IsNativePc && DecompComplete && PcPortComplete);
-            if (isFinished)
+            if (IsPlayableOnGitHub)
             {
                 return GameWorkStatus.Finished;
             }
-
-            bool isWorking = DecompPercent > 0.01
-                || PcPortPercent > 0.01
-                || HasByteMatchReference
-                || HasSourceLeakReference
-                || HasExternalPcPort
-                || CommunityPort is not null
-                || IsPublishedOnGitHub
-                || HasMods;
-            return isWorking ? GameWorkStatus.Working : GameWorkStatus.Untouched;
+            if (IsPublishedOnGitHub)
+            {
+                return GameWorkStatus.Working;
+            }
+            return GameWorkStatus.Untouched;
         }
     }
 

@@ -36,6 +36,7 @@ public sealed class LanDiscoveryService : IDisposable
     private bool _disposed;
 
     public event Action? PeersChanged;
+    public event Action<PeerAnnouncement>? PeerAnnounced;
     public string PeerId => _peerId;
     public string? LastError { get; private set; }
 
@@ -291,6 +292,15 @@ public sealed class LanDiscoveryService : IDisposable
     private async Task BroadcastLoopAsync(CancellationToken ct)
     {
         await SendImmediateAnnounceAsync(requestReplies: true).ConfigureAwait(false);
+        try
+        {
+            await Task.Delay(400, ct).ConfigureAwait(false);
+            await SendImmediateAnnounceAsync(requestReplies: true).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
         try
         {
@@ -364,6 +374,8 @@ public sealed class LanDiscoveryService : IDisposable
 
                 if (incoming.Announce)
                 {
+                    PeerAnnounced?.Invoke(incoming);
+                    _ = SendUnicastReplyAsync(remoteAddr, incoming.IsDirectWired);
                     _ = SendImmediateAnnounceAsync(requestReplies: false);
                 }
             }
@@ -378,6 +390,28 @@ public sealed class LanDiscoveryService : IDisposable
             catch
             {
             }
+        }
+    }
+
+    private async Task SendUnicastReplyAsync(IPAddress remoteAddr, bool isDirectWired)
+    {
+        UdpClient? client = _udpClient;
+        if (client is null || _disposed || IPAddress.IsLoopback(remoteAddr)) return;
+
+        try
+        {
+            string remoteIp = remoteAddr.ToString();
+            string localIp = GetLocalIpForPeer(remoteIp);
+            PeerAnnouncement reply = BuildLocalAnnouncement(
+                announce: false,
+                hostIp: localIp,
+                transport: isDirectWired ? "wired" : "lan");
+            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(reply, GolemSyncDefaults.CompactJsonOptions));
+            var targetEp = new IPEndPoint(remoteAddr, GolemSyncDefaults.DiscoveryPort);
+            await client.SendAsync(bytes, bytes.Length, targetEp).ConfigureAwait(false);
+        }
+        catch
+        {
         }
     }
 

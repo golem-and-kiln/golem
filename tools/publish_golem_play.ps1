@@ -1,8 +1,8 @@
 ﻿param(
-    [string]$Version = "0.1.23",
+    [string]$Version = "0.1.24",
     [string]$Tag = "golem-play-v0.1.0-beta",
     [string]$Repo = "sheeshfr-mods/golem",
-    [string]$Notes = "Public default sheeshfr-mods catalog (filtered strictly to *-golem game repos), Wireless vs. Wired (USB-to-Ethernet) Developer connection mode with clean catalog clearing on toggle, centered 2:3 vertical cover art (Lutris/IGDB/Steam/SteamGridDB), plus zero-Konsole Steam Deck installer and read-only ROM auto-pairing.",
+    [string]$Notes = "Instant LAN/Wired discovery & catalog sync (fixes 20s startup delay, unicast UDP replies, immediate LAN render before GitHub, paired direct probe), 'Connecting...' catalog status text, plus Golem Build device card polish, Working/Finished star sorting, and 000 000 PIN entry.",
     [switch]$Upload
 )
 

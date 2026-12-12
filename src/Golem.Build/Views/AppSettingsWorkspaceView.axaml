@@ -469,12 +469,49 @@
                            FontSize="13.5"
                            FontWeight="SemiBold"
                            Foreground="#F4F4F5" />
-                <TextBlock Text="Open Downloads on Golem Play and click Link Catalog Now to reveal its 6-digit PIN. Then open the Handheld tab in Golem, click Link Device, enter a device name, and type that PIN."
+                <TextBlock Text="Open Catalog on Golem Play and press Link Catalog Now to reveal its 6-digit PIN. Then open the Handheld tab in Golem, click Add New Device, enter that 6-digit PIN, and give the device a name."
                            FontSize="11.5"
                            Foreground="#94A3B8"
                            LineHeight="17"
                            TextWrapping="Wrap" />
               </StackPanel>
+
+              <Border Height="1" Background="#222634" />
+
+              <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                  <TextBlock Text="Backup Device IP (Developer Fallback)"
+                             FontSize="13.5"
+                             FontWeight="SemiBold"
+                             Foreground="#F4F4F5" />
+                  <TextBlock Text="Optional manual handheld IP used when adding a device if automatic LAN discovery is blocked. Leave blank for automatic LAN discovery."
+                             FontSize="11.5"
+                             Foreground="#94A3B8"
+                             LineHeight="17"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                  <TextBox x:Name="BackupDeviceIpBox"
+                           Width="190"
+                           Watermark="e.g. 192.168.1.50"
+                           Background="#0D0F14"
+                           Foreground="#F8FAFC"
+                           BorderBrush="#272A35"
+                           CornerRadius="6"
+                           FontSize="12"
+                           Padding="9,5"
+                           MinHeight="30"
+                           VerticalAlignment="Center" />
+                  <Button x:Name="SaveBackupDeviceIpBtn"
+                          Classes="secondaryPillBtn"
+                          Content="Save"
+                          MinHeight="30"
+                          Padding="12,5"
+                          FontSize="11.5"
+                          VerticalAlignment="Center"
+                          Click="OnSaveBackupDeviceIpClicked" />
+                </StackPanel>
+              </Grid>
 
               <Border Height="1" Background="#222634" />
 

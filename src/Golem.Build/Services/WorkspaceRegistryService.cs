@@ -841,6 +841,22 @@ public sealed class WorkspaceRegistryService
         }
     }
 
+    public string GetBackupDeviceIp()
+        => (LoadConfigReadOnly().HandheldSync?.ManualTargetHost ?? "").Trim();
+
+    public void SetBackupDeviceIp(string? host)
+    {
+        string clean = (host ?? "").Trim();
+        lock (_syncPinLock)
+        {
+            GolemWorkspaceConfig cfg = LoadConfig();
+            cfg.HandheldSync ??= new HandheldSyncSettings();
+            if (string.Equals(cfg.HandheldSync.ManualTargetHost, clean, StringComparison.Ordinal)) return;
+            cfg.HandheldSync.ManualTargetHost = clean;
+            SaveConfig(cfg);
+        }
+    }
+
     public IReadOnlyList<PairedPeerRecord> GetPairedPlayDevices()
     {
         lock (_syncPinLock)

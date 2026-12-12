@@ -49,6 +49,7 @@ public sealed class GolemBuildSyncService : IDisposable
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _peerArtSent = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _handledRequestIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _wiredProbeMissCount = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTime> _lastPairedProbeUtc = new(StringComparer.OrdinalIgnoreCase);
     private List<ResolvedProjectRecord> _projects = [];
     private List<UnifiedGameEntry> _unifiedGames = [];
     private List<CatalogGameItem>? _cachedCatalog;
@@ -99,6 +100,15 @@ public sealed class GolemBuildSyncService : IDisposable
         {
             SignalReverseSyncWake();
             PeersChanged?.Invoke();
+        };
+        _discovery.PeerAnnounced += peer =>
+        {
+            if (string.Equals(peer.Role, "play", StringComparison.OrdinalIgnoreCase))
+            {
+                string peerKey = string.IsNullOrWhiteSpace(peer.PeerId) ? $"{peer.HostIp}:{peer.HttpPort}" : peer.PeerId;
+                _peerCatalogState.TryRemove(peerKey, out _);
+                SignalReverseSyncWake();
+            }
         };
         _server.ActivityLog += msg => ActivityLog?.Invoke(msg);
         _server.SaveSynced += resp => SaveSynced?.Invoke(resp);
@@ -915,14 +925,14 @@ public sealed class GolemBuildSyncService : IDisposable
 
         if (candidates.Count == 0) return;
 
-        var probedSuccessIps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string ip in candidates)
+        var probedSuccessIps = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        await Task.WhenAll(candidates.Select(async ip =>
         {
-            if (ct.IsCancellationRequested) break;
+            if (ct.IsCancellationRequested) return;
             try
             {
                 using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                probeCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                probeCts.CancelAfter(TimeSpan.FromMilliseconds(1000));
                 PeerAnnouncement? info = await _client.ProbePeerAsync(ip, GolemSyncDefaults.DefaultPlayPort, probeCts.Token).ConfigureAwait(false);
                 if (info is not null && string.Equals(info.Role, "play", StringComparison.OrdinalIgnoreCase))
                 {
@@ -931,18 +941,18 @@ public sealed class GolemBuildSyncService : IDisposable
                     info.Transport = "wired";
                     info.LastSeenUtc = DateTime.UtcNow;
                     _wiredProbeMissCount.TryRemove(info.PeerId, out _);
-                    probedSuccessIps.Add(ip);
+                    probedSuccessIps[ip] = 0;
                     _discovery.InjectOrRefreshPeer(info);
                 }
             }
             catch
             {
             }
-        }
+        })).ConfigureAwait(false);
 
         foreach (PeerAnnouncement existingWired in GetDirectWiredPlayPeers())
         {
-            if (probedSuccessIps.Contains(existingWired.HostIp)) continue;
+            if (probedSuccessIps.ContainsKey(existingWired.HostIp)) continue;
             int misses = _wiredProbeMissCount.AddOrUpdate(existingWired.PeerId, 1, (_, prev) => prev + 1);
             if (misses >= 2)
             {
@@ -952,9 +962,64 @@ public sealed class GolemBuildSyncService : IDisposable
         }
     }
 
+    private async Task ProbeOfflinePairedDevicesAsync(CancellationToken ct)
+    {
+        IReadOnlyList<PairedPeerRecord> pairedDevices = _registry.GetPairedPlayDevices();
+        if (pairedDevices.Count == 0) return;
+
+        var livePeerIds = new HashSet<string>(
+            _discovery.GetPeers().Select(p => p.PeerId).Where(id => !string.IsNullOrWhiteSpace(id)),
+            StringComparer.OrdinalIgnoreCase);
+
+        DateTime now = DateTime.UtcNow;
+        var probes = new List<(string Ip, int Port)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (PairedPeerRecord dev in pairedDevices)
+        {
+            if (string.IsNullOrWhiteSpace(dev.LastIp) || livePeerIds.Contains(dev.PeerId)) continue;
+            string ip = dev.LastIp.Trim();
+            int port = dev.LastPort > 0 ? dev.LastPort : GolemSyncDefaults.DefaultPlayPort;
+            string key = $"{ip}:{port}";
+            if (!seen.Add(key)) continue;
+            if (_lastPairedProbeUtc.TryGetValue(key, out DateTime lastProbe) && (now - lastProbe) < TimeSpan.FromSeconds(4))
+            {
+                continue;
+            }
+            _lastPairedProbeUtc[key] = now;
+            probes.Add((ip, port));
+        }
+
+        if (probes.Count == 0) return;
+
+        await Task.WhenAll(probes.Select(async target =>
+        {
+            if (ct.IsCancellationRequested) return;
+            try
+            {
+                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                probeCts.CancelAfter(TimeSpan.FromMilliseconds(800));
+                PeerAnnouncement? info = await _client.ProbePeerAsync(target.Ip, target.Port, probeCts.Token).ConfigureAwait(false);
+                if (info is not null && string.Equals(info.Role, "play", StringComparison.OrdinalIgnoreCase))
+                {
+                    info.HostIp = target.Ip;
+                    if (info.HttpPort <= 0) info.HttpPort = target.Port;
+                    if (string.IsNullOrWhiteSpace(info.Transport)) info.Transport = LanDiscoveryService.IsLinkLocalIpv4(target.Ip) ? "wired" : "lan";
+                    info.LastSeenUtc = DateTime.UtcNow;
+                    _discovery.InjectOrRefreshPeer(info);
+                }
+            }
+            catch
+            {
+            }
+        })).ConfigureAwait(false);
+    }
+
     private async Task ReverseSyncTickAsync(CancellationToken ct)
     {
-        await ProbeWiredNeighborsAsync(ct).ConfigureAwait(false);
+        await Task.WhenAll(
+            ProbeWiredNeighborsAsync(ct),
+            ProbeOfflinePairedDevicesAsync(ct)).ConfigureAwait(false);
 
         IReadOnlyList<PeerAnnouncement> playPeers = GetPlayPeers();
         if (playPeers.Count == 0) return;
@@ -982,7 +1047,7 @@ public sealed class GolemBuildSyncService : IDisposable
             {
                 bool needPush = !_peerCatalogState.TryGetValue(peerKey, out var state)
                     || !string.Equals(state.CatalogSig, catalogSig, StringComparison.Ordinal)
-                    || (DateTime.UtcNow - state.LastPushUtc) > TimeSpan.FromSeconds(25);
+                    || (DateTime.UtcNow - state.LastPushUtc) > TimeSpan.FromSeconds(12);
 
                 if (needPush)
                 {

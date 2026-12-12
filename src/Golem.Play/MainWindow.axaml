@@ -308,7 +308,7 @@
                       IsVisible="False">
                 <StackPanel Spacing="12" HorizontalAlignment="Center" MaxWidth="520">
                   <TextBlock x:Name="DownloadsEmptyTitleText"
-                             Text="Searching for Golem Build..."
+                             Text="Connecting..."
                              FontSize="18"
                              FontWeight="Bold"
                              Foreground="#F8FAFC"

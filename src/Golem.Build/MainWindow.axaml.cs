@@ -684,6 +684,13 @@ public partial class MainWindow : Window
                 OpenExistingFolderInExplorer(entry.Mods[0].WorkspaceRoot);
             }
         };
+        LibraryHomeWorkspaceHost.SetFinishedRequested += (entry, isFinished) =>
+        {
+            if (PublishedWorkspaceService.SetPublishedFinished(entry.PublishedRepo, isFinished))
+            {
+                LibraryHomeWorkspaceHost.ForceRefreshCards();
+            }
+        };
 
         GameDetailWorkspaceHost.ActiveTabChanged += tab =>
         {
@@ -814,6 +821,7 @@ public partial class MainWindow : Window
             });
             _buildSyncService.PairingChanged += () => Dispatcher.UIThread.Post(() =>
             {
+                UpdateHandheldPeerBadge();
                 AppSettingsWorkspaceHost.RefreshGolemPlayPairingUi();
             });
             _buildSyncService.BugBundleReceived += _ => Dispatcher.UIThread.Post(() =>
@@ -1179,7 +1187,7 @@ public partial class MainWindow : Window
 
     private void UpdateHandheldPeerBadge()
     {
-        int count = _buildSyncService?.GetPlayPeers().Count ?? 0;
+        int count = _workspaceRegistry.GetPairedPlayDevices().Count;
         NavHandheldPeerBadge.IsVisible = count > 0;
         NavHandheldPeerText.Text = count.ToString();
     }
@@ -2568,46 +2576,72 @@ public partial class MainWindow : Window
             if (!LibraryHomeWorkspaceHost.IsSortAscending)
                 throw new InvalidOperationException("LibraryHomeWorkspaceHost PC port sort second click should reverse.");
 
-            // 5th sort button: Working -> Finished (with Untouched always at bottom in both modes)
+            // 5th sort button: Working (hollow star) -> Finished (solid star) -> Untouched (no star, locked at bottom)
+            foreach (UnifiedGameEntry entry in _unifiedGames)
+            {
+                Models.GameWorkStatus expectedStatus = entry.IsPlayableOnGitHub
+                    ? Models.GameWorkStatus.Finished
+                    : (entry.IsPublishedOnGitHub ? Models.GameWorkStatus.Working : Models.GameWorkStatus.Untouched);
+                if (entry.WorkStatus != expectedStatus)
+                {
+                    throw new InvalidOperationException(
+                        $"WorkStatus mismatch for '{entry.DisplayTitle}': expected {expectedStatus}, got {entry.WorkStatus}.");
+                }
+            }
+
+            void AssertStatusPartition(bool expectWorkingFirst, string phaseLabel)
+            {
+                var orderedEntries = LibraryHomeWorkspaceHost.GetRenderedTitles()
+                    .Select(t => _unifiedGames.First(g => string.Equals(g.DisplayTitle, t, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                int stage = 0; // 0=primary star group, 1=secondary star group, 2=unstarred untouched
+                foreach (UnifiedGameEntry entry in orderedEntries)
+                {
+                    Models.GameWorkStatus st = entry.WorkStatus;
+                    if (st == Models.GameWorkStatus.Untouched)
+                    {
+                        if (entry.IsPublishedOnGitHub)
+                        {
+                            throw new InvalidOperationException($"Published game '{entry.DisplayTitle}' was classified Untouched during {phaseLabel}.");
+                        }
+                        stage = 2;
+                        continue;
+                    }
+                    if (!entry.IsPublishedOnGitHub)
+                    {
+                        throw new InvalidOperationException($"Unstarred game '{entry.DisplayTitle}' appeared as {st} during {phaseLabel}.");
+                    }
+                    if (stage == 2)
+                    {
+                        throw new InvalidOperationException($"Unstarred game appeared above starred game '{entry.DisplayTitle}' during {phaseLabel}.");
+                    }
+                    bool isPrimary = expectWorkingFirst
+                        ? st == Models.GameWorkStatus.Working
+                        : st == Models.GameWorkStatus.Finished;
+                    if (isPrimary && stage > 0)
+                    {
+                        throw new InvalidOperationException($"Primary status game '{entry.DisplayTitle}' appeared out of order during {phaseLabel}.");
+                    }
+                    if (!isPrimary)
+                    {
+                        stage = Math.Max(stage, 1);
+                    }
+                }
+            }
+
             LibraryHomeWorkspaceHost.ToggleSortMode("status");
             UpdateLayout();
             TextBlock? statusSortLabel = LibraryHomeWorkspaceHost.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(tb => string.Equals(tb.Name, "SortStatusText", StringComparison.Ordinal));
             if (LibraryHomeWorkspaceHost.ActiveSortMode != "status" || !LibraryHomeWorkspaceHost.IsSortAscending || !string.Equals(statusSortLabel?.Text, "Working", StringComparison.Ordinal))
                 throw new InvalidOperationException($"Status sort click 1 expected mode='status', Working top (label='{statusSortLabel?.Text}').");
-            var renderedWorkingFirst = LibraryHomeWorkspaceHost.GetRenderedTitles()
-                .Select(t => _unifiedGames.First(g => string.Equals(g.DisplayTitle, t, StringComparison.OrdinalIgnoreCase)).WorkStatus)
-                .ToList();
-            int sawFinishedOrUntouchedInWorking = 0;
-            bool sawUntouchedInWorking = false;
-            foreach (var st in renderedWorkingFirst)
-            {
-                if (st == Models.GameWorkStatus.Untouched) sawUntouchedInWorking = true;
-                else if (sawUntouchedInWorking) throw new InvalidOperationException("Untouched game appeared above Working/Finished in Working sort.");
-                if (st == Models.GameWorkStatus.Finished) sawFinishedOrUntouchedInWorking = Math.Max(sawFinishedOrUntouchedInWorking, 1);
-                else if (st == Models.GameWorkStatus.Untouched) sawFinishedOrUntouchedInWorking = 2;
-                else if (st == Models.GameWorkStatus.Working && sawFinishedOrUntouchedInWorking > 0)
-                    throw new InvalidOperationException("Working game appeared below Finished/Untouched in Working sort.");
-            }
+            AssertStatusPartition(expectWorkingFirst: true, "Working sort");
 
             LibraryHomeWorkspaceHost.ToggleSortMode("status");
             UpdateLayout();
             if (LibraryHomeWorkspaceHost.ActiveSortMode != "status" || LibraryHomeWorkspaceHost.IsSortAscending || !string.Equals(statusSortLabel?.Text, "Finished", StringComparison.Ordinal))
                 throw new InvalidOperationException($"Status sort click 2 expected Finished top (label='{statusSortLabel?.Text}').");
-            var renderedFinishedFirst = LibraryHomeWorkspaceHost.GetRenderedTitles()
-                .Select(t => _unifiedGames.First(g => string.Equals(g.DisplayTitle, t, StringComparison.OrdinalIgnoreCase)).WorkStatus)
-                .ToList();
-            int sawWorkingOrUntouchedInFinished = 0;
-            bool sawUntouchedInFinished = false;
-            foreach (var st in renderedFinishedFirst)
-            {
-                if (st == Models.GameWorkStatus.Untouched) sawUntouchedInFinished = true;
-                else if (sawUntouchedInFinished) throw new InvalidOperationException("Untouched game appeared above Finished/Working in Finished sort.");
-                if (st == Models.GameWorkStatus.Working) sawWorkingOrUntouchedInFinished = Math.Max(sawWorkingOrUntouchedInFinished, 1);
-                else if (st == Models.GameWorkStatus.Untouched) sawWorkingOrUntouchedInFinished = 2;
-                else if (st == Models.GameWorkStatus.Finished && sawWorkingOrUntouchedInFinished > 0)
-                    throw new InvalidOperationException("Finished game appeared below Working/Untouched in Finished sort.");
-            }
-            Console.WriteLine("[self-test] Working / Finished sort button (Untouched locked at bottom) (OK)");
+            AssertStatusPartition(expectWorkingFirst: false, "Finished sort");
+            Console.WriteLine("[self-test] Working / Finished sort button (starred contiguous, Untouched locked at bottom) (OK)");
 
             LibraryHomeWorkspaceHost.SetSortMode("title", ascending: true);
             UpdateLayout();
@@ -2807,26 +2841,84 @@ public partial class MainWindow : Window
                     }
                 }
 
-                // Verify solid gold star transitions cleanly when IsPlayable is enabled
+                if (kf4Entry is not null && Directory.Exists(System.IO.Path.Combine(publishedRoot, "kf4ps2-golem")) && !kf4Entry.IsPublishedOnGitHub)
+                {
+                    throw new InvalidOperationException("King's Field IV should match Published/kf4ps2-golem.");
+                }
+
+                // Verify solid gold star transitions cleanly + Working/Finished sort contiguity when IsPlayable is enabled
                 bool prevPlayable = publishedEntries[0].PublishedRepo!.IsPlayable;
-                publishedEntries[0].PublishedRepo!.IsPlayable = true;
-                LibraryHomeWorkspaceHost.ForceRefreshCards();
-                UpdateLayout();
-                Button? toggledBtn = LibraryHomeWorkspaceHost
-                    .GetVisualDescendants()
-                    .OfType<Button>()
-                    .Where(b => b.Classes.Contains("gameCoverCardBtn"))
-                    .FirstOrDefault(b => b.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, publishedEntries[0].DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                Grid? solidBadge = toggledBtn?.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => string.Equals(g.Name, "PublishedStarBadge", StringComparison.Ordinal));
-                var solidPath = solidBadge?.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault(p => string.Equals(p.Name, "PublishedStarIcon", StringComparison.Ordinal));
-                if (solidBadge is null || solidPath is null || !Equals(solidBadge.Tag, "solid-gold-star") || ReferenceEquals(solidPath.Fill, Brushes.Transparent))
+                try
+                {
+                    publishedEntries[0].PublishedRepo!.IsPlayable = true;
+                    LibraryHomeWorkspaceHost.SetSortMode("status", ascending: false);
+                    UpdateLayout();
+                    var finishedTitles = LibraryHomeWorkspaceHost.GetRenderedTitles();
+                    if (!string.Equals(finishedTitles[0], publishedEntries[0].DisplayTitle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException($"Finished sort should place declared-Finished '{publishedEntries[0].DisplayTitle}' first, got '{finishedTitles[0]}'.");
+                    }
+
+                    LibraryHomeWorkspaceHost.SetSortMode("status", ascending: true);
+                    UpdateLayout();
+                    var workingTitles = LibraryHomeWorkspaceHost.GetRenderedTitles();
+                    int finishedIdx = workingTitles.ToList().FindIndex(t => string.Equals(t, publishedEntries[0].DisplayTitle, StringComparison.OrdinalIgnoreCase));
+                    int firstUntouchedIdx = workingTitles.ToList().FindIndex(t => !_unifiedGames.First(g => string.Equals(g.DisplayTitle, t, StringComparison.OrdinalIgnoreCase)).IsPublishedOnGitHub);
+                    if (finishedIdx < 0 || (firstUntouchedIdx >= 0 && finishedIdx > firstUntouchedIdx) || finishedIdx >= publishedEntries.Count)
+                    {
+                        throw new InvalidOperationException($"Working sort placed declared-Finished game at index {finishedIdx} (publishedCount={publishedEntries.Count}, firstUntouched={firstUntouchedIdx}).");
+                    }
+
+                    Button? toggledBtn = LibraryHomeWorkspaceHost
+                        .GetVisualDescendants()
+                        .OfType<Button>()
+                        .Where(b => b.Classes.Contains("gameCoverCardBtn"))
+                        .FirstOrDefault(b => b.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, publishedEntries[0].DisplayTitle, StringComparison.OrdinalIgnoreCase)));
+                    Grid? solidBadge = toggledBtn?.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => string.Equals(g.Name, "PublishedStarBadge", StringComparison.Ordinal));
+                    var solidPath = solidBadge?.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault(p => string.Equals(p.Name, "PublishedStarIcon", StringComparison.Ordinal));
+                    if (solidBadge is null || solidPath is null || !Equals(solidBadge.Tag, "solid-gold-star") || ReferenceEquals(solidPath.Fill, Brushes.Transparent))
+                    {
+                        throw new InvalidOperationException($"Playable published game '{publishedEntries[0].DisplayTitle}' did not render solid gold star.");
+                    }
+                }
+                finally
                 {
                     publishedEntries[0].PublishedRepo!.IsPlayable = prevPlayable;
-                    throw new InvalidOperationException($"Playable published game '{publishedEntries[0].DisplayTitle}' did not render solid gold star.");
+                    LibraryHomeWorkspaceHost.SetSortMode("title", ascending: true);
+                    UpdateLayout();
                 }
-                publishedEntries[0].PublishedRepo!.IsPlayable = prevPlayable;
-                LibraryHomeWorkspaceHost.ForceRefreshCards();
-                UpdateLayout();
+
+                // Verify SetPublishedFinished persists isPlayable to .golem-published.json in an isolated temp folder
+                string tempPubDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"golem_pub_finish_{Guid.NewGuid():N}");
+                try
+                {
+                    Directory.CreateDirectory(tempPubDir);
+                    var tempRepo = new Models.PublishedRepoInfo
+                    {
+                        GameKey = "selftest-game",
+                        RepoName = "selftest-golem",
+                        RepoUrl = "https://github.com/sheeshfr-mods/selftest-golem",
+                        LocalPublishedDir = tempPubDir,
+                        IsPlayable = false
+                    };
+                    if (!PublishedWorkspaceService.SetPublishedFinished(tempRepo, true) || !tempRepo.IsPlayable)
+                    {
+                        throw new InvalidOperationException("SetPublishedFinished(true) failed in isolated folder.");
+                    }
+                    string persistedJson = File.ReadAllText(System.IO.Path.Combine(tempPubDir, PublishedWorkspaceService.ManifestFileName));
+                    if (!persistedJson.Contains("\"isPlayable\": true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException($"SetPublishedFinished did not persist isPlayable=true: {persistedJson}");
+                    }
+                    if (!PublishedWorkspaceService.SetPublishedFinished(tempRepo, false) || tempRepo.IsPlayable)
+                    {
+                        throw new InvalidOperationException("SetPublishedFinished(false) failed to revert in isolated folder.");
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(tempPubDir, recursive: true); } catch { }
+                }
 
                 OpenGameDetail(publishedEntries[0], Views.GameDetailWorkspaceView.TabInfo, pushHistory: false);
                 UpdateLayout();
@@ -3373,7 +3465,70 @@ public partial class MainWindow : Window
         TextBox? pinCodeBox = HandheldWorkspaceHost.FindControl<TextBox>("LinkDevicePinBox");
         if (!HandheldWorkspaceHost.IsAddDeviceModalVisible || pinNameBox is null || pinCodeBox is null)
         {
-            throw new InvalidOperationException("Handheld Add New Device modal failed to open with Device Name + 6-digit PIN inputs.");
+            throw new InvalidOperationException("Handheld Add New Device modal failed to open with 6-digit PIN + Device Name inputs.");
+        }
+        if (HandheldWorkspaceHost.FindControl<TextBox>("LinkDeviceManualIpBox") is not null)
+        {
+            throw new InvalidOperationException("Add New Device modal should no longer contain LinkDeviceManualIpBox.");
+        }
+        if (AppSettingsWorkspaceHost.FindControl<TextBox>("BackupDeviceIpBox") is null)
+        {
+            throw new InvalidOperationException("Settings -> Golem Play missing BackupDeviceIpBox.");
+        }
+        Point? pinOrigin = pinCodeBox.TranslatePoint(new Point(0, 0), HandheldWorkspaceHost);
+        Point? nameOrigin = pinNameBox.TranslatePoint(new Point(0, 0), HandheldWorkspaceHost);
+        if (!pinOrigin.HasValue || !nameOrigin.HasValue || pinOrigin.Value.Y >= nameOrigin.Value.Y)
+        {
+            throw new InvalidOperationException($"Add New Device modal must place 6-digit PIN above Device Name (pinY={pinOrigin?.Y}, nameY={nameOrigin?.Y}).");
+        }
+
+        // Simulate real keystroke-by-keystroke typing of "236125" (catches caret doubling back to "236 251")
+        pinCodeBox.Text = "";
+        pinCodeBox.CaretIndex = 0;
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        foreach (char ch in "236125")
+        {
+            pinCodeBox.RaiseEvent(new Avalonia.Input.TextInputEventArgs
+            {
+                RoutedEvent = Avalonia.Input.InputElement.TextInputEvent,
+                Source = pinCodeBox,
+                Text = ch.ToString()
+            });
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        }
+        if (!string.Equals(pinCodeBox.Text, "236 125", StringComparison.Ordinal) || pinCodeBox.CaretIndex != 7)
+        {
+            throw new InvalidOperationException($"Keystroke PIN typing '236125' regression: text='{pinCodeBox.Text}', caret={pinCodeBox.CaretIndex}.");
+        }
+
+        // Simulate manual space after 3 digits: "236 125"
+        pinCodeBox.Text = "";
+        pinCodeBox.CaretIndex = 0;
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        foreach (char ch in "236 125")
+        {
+            pinCodeBox.RaiseEvent(new Avalonia.Input.TextInputEventArgs
+            {
+                RoutedEvent = Avalonia.Input.InputElement.TextInputEvent,
+                Source = pinCodeBox,
+                Text = ch.ToString()
+            });
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        }
+        if (!string.Equals(pinCodeBox.Text, "236 125", StringComparison.Ordinal) || pinCodeBox.CaretIndex != 7)
+        {
+            throw new InvalidOperationException($"Keystroke PIN typing '236 125' failed: text='{pinCodeBox.Text}', caret={pinCodeBox.CaretIndex}.");
+        }
+
+        // Direct set/paste check
+        pinCodeBox.Text = "499289";
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        UpdateLayout();
+        if (!string.Equals(pinCodeBox.Text, "499 289", StringComparison.Ordinal)
+            || pinCodeBox.MaxLength != 7
+            || !string.Equals(pinCodeBox.Watermark, "000 000", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Add New Device PIN spacing check failed: text='{pinCodeBox.Text}', maxLen={pinCodeBox.MaxLength}, watermark='{pinCodeBox.Watermark}'.");
         }
         HandheldWorkspaceHost.CloseAddDeviceModal();
         UpdateLayout();
@@ -3407,7 +3562,38 @@ public partial class MainWindow : Window
                     FreeSpaceBytes = 128L * 1024 * 1024 * 1024
                 });
                 HandheldWorkspaceHost.Bind(_workspaceRegistry, _buildSyncService, _resolvedProjects);
+                UpdateHandheldPeerBadge();
                 UpdateLayout();
+
+                bool hasPairedDevices = _workspaceRegistry.GetPairedPlayDevices().Count > 0;
+                if (NavHandheldPeerBadge.IsVisible != hasPairedDevices)
+                {
+                    throw new InvalidOperationException($"Handheld sidebar badge should reflect only added/paired devices (paired={hasPairedDevices}, badgeVisible={NavHandheldPeerBadge.IsVisible}, text='{NavHandheldPeerText.Text}').");
+                }
+
+                Button? wiredCardBtn = deviceWrap.Children
+                    .OfType<Button>()
+                    .FirstOrDefault(b => b.Classes.Contains("gameCoverCardBtn"));
+                if (wiredCardBtn is null
+                    || Math.Abs(wiredCardBtn.Height - 257) > 0.1
+                    || Math.Abs(addDeviceCardBtn.Height - 257) > 0.1)
+                {
+                    throw new InvalidOperationException($"Device card height check failed: wired={wiredCardBtn?.Height}, add={addDeviceCardBtn.Height}.");
+                }
+
+                List<TextBlock> wiredCardTextBlocks = wiredCardBtn
+                    .GetVisualDescendants()
+                    .OfType<TextBlock>()
+                    .ToList();
+                TextBlock? titleTb = wiredCardTextBlocks.FirstOrDefault(tb => string.Equals(tb.Text, "Legion Go S", StringComparison.Ordinal));
+                if (titleTb is null || titleTb.TextAlignment != TextAlignment.Center)
+                {
+                    throw new InvalidOperationException($"Device card centered title check failed (alignment={titleTb?.TextAlignment}).");
+                }
+                if (wiredCardTextBlocks.Any(tb => (tb.Text ?? "").Contains("169.254.42.10", StringComparison.Ordinal)))
+                {
+                    throw new InvalidOperationException("Device card should display the device title centered inside the card instead of the IP address.");
+                }
 
                 List<string> hubWithWiredTexts = deviceWrap
                     .GetVisualDescendants()
@@ -3436,7 +3622,14 @@ public partial class MainWindow : Window
             {
                 _buildSyncService.RemovePeerById(testWiredPeerId);
                 HandheldWorkspaceHost.Bind(_workspaceRegistry, _buildSyncService, _resolvedProjects);
+                UpdateHandheldPeerBadge();
                 UpdateLayout();
+
+                bool hasPairedDevices = _workspaceRegistry.GetPairedPlayDevices().Count > 0;
+                if (NavHandheldPeerBadge.IsVisible != hasPairedDevices)
+                {
+                    throw new InvalidOperationException($"Handheld sidebar badge should reflect only added/paired devices (paired={hasPairedDevices}, badgeVisible={NavHandheldPeerBadge.IsVisible}, text='{NavHandheldPeerText.Text}').");
+                }
             }
 
             List<string> hubAfterUnplugTexts = deviceWrap

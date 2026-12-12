@@ -177,7 +177,7 @@
                 MinHeight="30"
                 Height="30"
                 Padding="10,4"
-                ToolTip.Tip="Sort by Working or Finished (Untouched always at bottom)"
+                ToolTip.Tip="Sort by Working (☆) or Finished (★) — unstarred games stay at bottom"
                 Click="OnSortButtonClicked">
           <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
             <TextBlock x:Name="SortStatusText"

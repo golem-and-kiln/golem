@@ -43,8 +43,10 @@ public static class PublishedWorkspaceService
         ["bodyharvest64-golem"] = ["body-harvest", "body-harvest-u"],
         ["cvlod64-golem"] = ["castlevania-legacy-of-darkness", "castlevania-legacy-of-darkness-u"],
         ["kabus22-golem"] = ["kabus-22", "kabus22"],
+        ["kf4ps2-golem"] = ["king-s-field-iv", "kings-field-iv", "king-s-field-4", "kings-field-4", "king-s-field-the-ancient-city"],
         ["mrfhps2-golem"] = ["michigan-report-from-hell", "michigan-report-from-hell-europe-en-fr-es-it"],
-        ["midgard98-golem"] = ["midgard", "midgard-english-v1-0"]
+        ["midgard98-golem"] = ["midgard", "midgard-english-v1-0"],
+        ["sh1ps1-golem"] = ["silent-hill", "silent-hill-usa"]
     };
 
     private static readonly HashSet<string> PcPortSkippedDirs = new(StringComparer.OrdinalIgnoreCase)
@@ -362,6 +364,39 @@ public static class PublishedWorkspaceService
         }
         Directory.Delete(dir, recursive: true);
         Directory.CreateDirectory(dir);
+    }
+
+    public static bool SetPublishedFinished(PublishedRepoInfo? repo, bool isFinished)
+    {
+        if (repo is null || string.IsNullOrWhiteSpace(repo.LocalPublishedDir))
+        {
+            return false;
+        }
+
+        string dir = repo.LocalPublishedDir;
+        if (!Directory.Exists(dir))
+        {
+            return false;
+        }
+
+        PublishedManifestMetadata meta = TryLoadManifest(dir) ?? new PublishedManifestMetadata
+        {
+            GameKey = repo.GameKey,
+            RawTitle = repo.RawTitle,
+            DisplayTitle = repo.DisplayTitle,
+            Platform = repo.Platform,
+            RepoName = repo.RepoName,
+            RepoUrl = NormalizeGitHubWebUrl(repo.RepoUrl),
+            IsFork = repo.IsFork,
+            UpstreamUrl = repo.UpstreamUrl,
+            LastSyncedUtc = repo.LastSyncedUtc
+        };
+        meta.IsPlayable = isFinished;
+
+        string json = JsonSerializer.Serialize(meta, GolemSyncDefaults.JsonOptions);
+        File.WriteAllText(Path.Combine(dir, ManifestFileName), json, new UTF8Encoding(false));
+        repo.IsPlayable = isFinished;
+        return true;
     }
 
     private static PublishedManifestMetadata? TryLoadManifest(string dir)

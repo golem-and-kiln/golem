@@ -18,10 +18,10 @@ namespace DecompObserver.Views;
 
 public partial class HandheldWorkspaceView : UserControl
 {
-    private const double CardWidth = 172;
-    private const double CardHeight = 336;
     private const double CoverWidth = 170;
     private const double CoverHeight = 255;
+    private const double CardWidth = CoverWidth + 2;
+    private const double CardHeight = CoverHeight + 2;
 
     private static readonly Geometry GamepadEmblemGeometry = Geometry.Parse(
         "M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4-3c-.83 0-1.5-.67-1.5-1.5S18.67 9 19.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z");
@@ -46,6 +46,7 @@ public partial class HandheldWorkspaceView : UserControl
     private string? _highlightedGameTitle;
     private bool _loadingRemoteGames;
     private bool _linkingDevice;
+    private bool _formattingPin;
     private bool _busy;
 
     public event Action? ProjectsRefreshRequested;
@@ -147,11 +148,10 @@ public partial class HandheldWorkspaceView : UserControl
     {
         LinkDeviceNameBox.Text = "";
         LinkDevicePinBox.Text = "";
-        LinkDeviceManualIpBox.Text = "";
         LinkDeviceStatusText.IsVisible = false;
         LinkDeviceStatusText.Text = "";
         LinkDeviceModalOverlay.IsVisible = true;
-        Dispatcher.UIThread.Post(() => LinkDeviceNameBox.Focus());
+        Dispatcher.UIThread.Post(() => LinkDevicePinBox.Focus());
     }
 
     public void CloseAddDeviceModal()
@@ -305,45 +305,18 @@ public partial class HandheldWorkspaceView : UserControl
         if (DeviceCardsWrapPanel is null) return;
         DeviceCardsWrapPanel.Children.Clear();
 
-        List<HandheldDeviceItem> allDevices = prebuilt ?? BuildDeviceDisplayList();
-        string query = (DeviceSearchBox?.Text ?? "").Trim();
-        List<HandheldDeviceItem> filtered = allDevices
-            .Where(d => string.IsNullOrEmpty(query)
-                || d.Alias.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || (d.LivePeer?.HostIp.Contains(query, StringComparison.OrdinalIgnoreCase) == true)
-                || (d.Paired?.LastIp.Contains(query, StringComparison.OrdinalIgnoreCase) == true))
+        List<HandheldDeviceItem> ordered = (prebuilt ?? BuildDeviceDisplayList())
             .OrderByDescending(d => d.IsWired)
             .ThenByDescending(d => d.LivePeer is not null)
             .ThenBy(d => d.Alias, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        int wiredCount = allDevices.Count(d => d.IsWired);
-        if (allDevices.Count == 0)
-        {
-            DevicesCountText.Text = "0 devices";
-        }
-        else if (wiredCount == allDevices.Count)
-        {
-            DevicesCountText.Text = $"{wiredCount} wired";
-        }
-        else if (wiredCount > 0)
-        {
-            DevicesCountText.Text = $"{allDevices.Count} devices ({wiredCount} wired)";
-        }
-        else
-        {
-            DevicesCountText.Text = allDevices.Count == 1 ? "1 device" : $"{allDevices.Count} devices";
-        }
-
-        foreach (HandheldDeviceItem dev in filtered)
+        foreach (HandheldDeviceItem dev in ordered)
         {
             DeviceCardsWrapPanel.Children.Add(BuildDeviceCard(dev));
         }
 
-        if (string.IsNullOrEmpty(query) || "Add New Device".Contains(query, StringComparison.OrdinalIgnoreCase))
-        {
-            DeviceCardsWrapPanel.Children.Add(BuildAddNewDeviceCard());
-        }
+        DeviceCardsWrapPanel.Children.Add(BuildAddNewDeviceCard());
     }
 
     private Control BuildDeviceCard(HandheldDeviceItem dev)
@@ -371,10 +344,6 @@ public partial class HandheldWorkspaceView : UserControl
                 ? $"{dev.Paired.LastIp}:{(dev.Paired.LastPort > 0 ? dev.Paired.LastPort : GolemSyncDefaults.DefaultPlayPort)}"
                 : "LAN");
 
-        string subCaption = live is { FreeSpaceBytes: > 0 }
-            ? $"{endpointText} · {SyncPathHelper.FormatBytes(live.FreeSpaceBytes)} free"
-            : endpointText;
-
         var coverContainer = new Grid
         {
             Width = CoverWidth,
@@ -388,7 +357,7 @@ public partial class HandheldWorkspaceView : UserControl
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(14, 24, 14, 14),
-            Spacing = 10,
+            Spacing = 12,
             Children =
             {
                 new Border
@@ -410,12 +379,16 @@ public partial class HandheldWorkspaceView : UserControl
                 },
                 new TextBlock
                 {
-                    Text = subCaption,
-                    FontSize = 10.5,
-                    FontWeight = FontWeight.Medium,
-                    Foreground = Brush.Parse("#94A3B8"),
+                    Text = dev.Alias,
+                    FontSize = 15,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = Brush.Parse("#F8FAFC"),
                     TextAlignment = TextAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxLines = 3,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    LineHeight = 19,
+                    HorizontalAlignment = HorizontalAlignment.Center
                 }
             }
         });
@@ -444,82 +417,9 @@ public partial class HandheldWorkspaceView : UserControl
             }
         });
 
-        var titleText = new TextBlock
-        {
-            Text = dev.Alias,
-            FontSize = 12.5,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = Brush.Parse("#F8FAFC"),
-            TextWrapping = TextWrapping.Wrap,
-            MaxLines = 2,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            LineHeight = 16,
-            MinHeight = 32
-        };
-
-        string statusLabel = isWired ? "wired" : (isOnline ? "online" : "offline");
-        string statusColor = isWired ? "#22D3EE" : (isOnline ? "#64B89A" : "#64748B");
         string gamesLabel = _remoteGamesByPeer.TryGetValue(dev.PeerId, out List<InstalledGameState>? cachedGames)
             ? $"{cachedGames.Count} game{(cachedGames.Count == 1 ? "" : "s")}"
-            : (isWired ? "plugged in" : "open device");
-
-        var line1Slot = new Grid
-        {
-            Width = 150.0,
-            Height = 11.0,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = statusLabel,
-                    FontSize = 9,
-                    FontWeight = FontWeight.Light,
-                    LetterSpacing = 0.8,
-                    LineHeight = 11,
-                    Foreground = Brush.Parse(statusColor),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Center
-                }
-            }
-        };
-
-        var line2Slot = new Grid
-        {
-            Width = 150.0,
-            Height = 11.0,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = gamesLabel,
-                    FontSize = 9,
-                    FontWeight = FontWeight.Light,
-                    LetterSpacing = 0.8,
-                    LineHeight = 11,
-                    Foreground = Brush.Parse("#7899C2"),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    HorizontalAlignment = HorizontalAlignment.Center
-                }
-            }
-        };
-
-        var footerStack = new StackPanel
-        {
-            Spacing = 6,
-            Margin = new Thickness(10, 9, 10, 10),
-            Children =
-            {
-                titleText,
-                new StackPanel
-                {
-                    Spacing = 2,
-                    Margin = new Thickness(0, 2, 0, 0),
-                    Children = { line1Slot, line2Slot }
-                }
-            }
-        };
+            : "";
 
         var surface = new Border
         {
@@ -528,11 +428,7 @@ public partial class HandheldWorkspaceView : UserControl
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(9),
             ClipToBounds = true,
-            Child = new StackPanel
-            {
-                Spacing = 0,
-                Children = { coverContainer, footerStack }
-            }
+            Child = coverContainer
         };
 
         var frame = new Border
@@ -570,7 +466,8 @@ public partial class HandheldWorkspaceView : UserControl
             ContextMenu = menu
         };
         string tipState = isWired ? "Wired Direct Link" : (isOnline ? "Online" : "Offline");
-        ToolTip.SetTip(btn, $"{dev.Alias}\n{tipState} ({endpointText})\nClick to view installed games & sync saves.");
+        string tipExtra = !string.IsNullOrEmpty(gamesLabel) ? $" · {gamesLabel}" : "";
+        ToolTip.SetTip(btn, $"{dev.Alias}\n{tipState} ({endpointText}){tipExtra}\nClick to view installed games & sync saves.");
         btn.Click += (_, _) => OpenDeviceDetail(dev.PeerId);
         return btn;
     }
@@ -738,9 +635,6 @@ public partial class HandheldWorkspaceView : UserControl
             }
         }
     }
-
-    private void OnDeviceSearchChanged(object? sender, TextChangedEventArgs e)
-        => RenderDeviceCards();
 
     private void OnGameFilterChanged(object? sender, RoutedEventArgs e)
         => RenderGamesList();
@@ -1338,6 +1232,42 @@ public partial class HandheldWorkspaceView : UserControl
     private void OnCancelLinkDeviceModalClicked(object? sender, RoutedEventArgs e)
         => CloseAddDeviceModal();
 
+    private void OnLinkDevicePinTextChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (_formattingPin || LinkDevicePinBox is null) return;
+        _formattingPin = true;
+        try
+        {
+            string raw = LinkDevicePinBox.Text ?? "";
+            int oldCaret = Math.Clamp(LinkDevicePinBox.CaretIndex, 0, raw.Length);
+            int digitsBeforeCaret = 0;
+            for (int i = 0; i < oldCaret; i++)
+            {
+                if (char.IsDigit(raw[i])) digitsBeforeCaret++;
+            }
+
+            string digits = new string(raw.Where(char.IsDigit).Take(6).ToArray());
+            if (digits.Length == 3 && string.Equals(raw, digits + " ", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            string formatted = digits.Length > 3 ? $"{digits[..3]} {digits[3..]}" : digits;
+            if (!string.Equals(raw, formatted, StringComparison.Ordinal))
+            {
+                LinkDevicePinBox.Text = formatted;
+                int targetCaret = Math.Clamp(digitsBeforeCaret <= 3 ? digitsBeforeCaret : digitsBeforeCaret + 1, 0, formatted.Length);
+                LinkDevicePinBox.CaretIndex = targetCaret;
+                LinkDevicePinBox.SelectionStart = targetCaret;
+                LinkDevicePinBox.SelectionEnd = targetCaret;
+            }
+        }
+        finally
+        {
+            _formattingPin = false;
+        }
+    }
+
     private void OnLinkDeviceInputKeyDown(object? sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
@@ -1356,21 +1286,21 @@ public partial class HandheldWorkspaceView : UserControl
     {
         if (_linkingDevice || _syncService is null) return;
 
-        string name = (LinkDeviceNameBox.Text ?? "").Trim();
         string pin = new string((LinkDevicePinBox.Text ?? "").Where(char.IsDigit).ToArray());
-        string manualIp = (LinkDeviceManualIpBox.Text ?? "").Trim();
+        string name = (LinkDeviceNameBox.Text ?? "").Trim();
+        string manualIp = (_registry?.GetBackupDeviceIp() ?? "").Trim();
 
-        if (string.IsNullOrWhiteSpace(name))
-        {
-            LinkDeviceStatusText.Foreground = Brush.Parse("#F87171");
-            LinkDeviceStatusText.Text = "Please enter a name for this device (e.g. Steam Deck).";
-            LinkDeviceStatusText.IsVisible = true;
-            return;
-        }
         if (pin.Length != 6)
         {
             LinkDeviceStatusText.Foreground = Brush.Parse("#F87171");
             LinkDeviceStatusText.Text = "Please enter the exact 6-digit PIN displayed on Golem Play.";
+            LinkDeviceStatusText.IsVisible = true;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            LinkDeviceStatusText.Foreground = Brush.Parse("#F87171");
+            LinkDeviceStatusText.Text = "Please enter a name for this device (e.g. Steam Deck).";
             LinkDeviceStatusText.IsVisible = true;
             return;
         }

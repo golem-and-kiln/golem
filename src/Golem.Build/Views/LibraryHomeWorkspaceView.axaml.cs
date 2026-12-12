@@ -36,6 +36,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
     public event Action<UnifiedGameEntry>? ScrapeSingleRequested;
     public event Action<UnifiedGameEntry, string>? CustomCoverUploaded;
     public event Action<UnifiedGameEntry>? OpenLocationRequested;
+    public event Action<UnifiedGameEntry, bool>? SetFinishedRequested;
 
     public int TotalCatalogCount => _catalog.Count;
     public int RenderedCardCount => GameCardsWrapPanel?.Children.Count ?? 0;
@@ -705,8 +706,8 @@ public partial class LibraryHomeWorkspaceView : UserControl
             ToolTip.SetTip(
                 starBadge,
                 playable
-                    ? $"Published on GitHub (Playable · Ready for Public)\n{entry.PublishedRepo!.RepoUrl}"
-                    : $"Published on GitHub (WIP · Private)\n{entry.PublishedRepo!.RepoUrl}");
+                    ? $"Finished · Published on GitHub\n{entry.PublishedRepo!.RepoUrl}\nRight-click card or open Info to mark Working"
+                    : $"Working · Published on GitHub\n{entry.PublishedRepo!.RepoUrl}\nRight-click card or open Info to declare Finished");
             container.Children.Add(starBadge);
         }
 
@@ -752,6 +753,18 @@ public partial class LibraryHomeWorkspaceView : UserControl
         menu.Items.Add(MakeNavItem("Open PC Port", GameDetailWorkspaceView.TabPcPort));
         menu.Items.Add(MakeNavItem("Open Mods", GameDetailWorkspaceView.TabMods));
         menu.Items.Add(new Separator());
+
+        if (entry.IsPublishedOnGitHub)
+        {
+            bool targetFinished = !entry.IsPlayableOnGitHub;
+            var statusToggleItem = new MenuItem
+            {
+                Header = entry.IsPlayableOnGitHub ? "☆ Mark as Working" : "★ Declare Finished"
+            };
+            statusToggleItem.Click += (_, _) => SetFinishedRequested?.Invoke(entry, targetFinished);
+            menu.Items.Add(statusToggleItem);
+            menu.Items.Add(new Separator());
+        }
 
         var scrapeItem = new MenuItem { Header = "Scrape Art & Info" };
         scrapeItem.Click += (_, _) => ScrapeSingleRequested?.Invoke(entry);
@@ -871,7 +884,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
         }
         if (entry.IsPublishedOnGitHub)
         {
-            string pubStatus = entry.IsPlayableOnGitHub ? "Playable · Ready for Public" : "WIP · Private";
+            string pubStatus = entry.IsPlayableOnGitHub ? "Finished ★" : "Working ☆";
             parts.Add($"GitHub: sheeshfr-mods/{entry.PublishedRepo!.RepoName} ({pubStatus})");
             parts.Add($"Unified Folder: Published/{entry.PublishedRepo.RepoName}");
         }
