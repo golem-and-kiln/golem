@@ -3402,10 +3402,16 @@ public partial class MainWindow : Window
             if (!ok && IsDevMode && !HasActiveDevPcConnection)
             {
                 SetStatus($"Not connected to Golem Build — could not check updates ({verDisplay} installed).");
+                ShowPopupModal(
+                    "UNAVAILABLE",
+                    "Could Not Check for Updates",
+                    $"Not connected to Golem Build — could not check updates for {title} ({verDisplay} installed).",
+                    isError: true);
             }
             else
             {
                 SetStatus($"{title} is up to date ({verDisplay}).");
+                ShowNoUpdatesPopup("No Updates Available", $"{title} is already up to date ({verDisplay}).");
             }
         }
     }
@@ -4281,6 +4287,7 @@ public partial class MainWindow : Window
                 InstallProtonUpdateBtn.IsVisible = false;
                 ProtonUpdateStatusText.Text = $"Up to date ({latest.TagName}).";
                 SetStatus($"Proton is up to date ({latest.TagName}).");
+                ShowNoUpdatesPopup("No Updates Available", $"GE-Proton is already up to date ({latest.TagName}).");
                 return;
             }
 
@@ -5666,14 +5673,21 @@ public partial class MainWindow : Window
             _pendingAppUpdate = appUpdateEligible ? appRes : null;
             InstallAppUpdateBtn.IsVisible = appUpdateEligible;
 
+            string curVer = AppVersionInfo.FormatDisplay(_currentBuild.Version);
             if (!appUpdateEligible)
             {
                 AppUpdateStatusText.Text = appRes.Message;
-                SetStatus($"Golem Play is up to date ({AppVersionInfo.FormatDisplay(_currentBuild.Version)}).");
+                SetStatus($"Golem Play is up to date ({curVer}).");
+                if (!isStartupAuto)
+                {
+                    string summary = appRes.Message.StartsWith("Up to date", StringComparison.OrdinalIgnoreCase)
+                        ? $"Golem Play is already up to date ({curVer})."
+                        : $"No updates were found ({curVer}).\n\n{appRes.Message}";
+                    ShowNoUpdatesPopup("No Updates Available", summary);
+                }
                 return;
             }
 
-            string curVer = AppVersionInfo.FormatDisplay(_currentBuild.Version);
             string nextVer = AppVersionInfo.FormatDisplay(_pendingAppUpdate.Manifest!.Version);
             string line = $"• Golem Play ({_pendingAppUpdate!.Source}): {curVer} → {nextVer}";
             AppUpdateStatusText.Text = $"Update available: {nextVer} ({_pendingAppUpdate.Source}).";
@@ -6025,6 +6039,9 @@ public partial class MainWindow : Window
 
     private void ShowUpdateCompletePopup(string title, string summary)
         => ShowPopupModal("COMPLETE", title, summary, isError: false);
+
+    private void ShowNoUpdatesPopup(string title, string summary)
+        => ShowPopupModal("UP TO DATE", title, summary, isError: false);
 
     private void ShowPopupModal(string badge, string title, string summary, bool isError)
     {
@@ -6521,6 +6538,19 @@ public partial class MainWindow : Window
                 $"UpdateGameBtn must remain visible with 'Check for Updates' when up-to-date, got visible={UpdateGameBtn.IsVisible} content='{UpdateGameBtn.Content}'");
             Assert(!(DetailVersionText.Text?.Contains("available", StringComparison.OrdinalIgnoreCase) ?? false),
                 $"DetailVersionText must not show 'available' when up-to-date, got '{DetailVersionText.Text}'");
+
+            ShowNoUpdatesPopup("No Updates Available", "Test Game is already up to date (v1.0.0).");
+            UpdateLayout();
+            Assert(UpdateCompleteOverlay.IsVisible, "No Updates popup must be visible after manual check");
+            Assert(string.Equals(UpdateCompleteBadgeText.Text, "UP TO DATE", StringComparison.Ordinal),
+                $"No Updates popup badge must be 'UP TO DATE', got '{UpdateCompleteBadgeText.Text}'");
+            Assert(string.Equals(UpdateCompleteTitleText.Text, "No Updates Available", StringComparison.Ordinal),
+                $"No Updates popup title mismatch, got '{UpdateCompleteTitleText.Text}'");
+            Assert(string.Equals(UpdateCompleteOkBtn.Content?.ToString(), "Okay", StringComparison.Ordinal),
+                $"No Updates popup button must be 'Okay', got '{UpdateCompleteOkBtn.Content}'");
+            UpdateCompleteOkBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            UpdateLayout();
+            Assert(!UpdateCompleteOverlay.IsVisible, "No Updates popup must close when 'Okay' is clicked");
 
             selftestCat.PortVersion = origCatVer;
             RenderDetailHeader(_selectedGame!);
