@@ -156,7 +156,9 @@ public sealed class GitHubCatalogService : IDisposable
                     new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
                     async (item, tokenCt) =>
                     {
-                        await PopulateLatestReleaseAsync(item, token, tokenCt).ConfigureAwait(false);
+                        await Task.WhenAll(
+                            PopulateLatestReleaseAsync(item, token, tokenCt),
+                            PopulateCatalogManifestAsync(item, token, tokenCt)).ConfigureAwait(false);
                     }).ConfigureAwait(false);
             }
 
@@ -173,6 +175,67 @@ public sealed class GitHubCatalogService : IDisposable
         {
             return ([], hasAuth, $"GitHub catalog error: {ex.Message}");
         }
+    }
+
+    private async Task PopulateCatalogManifestAsync(CatalogGameItem item, string? token, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(item.GitHubRepoFullName)) return;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://api.github.com/repos/{item.GitHubRepoFullName}/contents/golem_catalog.json");
+            req.Headers.Accept.Clear();
+            req.Headers.Accept.ParseAdd("application/vnd.github.raw+json");
+            if (!string.IsNullOrWhiteSpace(token))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+
+            using HttpResponseMessage resp = await _apiHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return;
+
+            string rawJson = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            CatalogMetadataManifest? manifest = JsonSerializer.Deserialize<CatalogMetadataManifest>(
+                rawJson,
+                GolemSyncDefaults.JsonOptions);
+            if (manifest is not null)
+            {
+                ApplyCatalogManifest(item, manifest);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public static void ApplyCatalogManifest(CatalogGameItem item, CatalogMetadataManifest manifest)
+    {
+        if (!string.IsNullOrWhiteSpace(manifest.GameId)) item.GameId = manifest.GameId.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.GameKey)) item.GameKey = manifest.GameKey.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.DisplayTitle))
+        {
+            item.DisplayTitle = manifest.DisplayTitle.Trim();
+            item.Title = item.DisplayTitle;
+        }
+        if (!string.IsNullOrWhiteSpace(manifest.Platform)) item.Platform = manifest.Platform.Trim().ToLowerInvariant();
+
+        item.Metadata ??= new GameMetadataPayload();
+        if (!string.IsNullOrWhiteSpace(manifest.DisplayTitle)) item.Metadata.DisplayTitle = manifest.DisplayTitle.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.PlatformLabel)) item.Metadata.PlatformLabel = manifest.PlatformLabel.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.ReleaseDate)) item.Metadata.ReleaseDate = manifest.ReleaseDate.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.ReleaseYear)) item.Metadata.ReleaseYear = manifest.ReleaseYear.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.Developer)) item.Metadata.Developer = manifest.Developer.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.Publisher)) item.Metadata.Publisher = manifest.Publisher.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.Genre)) item.Metadata.Genre = manifest.Genre.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.Summary)) item.Metadata.Summary = manifest.Summary.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.LibretroSystem)) item.Metadata.LibretroSystem = manifest.LibretroSystem.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.LibretroName)) item.Metadata.LibretroName = manifest.LibretroName.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.WikipediaSlug)) item.Metadata.WikipediaSlug = manifest.WikipediaSlug.Trim();
+        if (manifest.SteamGridDbGameId is int sgdbId && sgdbId > 0) item.Metadata.SteamGridDbGameId = sgdbId;
     }
 
     private async Task PopulateLatestReleaseAsync(CatalogGameItem item, string? token, CancellationToken ct)

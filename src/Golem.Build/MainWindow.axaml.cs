@@ -413,6 +413,7 @@ public partial class MainWindow : Window
             {
                 OpenGameDetail(added, Views.GameDetailWorkspaceView.TabInfo);
                 GameDetailWorkspaceHost.ShowHeaderActionFeedback($"Added as {outcome.KindLabel} ✓ — edit info anytime");
+                _ = AutoScrapeImportedGameAsync(added);
             }
         }
         catch (Exception ex)
@@ -473,6 +474,21 @@ public partial class MainWindow : Window
             string apiKey = _workspaceRegistry.GetSteamGridDbApiKey();
             await SteamGridDbService.ScrapeSingleGameAsync(entry, _metadataService, apiKey, manualScrape: true);
             RebuildUnifiedCatalog(forceCardRebuild: true);
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task AutoScrapeImportedGameAsync(UnifiedGameEntry entry)
+    {
+        if (_isHeadlessOrTest) return;
+        if (!entry.NeedsCoverScrape && !entry.NeedsMetadataScrape) return;
+        try
+        {
+            string apiKey = _workspaceRegistry.GetSteamGridDbApiKey();
+            await SteamGridDbService.ScrapeSingleGameAsync(entry, _metadataService, apiKey, manualScrape: false);
+            await Dispatcher.UIThread.InvokeAsync(() => RebuildUnifiedCatalog(forceCardRebuild: true));
         }
         catch
         {
@@ -2422,6 +2438,17 @@ public partial class MainWindow : Window
 
         SteamGridDbService.RunSelfTest();
         SmartGameIntakeService.RunSelfTest();
+
+        string jfgBoxUrl = Golem.Sync.BoxArtScraperService.BuildLibretroBoxartUrl("Nintendo_-_Nintendo_64", "Jet Force Gemini (USA)");
+        if (!string.Equals(jfgBoxUrl, "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_64/master/Named_Boxarts/Jet%20Force%20Gemini%20%28USA%29.png", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Unexpected Libretro box-art URL: {jfgBoxUrl}");
+        }
+        List<string> armorinesCands = Golem.Sync.BoxArtScraperService.BuildLibretroNameCandidates("Armorines: Project S.W.A.R.M.", "Armorines - Project S.W.A.R.M. (U) [!]", "Armorines - Project S.W.A.R.M. (USA)");
+        if (armorinesCands.Count == 0 || !string.Equals(armorinesCands[0], "Armorines - Project S.W.A.R.M. (USA)", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("BoxArtScraperService should prioritize explicit Libretro name candidate first.");
+        }
 
         SelectWorkspaceView(ViewHome, persist: false);
         UpdateLayout();

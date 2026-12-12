@@ -7,16 +7,18 @@ using System.Text.Json;
 namespace Golem.Play.Services;
 
 /// <summary>
-/// Manages GitHub API keys strictly through OS environment variables (<c>GOLEM_GITHUB_TOKEN</c>,
-/// falling back to <c>GH_TOKEN</c> and <c>GITHUB_TOKEN</c>) so tokens are never written into
-/// Golem configuration files, JSON, or logs.
+/// Manages developer API keys strictly through OS environment variables (<c>GOLEM_GITHUB_TOKEN</c>
+/// and optional <c>GOLEM_STEAMGRIDDB_KEY</c>) so tokens are never written into Golem configuration
+/// files, JSON, or logs.
 /// </summary>
 public static class DeveloperEnvTokenService
 {
     public const string PrimaryEnvVarName = "GOLEM_GITHUB_TOKEN";
+    public const string SteamGridDbEnvVarName = "GOLEM_STEAMGRIDDB_KEY";
 
     private static readonly HttpClient VerifyHttp = CreateVerifyHttpClient();
-    private static readonly string[] EnvVarOrder = [PrimaryEnvVarName, "GH_TOKEN", "GITHUB_TOKEN"];
+    private static readonly string[] GitHubEnvOrder = [PrimaryEnvVarName, "GH_TOKEN", "GITHUB_TOKEN"];
+    private static readonly string[] SgdbEnvOrder = [SteamGridDbEnvVarName, "STEAMGRIDDB_API_KEY"];
 
     private static HttpClient CreateVerifyHttpClient()
     {
@@ -27,88 +29,107 @@ public static class DeveloperEnvTokenService
     }
 
     public static (string? Token, string SourceLabel, bool IsManagedVar) GetGitHubTokenInfo()
+        => ReadManagedOrFallbackEnvVar(PrimaryEnvVarName, GitHubEnvOrder);
+
+    public static (string? Key, string SourceLabel, bool IsManagedVar) GetSteamGridDbKeyInfo()
+        => ReadManagedOrFallbackEnvVar(SteamGridDbEnvVarName, SgdbEnvOrder);
+
+    public static Task<(bool Ok, string Message)> SaveTokenToOsEnvAsync(string? rawToken, CancellationToken ct = default)
+        => SaveOsEnvVarAsync(PrimaryEnvVarName, rawToken, "GitHub Personal Access Token", ct);
+
+    public static Task<(bool Ok, string Message)> ClearTokenFromOsEnvAsync(CancellationToken ct = default)
+        => ClearOsEnvVarAsync(PrimaryEnvVarName, ct);
+
+    public static Task<(bool Ok, string Message)> SaveSteamGridDbKeyToOsEnvAsync(string? rawKey, CancellationToken ct = default)
+        => SaveOsEnvVarAsync(SteamGridDbEnvVarName, rawKey, "SteamGridDB API key", ct);
+
+    public static Task<(bool Ok, string Message)> ClearSteamGridDbKeyFromOsEnvAsync(CancellationToken ct = default)
+        => ClearOsEnvVarAsync(SteamGridDbEnvVarName, ct);
+
+    private static (string? Value, string SourceLabel, bool IsManagedVar) ReadManagedOrFallbackEnvVar(
+        string primaryVar,
+        IReadOnlyList<string> searchOrder)
     {
-        // 1. Check current process environment first (also serves --self-test synthetic tokens).
-        foreach (string name in EnvVarOrder)
+        foreach (string name in searchOrder)
         {
             string? val = Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.Process);
             if (!string.IsNullOrWhiteSpace(val))
             {
                 string trimmed = val.Trim();
-                bool managed = string.Equals(name, PrimaryEnvVarName, StringComparison.Ordinal);
+                bool managed = string.Equals(name, primaryVar, StringComparison.Ordinal);
                 string label = managed
-                    ? (OperatingSystem.IsWindows()
-                        ? $"OS User Env ({PrimaryEnvVarName})"
-                        : $"OS Session Env ({PrimaryEnvVarName})")
+                    ? (OperatingSystem.IsWindows() ? $"OS User Env ({primaryVar})" : $"OS Session Env ({primaryVar})")
                     : $"Inherited Env ({name})";
                 return (trimmed, label, managed);
             }
         }
 
-        // 2. Windows User Environment Variables (persists across launches without Golem files).
         if (OperatingSystem.IsWindows())
         {
-            foreach (string name in EnvVarOrder)
+            foreach (string name in searchOrder)
             {
                 string? val = Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User);
                 if (!string.IsNullOrWhiteSpace(val))
                 {
                     string trimmed = val.Trim();
                     Environment.SetEnvironmentVariable(name, trimmed, EnvironmentVariableTarget.Process);
-                    bool managed = string.Equals(name, PrimaryEnvVarName, StringComparison.Ordinal);
+                    bool managed = string.Equals(name, primaryVar, StringComparison.Ordinal);
                     return (trimmed, $"Windows User Env ({name})", managed);
                 }
             }
         }
         else if (OperatingSystem.IsLinux())
         {
-            // 3. Linux / SteamOS: check systemd --user environment, then ~/.config/environment.d/
-            foreach (string name in EnvVarOrder)
+            foreach (string name in searchOrder)
             {
                 string? systemdVal = TryReadSystemdUserEnvVar(name);
                 if (!string.IsNullOrWhiteSpace(systemdVal))
                 {
                     string trimmed = systemdVal.Trim();
                     Environment.SetEnvironmentVariable(name, trimmed, EnvironmentVariableTarget.Process);
-                    bool managed = string.Equals(name, PrimaryEnvVarName, StringComparison.Ordinal);
+                    bool managed = string.Equals(name, primaryVar, StringComparison.Ordinal);
                     return (trimmed, $"Systemd User Env ({name})", managed);
                 }
             }
 
-            string? envFileVal = TryReadLinuxEnvFileVar(PrimaryEnvVarName);
+            string? envFileVal = TryReadLinuxEnvFileVar(primaryVar);
             if (!string.IsNullOrWhiteSpace(envFileVal))
             {
                 string trimmed = envFileVal.Trim();
-                Environment.SetEnvironmentVariable(PrimaryEnvVarName, trimmed, EnvironmentVariableTarget.Process);
-                return (trimmed, $"Linux environment.d ({PrimaryEnvVarName})", true);
+                Environment.SetEnvironmentVariable(primaryVar, trimmed, EnvironmentVariableTarget.Process);
+                return (trimmed, $"Linux environment.d ({primaryVar})", true);
             }
         }
 
         return (null, "Not set", false);
     }
 
-    public static async Task<(bool Ok, string Message)> SaveTokenToOsEnvAsync(string? rawToken, CancellationToken ct = default)
+    private static async Task<(bool Ok, string Message)> SaveOsEnvVarAsync(
+        string varName,
+        string? rawValue,
+        string friendlyName,
+        CancellationToken ct)
     {
-        string token = (rawToken ?? "").Trim();
-        if (string.IsNullOrEmpty(token))
+        string value = (rawValue ?? "").Trim();
+        if (string.IsNullOrEmpty(value))
         {
-            return (false, "Paste a valid GitHub Personal Access Token first.");
+            return (false, $"Paste a valid {friendlyName} first.");
         }
-        if (token.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
+        if (value.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch)))
         {
-            return (false, "Token cannot contain spaces, newlines, or control characters.");
+            return (false, "Key cannot contain spaces, newlines, or control characters.");
         }
 
-        Environment.SetEnvironmentVariable(PrimaryEnvVarName, token, EnvironmentVariableTarget.Process);
+        Environment.SetEnvironmentVariable(varName, value, EnvironmentVariableTarget.Process);
 
         if (OperatingSystem.IsWindows())
         {
             try
             {
                 await Task.Run(
-                    () => Environment.SetEnvironmentVariable(PrimaryEnvVarName, token, EnvironmentVariableTarget.User),
+                    () => Environment.SetEnvironmentVariable(varName, value, EnvironmentVariableTarget.User),
                     ct).ConfigureAwait(false);
-                return (true, $"Saved to Windows User env ({PrimaryEnvVarName}); zero plain/local storage in Golem.");
+                return (true, $"Saved to Windows User env ({varName}); zero plain/local storage in Golem.");
             }
             catch (Exception ex)
             {
@@ -118,43 +139,43 @@ public static class DeveloperEnvTokenService
 
         if (OperatingSystem.IsLinux())
         {
-            bool systemdOk = await TryRunSystemctlUserAsync(["set-environment", $"{PrimaryEnvVarName}={token}"], ct).ConfigureAwait(false);
-            string confPath = GetLinuxEnvDropInPath();
+            bool systemdOk = await TryRunSystemctlUserAsync(["set-environment", $"{varName}={value}"], ct).ConfigureAwait(false);
+            string confPath = GetLinuxEnvDropInPath(varName);
             try
             {
                 string? dir = Path.GetDirectoryName(confPath);
                 if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-                await File.WriteAllTextAsync(confPath, $"{PrimaryEnvVarName}={token}\n", new UTF8Encoding(false), ct).ConfigureAwait(false);
+                await File.WriteAllTextAsync(confPath, $"{varName}={value}\n", new UTF8Encoding(false), ct).ConfigureAwait(false);
                 File.SetUnixFileMode(confPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 return (
                     true,
                     systemdOk
-                        ? $"Handed off to systemd user env & ~/.config/environment.d ({PrimaryEnvVarName}, mode 0600)."
-                        : $"Written to ~/.config/environment.d ({PrimaryEnvVarName}, mode 0600) & active session.");
+                        ? $"Handed off to systemd user env & ~/.config/environment.d ({varName}, mode 0600)."
+                        : $"Written to ~/.config/environment.d ({varName}, mode 0600) & active session.");
             }
             catch (Exception ex)
             {
                 return systemdOk
-                    ? (true, $"Handed off to systemd user env ({PrimaryEnvVarName}); drop-in write note: {ex.Message}")
+                    ? (true, $"Handed off to systemd user env ({varName}); drop-in write note: {ex.Message}")
                     : (false, $"Failed to persist OS environment variable: {ex.Message}");
             }
         }
 
-        return (true, $"Set {PrimaryEnvVarName} in active OS process environment.");
+        return (true, $"Set {varName} in active OS process environment.");
     }
 
-    public static async Task<(bool Ok, string Message)> ClearTokenFromOsEnvAsync(CancellationToken ct = default)
+    private static async Task<(bool Ok, string Message)> ClearOsEnvVarAsync(string varName, CancellationToken ct)
     {
-        Environment.SetEnvironmentVariable(PrimaryEnvVarName, null, EnvironmentVariableTarget.Process);
+        Environment.SetEnvironmentVariable(varName, null, EnvironmentVariableTarget.Process);
 
         if (OperatingSystem.IsWindows())
         {
             try
             {
                 await Task.Run(
-                    () => Environment.SetEnvironmentVariable(PrimaryEnvVarName, null, EnvironmentVariableTarget.User),
+                    () => Environment.SetEnvironmentVariable(varName, null, EnvironmentVariableTarget.User),
                     ct).ConfigureAwait(false);
-                return (true, $"Removed {PrimaryEnvVarName} from Windows User & active process environment.");
+                return (true, $"Removed {varName} from Windows User & active process environment.");
             }
             catch (Exception ex)
             {
@@ -164,12 +185,12 @@ public static class DeveloperEnvTokenService
 
         if (OperatingSystem.IsLinux())
         {
-            await TryRunSystemctlUserAsync(["unset-environment", PrimaryEnvVarName], ct).ConfigureAwait(false);
-            string confPath = GetLinuxEnvDropInPath();
+            await TryRunSystemctlUserAsync(["unset-environment", varName], ct).ConfigureAwait(false);
+            string confPath = GetLinuxEnvDropInPath(varName);
             try
             {
                 if (File.Exists(confPath)) File.Delete(confPath);
-                return (true, $"Removed {PrimaryEnvVarName} from systemd user env & environment.d.");
+                return (true, $"Removed {varName} from systemd user env & environment.d.");
             }
             catch (Exception ex)
             {
@@ -177,7 +198,7 @@ public static class DeveloperEnvTokenService
             }
         }
 
-        return (true, $"Cleared {PrimaryEnvVarName} from active environment.");
+        return (true, $"Cleared {varName} from active environment.");
     }
 
     public static async Task<(bool Ok, string Summary)> VerifyGitHubAccessAsync(string? repoSlug, CancellationToken ct = default)
@@ -238,17 +259,20 @@ public static class DeveloperEnvTokenService
             string.IsNullOrWhiteSpace(token) ? null : token.Trim(),
             EnvironmentVariableTarget.Process);
 
-    private static string GetLinuxEnvDropInPath()
+    private static string GetLinuxEnvDropInPath(string varName)
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return Path.Combine(home, ".config", "environment.d", "90-golem-developer.conf");
+        string file = string.Equals(varName, SteamGridDbEnvVarName, StringComparison.Ordinal)
+            ? "91-golem-steamgriddb.conf"
+            : "90-golem-developer.conf";
+        return Path.Combine(home, ".config", "environment.d", file);
     }
 
     private static string? TryReadLinuxEnvFileVar(string varName)
     {
         try
         {
-            string path = GetLinuxEnvDropInPath();
+            string path = GetLinuxEnvDropInPath(varName);
             if (!File.Exists(path)) return null;
             string prefix = $"{varName}=";
             foreach (string rawLine in File.ReadAllLines(path))

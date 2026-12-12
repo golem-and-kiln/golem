@@ -1670,6 +1670,7 @@ public partial class MainWindow : Window
             {
                 _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
             }
+            _ = AutoScrapeMissingCatalogCoversAsync(_catalog.ToList());
             return true;
         }
         catch (Exception ex)
@@ -3398,6 +3399,103 @@ public partial class MainWindow : Window
 
         DevVerifyGitHubKeyBtn.IsEnabled = hasToken;
         DevClearGitHubKeyBtn.IsVisible = isManaged;
+        RefreshDevSgdbKeyUi();
+    }
+
+    private void RefreshDevSgdbKeyUi()
+    {
+        if (DevSgdbKeyBadgeText is null) return;
+        var (sgdbKey, sourceLabel, isManaged) = DeveloperEnvTokenService.GetSteamGridDbKeyInfo();
+        bool hasKey = !string.IsNullOrWhiteSpace(sgdbKey);
+
+        DevSgdbKeyBadge.Background = Brush.Parse(hasKey ? "#132A1F" : "#172033");
+        DevSgdbKeyBadge.BorderBrush = Brush.Parse(hasKey ? "#16A34A" : "#334155");
+        DevSgdbKeyBadgeText.Foreground = Brush.Parse(hasKey ? "#86EFAC" : "#94A3B8");
+        DevSgdbKeyBadgeText.Text = hasKey ? "SGDB SET" : "KEYLESS DEFAULT";
+        DevSgdbKeySourceText.Text = hasKey
+            ? $"Active optional key: {sourceLabel}. Catalog uses exact-ID 2:3 SteamGridDB posters with keyless fallback."
+            : "Covers auto-fetch via keyless Libretro Thumbnails + Wikipedia by default. Add an optional SteamGridDB key for exact-ID 2:3 vertical grids.";
+        DevClearSgdbKeyBtn.IsVisible = isManaged;
+    }
+
+    private async void OnSaveDevSgdbKeyClicked(object? sender, RoutedEventArgs e)
+    {
+        string raw = DevSgdbTokenBox.Text ?? "";
+        DevSgdbTokenBox.Text = "";
+        var (ok, msg) = await DeveloperEnvTokenService.SaveSteamGridDbKeyToOsEnvAsync(raw);
+        RefreshDevSgdbKeyUi();
+        DevGitHubKeyFeedbackText.IsVisible = true;
+        DevGitHubKeyFeedbackText.Foreground = Brush.Parse(ok ? "#86EFAC" : "#F87171");
+        DevGitHubKeyFeedbackText.Text = msg;
+        SetStatus(msg);
+        if (ok && _catalog.Count > 0)
+        {
+            _ = AutoScrapeMissingCatalogCoversAsync(_catalog.ToList(), overwriteExisting: true);
+        }
+    }
+
+    private async void OnClearDevSgdbKeyClicked(object? sender, RoutedEventArgs e)
+    {
+        DevSgdbTokenBox.Text = "";
+        var (ok, msg) = await DeveloperEnvTokenService.ClearSteamGridDbKeyFromOsEnvAsync();
+        RefreshDevSgdbKeyUi();
+        DevGitHubKeyFeedbackText.IsVisible = true;
+        DevGitHubKeyFeedbackText.Foreground = Brush.Parse(ok ? "#CBD5E1" : "#F87171");
+        DevGitHubKeyFeedbackText.Text = msg;
+        SetStatus(msg);
+    }
+
+    private async Task AutoScrapeMissingCatalogCoversAsync(
+        IReadOnlyList<CatalogGameItem> items,
+        bool overwriteExisting = false)
+    {
+        if (_headlessRender || _shuttingDown || items.Count == 0) return;
+
+        var targets = items
+            .Where(item => overwriteExisting || string.IsNullOrWhiteSpace(_storage.GetArtworkPath(item.GameId, "cover")))
+            .ToList();
+        if (targets.Count == 0) return;
+
+        string? sgdbKey = DeveloperEnvTokenService.GetSteamGridDbKeyInfo().Key;
+        int downloaded = 0;
+
+        try
+        {
+            await Parallel.ForEachAsync(
+                targets,
+                new ParallelOptions { MaxDegreeOfParallelism = 3 },
+                async (item, ct) =>
+                {
+                    if (_shuttingDown) return;
+                    var fetched = await BoxArtScraperService.TryFetchCoverAsync(
+                        item.Platform,
+                        item.DisplayTitle,
+                        rawTitle: item.Title,
+                        libretroSystem: item.Metadata?.LibretroSystem,
+                        libretroName: item.Metadata?.LibretroName,
+                        wikipediaSlug: item.Metadata?.WikipediaSlug,
+                        steamGridDbGameId: item.Metadata?.SteamGridDbGameId,
+                        steamGridDbApiKey: sgdbKey,
+                        ct: ct).ConfigureAwait(false);
+                    if (fetched is null) return;
+
+                    _storage.SaveArtwork(item.GameId, "cover", fetched.Value.Extension, fetched.Value.Bytes);
+                    Interlocked.Increment(ref downloaded);
+                }).ConfigureAwait(false);
+
+            if (downloaded > 0 && !_shuttingDown)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    RefreshLibrary();
+                    RenderDownloadsCards();
+                    SetStatus($"Auto-scraped covers for {downloaded} game(s).");
+                });
+            }
+        }
+        catch
+        {
+        }
     }
 
     private async void OnSaveDevGitHubKeyClicked(object? sender, RoutedEventArgs e)
@@ -5186,6 +5284,28 @@ public partial class MainWindow : Window
                     + "]";
                 List<CatalogGameItem> parsedOrg = GitHubCatalogService.ParseOrgReposJson(sampleOrgJson);
                 Assert(parsedOrg.Count == 9, $"Expected 9 catalog repos after exclusions, got {parsedOrg.Count}");
+
+                // Verify golem_catalog.json hydration & keyless Libretro URL generation
+                var hydratedItem = parsedOrg.First(i => string.Equals(i.GameKey, "jet-force-gemini-u", StringComparison.OrdinalIgnoreCase));
+                GitHubCatalogService.ApplyCatalogManifest(hydratedItem, new CatalogMetadataManifest
+                {
+                    GameId = "n64-jet-force-gemini-u",
+                    GameKey = "jet-force-gemini-u",
+                    DisplayTitle = "Jet Force Gemini",
+                    Platform = "n64",
+                    LibretroSystem = "Nintendo_-_Nintendo_64",
+                    LibretroName = "Jet Force Gemini (USA)",
+                    SteamGridDbGameId = 12854
+                });
+                Assert(hydratedItem.Metadata?.SteamGridDbGameId == 12854
+                    && string.Equals(hydratedItem.Metadata?.LibretroName, "Jet Force Gemini (USA)", StringComparison.Ordinal),
+                    "CatalogMetadataManifest must hydrate LibretroName and SteamGridDbGameId cleanly");
+                string expectedJfgUrl = "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_64/master/Named_Boxarts/Jet%20Force%20Gemini%20%28USA%29.png";
+                Assert(string.Equals(
+                    BoxArtScraperService.BuildLibretroBoxartUrl(hydratedItem.Metadata!.LibretroSystem!, hydratedItem.Metadata!.LibretroName!),
+                    expectedJfgUrl,
+                    StringComparison.Ordinal),
+                    "Libretro boxart URL builder must produce exact deterministic URL");
 
                 if (!string.IsNullOrWhiteSpace(previewBasePath))
                 {

@@ -971,6 +971,63 @@
                                    FontSize="11"
                                    Foreground="#94A3B8"
                                    TextWrapping="Wrap" />
+
+                        <Border Height="1" Background="#1D2230" Margin="0,4" />
+
+                        <Grid ColumnDefinitions="*,Auto">
+                          <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock Text="SteamGridDB API Key (Optional 2:3 Covers)"
+                                       FontSize="12.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#F4F4F5" />
+                            <TextBlock x:Name="DevSgdbKeySourceText"
+                                       Text="Covers auto-fetch via keyless Libretro Thumbnails + Wikipedia by default. Add an optional SteamGridDB key for exact-ID 2:3 vertical grids."
+                                       FontSize="11"
+                                       Foreground="#94A3B8"
+                                       TextWrapping="Wrap" />
+                          </StackPanel>
+                          <Border x:Name="DevSgdbKeyBadge"
+                                  Grid.Column="1"
+                                  Background="#172033"
+                                  BorderBrush="#334155"
+                                  BorderThickness="1"
+                                  CornerRadius="999"
+                                  Padding="9,3"
+                                  VerticalAlignment="Center"
+                                  Margin="12,0,0,0">
+                            <TextBlock x:Name="DevSgdbKeyBadgeText"
+                                       Text="KEYLESS DEFAULT"
+                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                       FontSize="10"
+                                       FontWeight="Bold"
+                                       Foreground="#94A3B8" />
+                          </Border>
+                        </Grid>
+
+                        <Grid ColumnDefinitions="*,Auto,Auto">
+                          <TextBox x:Name="DevSgdbTokenBox"
+                                   Grid.Column="0"
+                                   Classes="playInput"
+                                   PasswordChar="•"
+                                   Watermark="Optional SteamGridDB API Key (GOLEM_STEAMGRIDDB_KEY)"
+                                   Margin="0,0,8,0" />
+                          <Button x:Name="DevSaveSgdbKeyBtn"
+                                  Grid.Column="1"
+                                  Classes="secondaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="14,5"
+                                  Margin="0,0,8,0"
+                                  Content="Save Key"
+                                  Click="OnSaveDevSgdbKeyClicked" />
+                          <Button x:Name="DevClearSgdbKeyBtn"
+                                  Grid.Column="2"
+                                  Classes="secondaryPillBtn"
+                                  MinHeight="34"
+                                  Padding="12,5"
+                                  IsVisible="False"
+                                  Content="Clear"
+                                  Click="OnClearDevSgdbKeyClicked" />
+                        </Grid>
                       </StackPanel>
                     </Border>
                   </StackPanel>
@@ -1450,7 +1507,7 @@
                             Padding="10,4"
                             VerticalAlignment="Center">
                       <TextBlock x:Name="AboutVersionBadgeText"
-                                 Text="v0.1.15-beta"
+                                 Text="v0.1.16-beta"
                                  FontFamily="Cascadia Mono, Consolas, monospace"
                                  FontSize="11"
                                  Foreground="#CBD5E1" />

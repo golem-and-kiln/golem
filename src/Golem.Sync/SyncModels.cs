@@ -89,6 +89,30 @@ public sealed class GameMetadataPayload
     public string? Summary { get; set; }
     public string? Notes { get; set; }
     public string? WikipediaUrl { get; set; }
+    public string? LibretroSystem { get; set; }
+    public string? LibretroName { get; set; }
+    public string? WikipediaSlug { get; set; }
+    public int? SteamGridDbGameId { get; set; }
+}
+
+public sealed class CatalogMetadataManifest
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string GameId { get; set; } = "";
+    public string GameKey { get; set; } = "";
+    public string DisplayTitle { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string? PlatformLabel { get; set; }
+    public string? ReleaseDate { get; set; }
+    public string? ReleaseYear { get; set; }
+    public string? Developer { get; set; }
+    public string? Publisher { get; set; }
+    public string? Genre { get; set; }
+    public string? Summary { get; set; }
+    public string? LibretroSystem { get; set; }
+    public string? LibretroName { get; set; }
+    public string? WikipediaSlug { get; set; }
+    public int? SteamGridDbGameId { get; set; }
 }
 
 public sealed class CatalogGameItem

@@ -553,6 +553,36 @@ public static class SteamGridDbService
             }
         }
 
+        if (needCover && !coverDownloaded)
+        {
+            try
+            {
+                var keylessCover = await Golem.Sync.BoxArtScraperService.TryFetchCoverAsync(
+                    game.Platform,
+                    game.DisplayTitle,
+                    rawTitle: game.RawTitle,
+                    libretroSystem: null,
+                    libretroName: null,
+                    wikipediaSlug: null,
+                    steamGridDbGameId: rec.SteamGridDbGameId,
+                    steamGridDbApiKey: null,
+                    ct: ct).ConfigureAwait(false);
+                if (keylessCover is not null)
+                {
+                    rec = metaService.SaveScrapedCoverBytes(game.GameKey, keylessCover.Value.Bytes, keylessCover.Value.Extension, markAsCustom: false);
+                    coverDownloaded = true;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                firstErr ??= ex.Message;
+            }
+        }
+
         if (needWikiMeta)
         {
             ScrapedWikiMetadata? wiki = await ScrapeWikipediaMetadataAsync(searchQuery, game.Platform, ct).ConfigureAwait(false);
@@ -623,7 +653,7 @@ public static class SteamGridDbService
     {
         bool missingKey = string.IsNullOrWhiteSpace(apiKey);
         List<UnifiedGameEntry> targets = games
-            .Where(g => (!missingKey && g.NeedsCoverScrape) || g.NeedsMetadataScrape)
+            .Where(g => g.NeedsCoverScrape || g.NeedsMetadataScrape)
             .ToList();
 
         int skippedCount = games.Count - targets.Count;
