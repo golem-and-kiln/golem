@@ -27,10 +27,10 @@ public partial class MainWindow : Window
     private static bool IsBrowsePage(int page) => page is PageLibrary or PageCatalog;
 
     private const string SettingsSecDeveloper = "developer";
+    private const string SettingsSecGeneral = "general";
     private const string SettingsSecDevice = "device";
     private const string SettingsSecProton = "proton";
     private const string SettingsSecUpdates = "updates";
-    private const string SettingsSecAbout = "about";
 
     private enum PendingUpdatePromptKind
     {
@@ -2636,20 +2636,20 @@ public partial class MainWindow : Window
     {
         string norm = (sectionId ?? "").Trim().ToLowerInvariant() switch
         {
+            "about" or SettingsSecGeneral => SettingsSecGeneral,
             "connection" or SettingsSecDeveloper => SettingsSecDeveloper,
             SettingsSecDevice => SettingsSecDevice,
             SettingsSecProton => SettingsSecProton,
-            SettingsSecAbout => SettingsSecAbout,
             _ => SettingsSecUpdates
         };
 
         SetActiveSettingsTocButton(norm);
         Control? target = norm switch
         {
+            SettingsSecGeneral => GeneralSection,
             SettingsSecDeveloper => DeveloperSection,
             SettingsSecDevice => DeviceSection,
             SettingsSecProton => ProtonSection,
-            SettingsSecAbout => AboutSection,
             _ => UpdatesSection
         };
         if (target is null || SettingsScrollViewer is null || SettingsContentStack is null) return;
@@ -2669,10 +2669,10 @@ public partial class MainWindow : Window
     {
         _activeSettingsSection = sectionId;
         UpdateSettingsTocButton(TocUpdatesBtn, TocUpdatesIcon, sectionId == SettingsSecUpdates);
+        UpdateSettingsTocButton(TocGeneralBtn, TocGeneralIcon, sectionId == SettingsSecGeneral);
         UpdateSettingsTocButton(TocDeviceBtn, TocDeviceIcon, sectionId == SettingsSecDevice);
         UpdateSettingsTocButton(TocProtonBtn, TocProtonIcon, sectionId == SettingsSecProton);
         UpdateSettingsTocButton(TocDeveloperBtn, TocDeveloperIcon, sectionId == SettingsSecDeveloper);
-        UpdateSettingsTocButton(TocAboutBtn, TocAboutIcon, sectionId == SettingsSecAbout);
     }
 
     private static void UpdateSettingsTocButton(Button? btn, PathIcon? icon, bool active)
@@ -2697,7 +2697,7 @@ public partial class MainWindow : Window
         double offsetY = SettingsScrollViewer.Offset.Y;
         if (offsetY >= maxOffsetY - 4)
         {
-            SetActiveSettingsTocButton(SettingsSecAbout);
+            SetActiveSettingsTocButton(SettingsSecDeveloper);
             return;
         }
 
@@ -2706,10 +2706,10 @@ public partial class MainWindow : Window
         foreach ((string id, Control? sec) in new (string, Control?)[]
                  {
                      (SettingsSecUpdates, UpdatesSection),
+                     (SettingsSecGeneral, GeneralSection),
                      (SettingsSecDevice, DeviceSection),
                      (SettingsSecProton, ProtonSection),
-                     (SettingsSecDeveloper, DeveloperSection),
-                     (SettingsSecAbout, AboutSection)
+                     (SettingsSecDeveloper, DeveloperSection)
                  })
         {
             Point? pos = sec?.TranslatePoint(new Point(0, 0), SettingsContentStack);
@@ -3147,10 +3147,8 @@ public partial class MainWindow : Window
 
         LoadProtonSettingsUi();
         LinuxDesktopRegPanel.IsVisible = OperatingSystem.IsLinux();
-        StoragePathsText.Text = $"{_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free) · ROMs/<game>/ · Saves/<game>/";
+        StoragePathsText.Text = $"{_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free)";
         AppUpdateVersionText.Text = $"Installed Version: v{_currentBuild.Version} · build {_currentBuild.BuildId}";
-        AboutVersionBadgeText.Text = $"v{_currentBuild.Version}";
-        AboutBuildIdText.Text = $"Handheld & SteamOS companion launcher for Golem PC ports (build {_currentBuild.BuildId}).";
         SettingsVersionFooterText.Text = $"Golem Play v{_currentBuild.Version} · build {_currentBuild.BuildId}";
         RefreshPairingUi();
         UpdateDevModeUi();
@@ -4878,17 +4876,18 @@ public partial class MainWindow : Window
 
                 SwitchPage(PageSettings);
                 UpdateLayout();
-                SelectSettingsSection(SettingsSecDeveloper);
+                SelectSettingsSection(SettingsSecUpdates);
                 UpdateLayout();
 
                 Assert(!DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel (and gated Connection controls) must stay hidden when Developer Mode is OFF");
+                Assert(TocGeneralBtn.IsVisible && GeneralSection.IsVisible, "Settings General TOC & section must be visible");
                 int idxUpdates = SettingsContentStack.Children.IndexOf(UpdatesSection);
+                int idxGeneral = SettingsContentStack.Children.IndexOf(GeneralSection);
                 int idxDevice = SettingsContentStack.Children.IndexOf(DeviceSection);
                 int idxProton = SettingsContentStack.Children.IndexOf(ProtonSection);
                 int idxDev = SettingsContentStack.Children.IndexOf(DeveloperSection);
-                int idxAbout = SettingsContentStack.Children.IndexOf(AboutSection);
-                Assert(idxUpdates >= 0 && idxUpdates < idxDevice && idxDevice < idxProton && idxProton < idxDev && idxAbout == idxDev + 1,
-                    $"Settings stack must be Updates -> Device -> Proton -> Developer -> About (got {idxUpdates},{idxDevice},{idxProton},{idxDev},{idxAbout})");
+                Assert(idxUpdates >= 0 && idxGeneral == idxUpdates + 1 && idxGeneral < idxDevice && idxDevice < idxProton && idxProton < idxDev,
+                    $"Settings stack must be Updates -> General -> Device -> Proton -> Developer (got {idxUpdates},{idxGeneral},{idxDevice},{idxProton},{idxDev})");
 
                 if (!string.IsNullOrWhiteSpace(previewBasePath))
                 {
