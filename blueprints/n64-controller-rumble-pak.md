@@ -2,7 +2,7 @@
 id: n64-controller-rumble-pak
 title: N64 Controller & Rumble Combo Pak
 platforms: n64
-genre: Universal
+genre: Prerequisite
 summary: Mandatory built-in standard for every N64 PC port — virtual Controller Pak + Rumble Combo Pak providing persistent controller_pak_p1.pak saves alongside full SDL rumble without swapping paks.
 tags: n64, controller-pak, rumble-pak, combo-pak, memcard, saves, haptics, pfs
 ---

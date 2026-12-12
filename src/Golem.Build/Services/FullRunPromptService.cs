@@ -209,14 +209,16 @@ public static class FullRunPromptService
         sb.AppendLine("   - **Controls, Cursor, Menu Mouse, Intro Skips & Saves Sync:** Confirm `userdata/settings.json` loads cleanly, cursor stays hidden at boot and after 1s idle, Mouse Menus hover/click/back works, opening logos/intros skip cleanly via click/key without aborting cutscenes, " + (string.Equals(platformId, PlatformIds.N64, StringComparison.OrdinalIgnoreCase) ? "`ControllerAndRumblePak` (`userdata/memcard/controller_pak_p1.pak` + rumble) initializes on Port 1, " : "") + "and `F1`/`F5`/`F8`/`F9`/`F12` hooks behave cleanly.");
         sb.AppendLine("3. **Automate Fixes & Re-Verify:**");
         sb.AppendLine("   - For **anything** that looks, sounds, or paces \"off\", trace the root cause in `port/` or `semantic/<Game>/decomp/` (cross-checking against read-only `recomp/`), fix it cleanly, rebuild, and re-run a **fresh full 30-second capture & inspection pass**.");
-        sb.AppendLine("   - Repeat the 30-second test -> fix -> rebuild loop until an entire 30-second run passes with zero visual, audio, timing, or stability anomalies.");
+        sb.AppendLine("   - Repeat the 30-second test -> fix -> rebuild loop until an entire 30-second vanilla run passes with zero visual, audio, timing, or stability anomalies.");
         sb.AppendLine();
+
+        AppendPcPortPrerequisitesPhase(sb, hubRoot, platformId, platformLabel, isFullRun: false);
 
         sb.AppendLine("## Living Decomp Backport, GDDS Harvest & Final Report");
         sb.AppendLine("- **Living Decomp Backport:** Whenever porting or 30-second debugging confirms what an unknown constant (`0xDU`), struct field (`flags_150`), or unnamed global (`gMod###_*`) controls in-game, immediately backport the confirmed name into `semantic/<Game>/decomp/` (`include/`, `src/game/`, `config/symbol_addrs.txt`).");
-        sb.AppendLine("- **GDDS Knowledge Harvest (Post-Port):** After the clean 30-second smoke test passes, harvest any newly solved cross-game/platform runtime, renderer, microcode, audio, input, save, or crash fixes (`symptom -> root cause -> exact fix -> verification`) into the matching GDDS shelf (`agent_docs/extras/codex/<platform>/` or `agent_docs/extras/`) + its `000` triage table + `agent_docs/GDDS.md`. Record only verified facts and never write into read-only `reference_library/`.");
-        sb.AppendLine("- **Refresh Golem State:** Run `\"" + Path.Combine(hubRoot, "Golem.exe") + "\" --status-json` after completing the port and clean 30-second smoke test.");
-        sb.AppendLine("- **Final Report:** Only hand off a completion notice once capabilities are `100%` wired AND a full 30-second live smoke-test run is verified clean. Report capability score, final `.exe` path, what the 30-second smoke test observed, every defect automatically diagnosed and fixed, any backported decomp symbols, and any harvested GDDS entries.");
+        sb.AppendLine("- **GDDS Knowledge Harvest (Post-Port):** After the clean 30-second smoke test and Phase 3 prerequisite verification pass, harvest any newly solved cross-game/platform runtime, renderer, microcode, audio, input, save, or crash fixes (`symptom -> root cause -> exact fix -> verification`) into the matching GDDS shelf (`agent_docs/extras/codex/<platform>/` or `agent_docs/extras/`) + its `000` triage table + `agent_docs/GDDS.md`. Record only verified facts and never write into read-only `reference_library/`.");
+        sb.AppendLine("- **Refresh Golem State:** Run `\"" + Path.Combine(hubRoot, "Golem.exe") + "\" --status-json` after completing the port, Phase 3 prerequisite verification, and clean 30-second smoke test.");
+        sb.AppendLine("- **Final Report:** Only hand off a completion notice once capabilities are `100%` wired, the vanilla 30-second live smoke-test passes, AND every matching Phase 3 `Prerequisite` blueprint is implemented and re-verified live. Report capability score, final `.exe` path, what the 30-second smoke test observed, every defect automatically diagnosed and fixed, applied Prerequisite blueprints, any backported decomp symbols, and any harvested GDDS entries.");
 
         return sb.ToString();
     }
@@ -302,8 +304,9 @@ public static class FullRunPromptService
         sb.AppendLine("Read `agent_docs/PC_PORT_WORKFLOW.md` first. Build the complete port inside `pc port/<Game>/`:");
         sb.AppendLine("1. Reuse proven Golem port patterns (for example existing PS2 `pc port/` ports with paraLLEl-GS Vulkan + ico-audio, or N64 RT64 + N64ModernRuntime, or PC MinHook/SDL2/DXVK) without breaking clean-room staging.");
         sb.AppendLine("2. Implement all standard Golem PC Port capabilities across Display (windowed/borderless/fullscreen, native resolution default until raised by user, frame rate, VSync), Graphics (hardware PC renderer, MSAA, widescreen fix where applicable), Controls (XInput/DirectInput + keyboard, F1 overlay with proper windowed menu behavior), Saves (folder memory card + F5/F9 quick save), and System (audio volume/mute, portable `userdata/settings.json`, F12 bug-report packager to `userdata/reports/`, standalone `.exe`), **plus mandatory built-in Mouse Menus & Intro Skips** (`blueprints/universal-menu-mouse-ux.md`: point-and-click menus across all control styles, 1s idle retro pixel cursor, and click/key intro & logo skips without skipping cutscenes), **plus for N64 ports mandatory Virtual Controller Pak & Rumble Combo Pak** (`blueprints/n64-controller-rumble-pak.md`: `ultramodern::input::Pak::ControllerAndRumblePak`, persistent `userdata/memcard/controller_pak_p1.pak`, SDL rumble, `osPfs*` + `osMotor*` shims), **plus tracked Siloed `mods/` (`A -> Z`) in a single unified `<Game>Port.exe`** (no separate `_Vanilla.exe` or `--vanilla` flag; track all mods done to the port under `mods/<folder>/mod.json` loaded A -> Z with `Z_` override naming, register them in Golem's **Mods** workspace, and expose `F1 -> Mods` with **Blueprints** on top, **Custom Mods** underneath, checkboxes + `Save & Reload Port` with the F5/F9 save-state warning).");
-        sb.AppendLine("3. Compile cleanly with zero errors, verify semantic C99 bridge linkage, and run real 30-second startup/smoke tests against the built executable.");
-        sb.AppendLine("4. **Living Decomp Backport & GDDS Knowledge Harvest:** Cross-check any modified/overridden semantic function against read-only `recomp/` before editing, and whenever porting or debugging proves what an unknown constant (`0xDU`), struct field (`flags_150`), or unnamed global actually controls in-game, backport the confirmed name into `semantic/<Game>/decomp/` (`include/`, `src/game/`, and `config/symbol_addrs.txt`). Harvest any newly solved cross-game runtime, renderer, microcode, audio, input, or crash fixes (`symptom -> root cause -> exact fix`) into `agent_docs/GDDS.md` and the matching GDDS shelf.");
+        sb.AppendLine("3. Compile cleanly with zero errors, verify semantic C99 bridge linkage, and run real 30-second vanilla startup/smoke tests against the built executable.");
+        AppendPcPortPrerequisitesPhase(sb, hubRoot, platformId, platformLabel, isFullRun: true);
+        sb.AppendLine("5. **Living Decomp Backport & GDDS Knowledge Harvest:** Cross-check any modified/overridden semantic function against read-only `recomp/` before editing, and whenever porting or debugging proves what an unknown constant (`0xDU`), struct field (`flags_150`), or unnamed global actually controls in-game, backport the confirmed name into `semantic/<Game>/decomp/` (`include/`, `src/game/`, and `config/symbol_addrs.txt`). Harvest any newly solved cross-game runtime, renderer, microcode, audio, input, or crash fixes (`symptom -> root cause -> exact fix`) into `agent_docs/GDDS.md` and the matching GDDS shelf.");
         sb.AppendLine();
 
         sb.AppendLine("## Overnight Autonomy Rules");
@@ -936,6 +939,94 @@ public static class FullRunPromptService
         else
         {
             sb.AppendLine("- **Detected Missing Required Tools:** None in Golem's managed registry (still verify target-specific tools in Phase 0).");
+        }
+    }
+
+    private static string ResolveBlueprintsDir(string hubRoot)
+    {
+        string dir = BlueprintService.ResolveBlueprintsRoot(hubRoot);
+        if (Directory.Exists(dir))
+        {
+            return dir;
+        }
+        string fallbackDir = new WorkspaceRegistryService().BlueprintsRoot;
+        return Directory.Exists(fallbackDir) ? fallbackDir : dir;
+    }
+
+    private static void AppendPcPortPrerequisitesPhase(
+        StringBuilder sb,
+        string hubRoot,
+        string platformId,
+        string platformLabel,
+        bool isFullRun)
+    {
+        string blueprintsDir = ResolveBlueprintsDir(hubRoot);
+        List<BlueprintItem> prereqs = BlueprintService.GetPrerequisitesForPlatform(blueprintsDir, platformId);
+
+        if (isFullRun)
+        {
+            if (string.Equals(platformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase))
+            {
+                sb.AppendLine("4. **PC Prerequisites (`blueprints/` Manual Trigger):** Native PC games do not use the console PC port pipeline; `PC` Prerequisite blueprints (`100% Portable PC Game`, etc.) are kicked off manually from the Blueprints / Mods workflow.");
+                return;
+            }
+
+            sb.AppendLine($"4. **Final Step (Post-Vanilla Smoke Test) — Platform Prerequisite Blueprints ({platformLabel}):** After the clean vanilla 30-second smoke test passes, implement, verify, and re-smoke-test every matching `Prerequisite` blueprint (`All` + `{platformLabel}`) from `blueprints/`:");
+            if (prereqs.Count == 0)
+            {
+                sb.AppendLine($"   - *(No `Prerequisite` blueprints matched `{platformId}` in `blueprints/`.)*");
+            }
+            else
+            {
+                foreach (BlueprintItem bp in prereqs)
+                {
+                    sb.AppendLine($"   - **{bp.Title}** (`{bp.Id}` · `{bp.PlatformsLabel}` · `blueprints/{bp.FileName}`): {bp.Summary}");
+                }
+            }
+            return;
+        }
+
+        sb.AppendLine($"## Phase 3 — Final Step (Post-Vanilla Smoke Test): Platform Prerequisite Blueprints ({platformLabel})");
+        if (string.Equals(platformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase))
+        {
+            sb.AppendLine("Native PC games do not use the automated console PC port pipeline. PC-specific `Prerequisite` blueprints (`100% Portable PC Game`, etc.) are triggered manually by the user via Blueprints / Mods; if modifying a PC game manually, consult those matching files directly.");
+            if (prereqs.Count > 0)
+            {
+                sb.AppendLine();
+                foreach (BlueprintItem bp in prereqs)
+                {
+                    sb.AppendLine($"- **{bp.Title}** (`{bp.Id}` · `{bp.PlatformsLabel}` · `blueprints/{bp.FileName}`): {bp.Summary}");
+                }
+            }
+            sb.AppendLine();
+            return;
+        }
+
+        sb.AppendLine($"**Mandatory Final Step Immediately After the Clean Vanilla 30-Second Smoke Test:** Every PC port created for `{platformLabel}` MUST implement and live-verify **all** blueprints in `blueprints/` tagged `genre: Prerequisite` whose `platforms` applies to `All` or `{platformLabel}` (always including N64 prerequisites on every N64 game, and **Mouse Menus** across every game).");
+        sb.AppendLine("Complete every checklist item below, rebuild cleanly, and run a final post-prerequisite smoke verification before handing off:");
+        sb.AppendLine();
+        if (prereqs.Count == 0)
+        {
+            sb.AppendLine($"- *(No `Prerequisite` blueprints currently matched `{platformId}` in `blueprints/`.)*");
+            sb.AppendLine();
+            return;
+        }
+
+        foreach (BlueprintItem bp in prereqs)
+        {
+            sb.AppendLine($"### Prerequisite: {bp.Title} (`{bp.Id}` · `{bp.PlatformsLabel}` · `blueprints/{bp.FileName}`)");
+            if (!string.IsNullOrWhiteSpace(bp.Summary))
+            {
+                sb.AppendLine($"{bp.Summary}");
+            }
+            if (bp.Checklist.Count > 0)
+            {
+                foreach (string item in bp.Checklist)
+                {
+                    sb.AppendLine($"- {item}");
+                }
+            }
+            sb.AppendLine();
         }
     }
 

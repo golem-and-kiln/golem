@@ -355,6 +355,17 @@ public static class BlueprintService
         return true;
     }
 
+    public static bool IsPrerequisite(BlueprintItem item)
+        => string.Equals(item.Genre.Trim(), "Prerequisite", StringComparison.OrdinalIgnoreCase);
+
+    public static List<BlueprintItem> GetPrerequisitesForPlatform(string blueprintsRoot, string? platformId)
+    {
+        return ScanBlueprints(blueprintsRoot)
+            .Where(b => IsPrerequisite(b) && MatchesPlatform(b, platformId))
+            .OrderBy(b => b.Title, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     public static bool MatchesPlatform(BlueprintItem item, string? platformFilter)
     {
         if (string.IsNullOrWhiteSpace(platformFilter) || string.Equals(platformFilter, "all", StringComparison.OrdinalIgnoreCase))
@@ -451,6 +462,27 @@ public static class BlueprintService
             if (!DeleteBlueprint(tempRoot, created.FilePath) || ScanBlueprints(tempRoot).Count != 0)
             {
                 throw new InvalidOperationException("BlueprintService DeleteBlueprint self-test failed.");
+            }
+
+            // Verify Prerequisite platform filtering (All vs N64 vs PC)
+            File.WriteAllText(Path.Combine(tempRoot, "all-prereq.md"), "---\nid: all-prereq\ntitle: All Prereq\nplatforms: n64, ps1, ps2, pc\ngenre: Prerequisite\n---\n\nAll prereq body.\n");
+            File.WriteAllText(Path.Combine(tempRoot, "n64-prereq.md"), "---\nid: n64-prereq\ntitle: N64 Prereq\nplatforms: n64\ngenre: Prerequisite\n---\n\nN64 prereq body.\n");
+            File.WriteAllText(Path.Combine(tempRoot, "pc-prereq.md"), "---\nid: pc-prereq\ntitle: PC Prereq\nplatforms: pc\ngenre: Prerequisite\n---\n\nPC prereq body.\n");
+            File.WriteAllText(Path.Combine(tempRoot, "qol-only.md"), "---\nid: qol-only\ntitle: QoL Only\nplatforms: all\ngenre: QoL\n---\n\nQoL body.\n");
+
+            List<BlueprintItem> n64Prereqs = GetPrerequisitesForPlatform(tempRoot, "n64");
+            List<BlueprintItem> ps2Prereqs = GetPrerequisitesForPlatform(tempRoot, "ps2");
+            List<BlueprintItem> pcPrereqs = GetPrerequisitesForPlatform(tempRoot, "pc");
+            if (n64Prereqs.Count != 2
+                || !n64Prereqs.Any(b => b.Id == "all-prereq")
+                || !n64Prereqs.Any(b => b.Id == "n64-prereq")
+                || ps2Prereqs.Count != 1
+                || ps2Prereqs[0].Id != "all-prereq"
+                || pcPrereqs.Count != 2
+                || !pcPrereqs.Any(b => b.Id == "all-prereq")
+                || !pcPrereqs.Any(b => b.Id == "pc-prereq"))
+            {
+                throw new InvalidOperationException("BlueprintService GetPrerequisitesForPlatform self-test failed.");
             }
         }
         finally

@@ -2508,6 +2508,7 @@ public partial class MainWindow : Window
 
         SteamGridDbService.RunSelfTest();
         DecompProgressEstimator.RunSelfTest();
+        TransferPhaseBudget.RunSelfTest();
         SmartGameIntakeService.RunSelfTest();
 
         string jfgBoxUrl = Golem.Sync.BoxArtScraperService.BuildLibretroBoxartUrl("Nintendo_-_Nintendo_64", "Jet Force Gemini (USA)");
@@ -2574,8 +2575,67 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException("LibraryHomeWorkspaceHost console sort second click should reverse.");
 
             LibraryHomeWorkspaceHost.ToggleSortMode("decomp");
+            UpdateLayout();
             if (LibraryHomeWorkspaceHost.ActiveSortMode != "decomp" || LibraryHomeWorkspaceHost.IsSortAscending)
                 throw new InvalidOperationException("LibraryHomeWorkspaceHost decomp sort should default descending.");
+
+            // Verify Decomp sort tier ordering: Golem Complete (3) -> custom text (2) -> in-progress bar (1) -> empty bar (0)
+            var decompOrderedEntries = LibraryHomeWorkspaceHost.GetRenderedTitles()
+                .Select(t => _unifiedGames.First(g => string.Equals(g.DisplayTitle, t, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            int maxTierSeen = int.MaxValue;
+            double prevBarPct = double.MaxValue;
+            foreach (UnifiedGameEntry entry in decompOrderedEntries)
+            {
+                int tier = Views.LibraryHomeWorkspaceView.GetDecompSortTier(entry);
+                if (tier > maxTierSeen)
+                {
+                    throw new InvalidOperationException(
+                        $"Decomp descending sort tier order violated at '{entry.DisplayTitle}' (tier {tier} after tier {maxTierSeen}).");
+                }
+                if (tier < maxTierSeen)
+                {
+                    maxTierSeen = tier;
+                    prevBarPct = double.MaxValue;
+                }
+                if (tier == 1)
+                {
+                    if (entry.DecompPercent > prevBarPct + 0.01)
+                    {
+                        throw new InvalidOperationException(
+                            $"Decomp bar percentage sort violated at '{entry.DisplayTitle}' ({entry.DecompPercent:0.0}% after {prevBarPct:0.0}%).");
+                    }
+                    prevBarPct = entry.DecompPercent;
+                }
+            }
+
+            // Verify "Golem Complete" label renders on 100% Golem decomp cards and no "0%" bar labels appear
+            var barPercentLabels = LibraryHomeWorkspaceHost.GetVisualDescendants()
+                .OfType<TextBlock>()
+                .Where(tb => string.Equals(tb.Name, "BarPercentText", StringComparison.Ordinal))
+                .Select(tb => tb.Text ?? "")
+                .ToList();
+            if (barPercentLabels.Any(txt => string.Equals(txt, "0%", StringComparison.Ordinal) || string.Equals(txt, "0.0%", StringComparison.Ordinal)))
+            {
+                throw new InvalidOperationException("Empty 0% progress bars must not display a '0%' label.");
+            }
+            if (_unifiedGames.Any(g => Views.LibraryHomeWorkspaceView.IsGolemCompleteDecomp(g) && !Views.LibraryHomeWorkspaceView.IsModReadyCard(g))
+                && !LibraryHomeWorkspaceHost.GetVisualDescendants()
+                    .OfType<TextBlock>()
+                    .Any(tb => string.Equals(tb.Name, "GolemCompleteLabel", StringComparison.Ordinal)
+                               && string.Equals(tb.Text, "Golem Complete", StringComparison.Ordinal)))
+            {
+                throw new InvalidOperationException("Expected 'Golem Complete' label on non-ModReady 100% Golem decomp cover cards.");
+            }
+            if (_unifiedGames.Any(Views.LibraryHomeWorkspaceView.IsModReadyCard)
+                && !LibraryHomeWorkspaceHost.GetVisualDescendants()
+                    .OfType<TextBlock>()
+                    .Any(tb => string.Equals(tb.Name, "ModReadyLabel", StringComparison.Ordinal)
+                               && string.Equals(tb.Text, "Mod Ready", StringComparison.Ordinal)))
+            {
+                throw new InvalidOperationException("Expected yellow 'Mod Ready' label on Golem Complete + 100% PC Ported cover cards.");
+            }
+
             LibraryHomeWorkspaceHost.ToggleSortMode("decomp");
             if (!LibraryHomeWorkspaceHost.IsSortAscending)
                 throw new InvalidOperationException("LibraryHomeWorkspaceHost decomp sort second click should reverse.");
@@ -2768,9 +2828,9 @@ public partial class MainWindow : Window
                         $"King's Field IV expected byte-match + holyland 100%, got byteMatch={kf4Entry.HasByteMatchReference}, port='{kf4Entry.ExternalPcPortName}', decomp={kf4Entry.DecompPercent}, pcPort={kf4Entry.PcPortPercent}.");
                 }
                 List<string>? kf4Card = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, kf4Entry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                if (kf4Card is null || !kf4Card.Contains("byte-match", StringComparer.Ordinal) || !kf4Card.Any(t => t.Contains("holyland", StringComparison.OrdinalIgnoreCase)))
+                if (kf4Card is null || !kf4Card.Contains("Mod Ready", StringComparer.Ordinal))
                 {
-                    throw new InvalidOperationException($"King's Field IV Home card missing 'byte-match'/'holyland' labels: [{string.Join(", ", kf4Card ?? [])}].");
+                    throw new InvalidOperationException($"King's Field IV Home card missing 'Mod Ready' label: [{string.Join(", ", kf4Card ?? [])}].");
                 }
             }
 
@@ -2788,9 +2848,9 @@ public partial class MainWindow : Window
                         $"Silent Hill expected byte-match + Silent Hill PC 100%, got byteMatch={sh1Entry.HasByteMatchReference}, port='{sh1Entry.ExternalPcPortName}', decomp={sh1Entry.DecompPercent}, pcPort={sh1Entry.PcPortPercent}.");
                 }
                 List<string>? sh1Card = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, sh1Entry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                if (sh1Card is null || !sh1Card.Contains("byte-match", StringComparer.Ordinal) || !sh1Card.Contains("silent hill pc", StringComparer.Ordinal))
+                if (sh1Card is null || !sh1Card.Contains("Mod Ready", StringComparer.Ordinal))
                 {
-                    throw new InvalidOperationException($"Silent Hill Home card missing 'byte-match'/'silent hill pc' labels: [{string.Join(", ", sh1Card ?? [])}].");
+                    throw new InvalidOperationException($"Silent Hill Home card missing 'Mod Ready' label: [{string.Join(", ", sh1Card ?? [])}].");
                 }
             }
 
@@ -2842,13 +2902,13 @@ public partial class MainWindow : Window
                         || starPath is null
                         || starBadge.HorizontalAlignment != Avalonia.Layout.HorizontalAlignment.Left
                         || starBadge.VerticalAlignment != Avalonia.Layout.VerticalAlignment.Top
-                        || !Equals(starBadge.Tag, pubEntry.IsPlayableOnGitHub ? "solid-gold-star" : "hollow-gold-star"))
+                        || !Equals(starBadge.Tag, pubEntry.IsPlayableOnGitHub ? "solid-gold-star" : "github-logo"))
                     {
-                        throw new InvalidOperationException($"Published game '{pubEntry.DisplayTitle}' missing top-left gold star indicator.");
+                        throw new InvalidOperationException($"Published game '{pubEntry.DisplayTitle}' missing top-left GitHub/star indicator.");
                     }
-                    if (!pubEntry.IsPlayableOnGitHub && !ReferenceEquals(starPath.Fill, Brushes.Transparent))
+                    if (!pubEntry.IsPlayableOnGitHub && (starPath.Fill is null || ReferenceEquals(starPath.Fill, Brushes.Transparent)))
                     {
-                        throw new InvalidOperationException($"Non-playable published game '{pubEntry.DisplayTitle}' should render hollow gold star.");
+                        throw new InvalidOperationException($"Non-playable published game '{pubEntry.DisplayTitle}' should render filled GitHub logo.");
                     }
                 }
 
@@ -2939,7 +2999,7 @@ public partial class MainWindow : Window
                 }
                 SelectWorkspaceView(ViewHome, persist: false);
                 UpdateLayout();
-                Console.WriteLine($"[self-test] Top-left hollow/solid gold stars & unified Published/ workspace ({publishedEntries.Count} repo(s)) (OK)");
+                Console.WriteLine($"[self-test] Top-left GitHub logo / solid gold star & unified Published/ workspace ({publishedEntries.Count} repo(s)) (OK)");
             }
         }
 
@@ -4265,17 +4325,50 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("BlueprintsWorkspaceHost Edit Blueprint modal did not close cleanly.");
         }
         BlueprintsWorkspaceHost.SelectPlatformFilter("all");
-        BlueprintsWorkspaceHost.SelectTypeFilter("Universal");
-        if (BlueprintsWorkspaceHost.VisibleBlueprintCount < 2
+        BlueprintsWorkspaceHost.SelectTypeFilter("Prerequisite");
+        if (BlueprintsWorkspaceHost.VisibleBlueprintCount < 4
             || BlueprintsWorkspaceHost.VisibleBlueprintCount >= BlueprintsWorkspaceHost.BlueprintCount
             || string.Equals(BlueprintsWorkspaceHost.SelectedBlueprintId, "modern-movement", StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("BlueprintsWorkspaceHost SelectTypeFilter('Universal') check failed.");
+            throw new InvalidOperationException("BlueprintsWorkspaceHost SelectTypeFilter('Prerequisite') check failed.");
+        }
+        BlueprintsWorkspaceHost.SelectBlueprintById("universal-menu-mouse-ux");
+        if (!string.Equals(BlueprintsWorkspaceHost.SelectedBlueprintId, "universal-menu-mouse-ux", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("BlueprintsWorkspaceHost failed to select 'universal-menu-mouse-ux' under Prerequisite filter.");
         }
         BlueprintsWorkspaceHost.SelectBlueprintById("n64-controller-rumble-pak");
         if (!string.Equals(BlueprintsWorkspaceHost.SelectedBlueprintId, "n64-controller-rumble-pak", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("BlueprintsWorkspaceHost failed to select 'n64-controller-rumble-pak'.");
+        }
+        string n64PortPrompt = FullRunPromptService.BuildPcPortPrompt(
+            new GameCanvasSnapshot { Title = "Test N64 Game", PlatformId = PlatformIds.N64 },
+            _hubRoot,
+            _toolchainService,
+            null,
+            downloadToolsAsNeeded: true);
+        if (!n64PortPrompt.Contains("Phase 3", StringComparison.Ordinal)
+            || !n64PortPrompt.Contains("universal-menu-mouse-ux.md", StringComparison.Ordinal)
+            || !n64PortPrompt.Contains("golem-f1-overlay.md", StringComparison.Ordinal)
+            || !n64PortPrompt.Contains("n64-controller-rumble-pak.md", StringComparison.Ordinal)
+            || n64PortPrompt.Contains("pc-full-portability.md", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("BuildPcPortPrompt N64 Prerequisite phase verification failed.");
+        }
+        string ps2PortPrompt = FullRunPromptService.BuildPcPortPrompt(
+            new GameCanvasSnapshot { Title = "Test PS2 Game", PlatformId = PlatformIds.Ps2 },
+            _hubRoot,
+            _toolchainService,
+            null,
+            downloadToolsAsNeeded: true);
+        if (!ps2PortPrompt.Contains("Phase 3", StringComparison.Ordinal)
+            || !ps2PortPrompt.Contains("universal-menu-mouse-ux.md", StringComparison.Ordinal)
+            || !ps2PortPrompt.Contains("golem-f1-overlay.md", StringComparison.Ordinal)
+            || ps2PortPrompt.Contains("n64-controller-rumble-pak.md", StringComparison.Ordinal)
+            || ps2PortPrompt.Contains("pc-full-portability.md", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("BuildPcPortPrompt PS2 Prerequisite phase verification failed.");
         }
         BlueprintsWorkspaceHost.SelectTypeFilter("all");
         BlueprintsWorkspaceHost.SelectBlueprintById("universal-menu-mouse-ux");

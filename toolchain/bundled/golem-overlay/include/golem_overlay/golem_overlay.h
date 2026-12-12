@@ -6,6 +6,9 @@
 /* Initialize fonts/theme on the currently bound ImGuiContext. */
 void GolemOverlay_InitContext(GolemFonts* out_fonts, const GolemThemeConfig& theme, void* sdl_window = nullptr);
 
+/* Returns true when GOLEM_BUG_REPORT_ENABLED=1 (dev launches only). */
+bool GolemOverlay_IsBugReportingEnabled(void);
+
 /* Compute resolution-independent scale factor (~3x on 1440p, proportional across 720p..4K). */
 float GolemOverlay_ComputeResolutionScale(float target_ovl_w, float target_ovl_h);
 

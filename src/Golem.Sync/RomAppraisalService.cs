@@ -664,6 +664,31 @@ public static partial class RomAppraisalService
         return false;
     }
 
+    /// <summary>
+    /// Returns known N64 cart prefixes and PlayStation disc serials associated with <paramref name="gameId"/>.
+    /// </summary>
+    public static (IReadOnlyList<string> N64CartPrefixes, IReadOnlyList<string> DiscSerials) GetKnownIdentifiersForGame(string? gameId)
+    {
+        if (string.IsNullOrWhiteSpace(gameId))
+        {
+            return (Array.Empty<string>(), Array.Empty<string>());
+        }
+
+        List<string> n64Prefixes = N64PrefixToGameId
+            .Where(kvp => string.Equals(kvp.Value, gameId, StringComparison.OrdinalIgnoreCase))
+            .Select(kvp => kvp.Key)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        List<string> discSerials = DiscSerialToGameId
+            .Where(kvp => string.Equals(kvp.Value, gameId, StringComparison.OrdinalIgnoreCase))
+            .Select(kvp => kvp.Key)
+            .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return (n64Prefixes, discSerials);
+    }
+
     private static List<string> TokenizeSignificant(string normalized)
     {
         var tokens = normalized

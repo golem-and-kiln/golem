@@ -57,7 +57,7 @@ unsigned GolemOverlay_DrawQuickMenuPage(GolemOverlayState& st, const GolemPalett
     const float s = ImGui::GetFontSize() / 16.0f;
     const float btn_h = 36.0f * s;
 
-    if (GolemUI::BeginCard("CardQuickMenu", "Quick Menu", "Resume, manage save states, report a bug, reset, or quit this PC port", GolemIcon::Play)) {
+    if (GolemUI::BeginCard("CardQuickMenu", "Quick Menu", "Resume, manage save states, reset, or quit this PC port", GolemIcon::Play)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * s, 7.0f * s));
 
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(pal.accent.x, pal.accent.y, pal.accent.z, 0.28f));
@@ -83,14 +83,6 @@ unsigned GolemOverlay_DrawQuickMenuPage(GolemOverlayState& st, const GolemPalett
             flags |= GOLEM_ACT_LOAD_SLOT | GOLEM_ACT_CLOSE_OVERLAY;
         }
         GolemUI::RegisterHelp("Load the saved state from the active slot and resume gameplay.");
-
-        if (st.host.show_bug_report_btn) {
-            if (ImGui::Button("Report Bug", ImVec2(-1.0f, btn_h))) {
-                if (st.debug.on_open_bug_report) st.debug.on_open_bug_report();
-                flags |= GOLEM_ACT_BUG_REPORT | GOLEM_ACT_CLOSE_OVERLAY;
-            }
-            GolemUI::RegisterHelp("Return to the game, capture the next frame, and open the Bug Report dialog.");
-        }
 
         if (ImGui::Button("Reset", ImVec2(-1.0f, btn_h))) {
             flags |= GOLEM_ACT_RESET_PORT | GOLEM_ACT_CLOSE_OVERLAY;
@@ -1155,13 +1147,19 @@ unsigned GolemOverlay_DrawDebugPage(GolemOverlayState& st, const GolemPalette& p
     }
     GolemUI::EndCard();
 
-    if (GolemUI::BeginCard("CardDiagActions", "Diagnostics & Styling", "Bug reports, live theme editor, and custom port hooks", GolemIcon::Bug)) {
-        if (ImGui::Button("Report Bug... (F12)")) {
-            if (dbg.on_open_bug_report) dbg.on_open_bug_report();
-            flags |= GOLEM_ACT_BUG_REPORT | GOLEM_ACT_CLOSE_OVERLAY;
+    const bool bug_report_on = GolemOverlay_IsBugReportingEnabled();
+    if (GolemUI::BeginCard("CardDiagActions", "Diagnostics & Styling",
+                           bug_report_on ? "Bug reports, live theme editor, and custom port hooks"
+                                         : "Live theme editor and custom port hooks",
+                           GolemIcon::Bug)) {
+        if (bug_report_on) {
+            if (ImGui::Button("Report Bug... (F12)")) {
+                if (dbg.on_open_bug_report) dbg.on_open_bug_report();
+                flags |= GOLEM_ACT_BUG_REPORT | GOLEM_ACT_CLOSE_OVERLAY;
+            }
+            GolemUI::RegisterHelp("Returns to the game, captures the next frame, and opens the Bug Report dialog.");
+            ImGui::SameLine();
         }
-        GolemUI::RegisterHelp("Returns to the game, captures the next frame, and opens the Bug Report dialog.");
-        ImGui::SameLine();
         if (ImGui::Button("Open Theme Studio")) {
             st.theme_inspector_open = !st.theme_inspector_open;
         }
@@ -1190,7 +1188,8 @@ unsigned GolemOverlay_DrawSearchResults(GolemOverlayState& st, const GolemPalett
         GolemOverlayTab tab;
         const char* tab_name;
     };
-    static const SearchEntry kEntries[] = {
+    const bool bug_report_on = GolemOverlay_IsBugReportingEnabled();
+    static const SearchEntry kEntriesAll[] = {
         {"Display Mode & Resolution", "windowed borderless fullscreen resolution 4k 1080p 720p vulkan d3d12", GolemOverlayTab::Display, "Display"},
         {"16:9 Widescreen & FOV", "widescreen aspect ratio fov field of view hud", GolemOverlayTab::Display, "Display"},
         {"Internal Scale & MSAA", "internal scale 2x 4x msaa anti aliasing smooth sharp sharpen vsync fps cap", GolemOverlayTab::Display, "Display"},
@@ -1204,10 +1203,25 @@ unsigned GolemOverlay_DrawSearchResults(GolemOverlayState& st, const GolemPalett
         {"Retail ROM / ISO Path & Folders", "rom iso path browse userdata memcard about", GolemOverlayTab::System, "System"},
         {"Telemetry & Bug Report (F12)", "debug fps frame time graph bug report f12 theme", GolemOverlayTab::Debug, "Debug"},
     };
+    static const SearchEntry kEntriesPlayer[] = {
+        {"Display Mode & Resolution", "windowed borderless fullscreen resolution 4k 1080p 720p vulkan d3d12", GolemOverlayTab::Display, "Display"},
+        {"16:9 Widescreen & FOV", "widescreen aspect ratio fov field of view hud", GolemOverlayTab::Display, "Display"},
+        {"Internal Scale & MSAA", "internal scale 2x 4x msaa anti aliasing smooth sharp sharpen vsync fps cap", GolemOverlayTab::Display, "Display"},
+        {"Performance HUD & Pausing", "fps graph hud pause f1 popout window", GolemOverlayTab::Display, "Display"},
+        {"Master Volume & Mute", "audio volume mute sound sample rate", GolemOverlayTab::Audio, "Audio"},
+        {"Fast-Forward (F8)", "fast forward speed f8 turbo audio", GolemOverlayTab::Audio, "Audio"},
+        {"Control Profile & Visualizer", "controls gamepad xbox mouse keyboard custom deadzone rumble", GolemOverlayTab::Controls, "Controls"},
+        {"Keyboard & Controller Hotkeys", "hotkeys shortcut f1 f5 f8 f9 f11 l3 r3 chord", GolemOverlayTab::Hotkeys, "Hotkeys"},
+        {"Quick Save Slots (F5 / F9)", "save load state slot screenshot memcard", GolemOverlayTab::Saves, "Saves"},
+        {"Mods & Blueprints (A -> Z)", "mods blueprint override reload z_ vanilla", GolemOverlayTab::Mods, "Mods"},
+        {"Retail ROM / ISO Path & Folders", "rom iso path browse userdata memcard about", GolemOverlayTab::System, "System"},
+        {"Telemetry & Theme Studio", "debug fps frame time graph theme", GolemOverlayTab::Debug, "Debug"},
+    };
 
     if (GolemUI::BeginCard("CardSearch", "Search Results", "Jump directly to matching settings or toggle common options", GolemIcon::Search)) {
         int matches = 0;
-        for (const auto& e : kEntries) {
+        const auto& entries = bug_report_on ? kEntriesAll : kEntriesPlayer;
+        for (const auto& e : entries) {
             std::string hay = std::string(e.title) + " " + e.keywords + " " + e.tab_name;
             if (!icontains(hay, q)) continue;
             matches++;

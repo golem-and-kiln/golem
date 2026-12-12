@@ -732,6 +732,7 @@ public partial class MainWindow : Window
 
         RenderLibraryCards();
         RenderDownloadsCards();
+        UpdateUpdateAllButtonUi();
         if (_activePage == PageDetail && _selectedGame is not null)
         {
             RenderDetailHeader(_selectedGame);
@@ -2541,6 +2542,7 @@ public partial class MainWindow : Window
     private void RenderDownloadsCards()
     {
         DownloadsCardsWrap.Children.Clear();
+        UpdateUpdateAllButtonUi();
         string query = (LibrarySearchBox.Text ?? "").Trim();
 
         var filtered = SortCatalogGames(_catalog
@@ -6006,6 +6008,85 @@ public partial class MainWindow : Window
         }
     }
 
+    private List<(InstalledGameState Game, CatalogGameItem Catalog)> GetAvailableGameUpdates()
+    {
+        var list = new List<(InstalledGameState Game, CatalogGameItem Catalog)>();
+        foreach (InstalledGameState g in _games)
+        {
+            CatalogGameItem? match = FindCatalogMatch(g);
+            if (match is not null && IsGameUpdateAvailable(g, match))
+            {
+                list.Add((g, match));
+            }
+        }
+        return list;
+    }
+
+    private void UpdateUpdateAllButtonUi()
+    {
+        if (UpdateAllGamesBtn is null) return;
+        int updateCount = GetAvailableGameUpdates().Count;
+        UpdateAllGamesBtn.Content = updateCount > 0 ? $"Update All ({updateCount})" : "Update All";
+        UpdateAllGamesBtn.IsEnabled = !_installingUpdate && !_checkingGameUpdates;
+        if (updateCount > 0)
+        {
+            UpdateAllGamesBtn.Background = Brush.Parse("#14532D");
+            UpdateAllGamesBtn.BorderBrush = Brush.Parse("#22C55E");
+            UpdateAllGamesBtn.Foreground = Brush.Parse("#DCFCE7");
+        }
+        else
+        {
+            UpdateAllGamesBtn.ClearValue(BackgroundProperty);
+            UpdateAllGamesBtn.ClearValue(BorderBrushProperty);
+            UpdateAllGamesBtn.ClearValue(ForegroundProperty);
+        }
+    }
+
+    private async void OnUpdateAllGamesClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_checkingGameUpdates || _installingUpdate || _shuttingDown) return;
+
+        _checkingGameUpdates = true;
+        UpdateUpdateAllButtonUi();
+        SetStatus("Checking for updates across all installed games...");
+        try
+        {
+            bool hasFreshReversePushCatalog = _catalogViaReversePush && HasActiveDevPcConnection && _catalog.Count > 0;
+            if (!hasFreshReversePushCatalog)
+            {
+                await LoadCatalogAsync(forceRefresh: true);
+            }
+            if (_shuttingDown) return;
+            RefreshLibrary();
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Game update check failed: {ex.Message}");
+            ShowPopupModal("UPDATE CHECK FAILED", "Could Not Check Updates", ex.Message, isError: true);
+            return;
+        }
+        finally
+        {
+            _checkingGameUpdates = false;
+            UpdateUpdateAllButtonUi();
+        }
+
+        List<(InstalledGameState Game, CatalogGameItem Catalog)> updates = GetAvailableGameUpdates();
+        if (updates.Count == 0)
+        {
+            SetStatus("All installed games are up to date.");
+            ShowPopupModal(
+                badge: "UP TO DATE",
+                title: "All Games Up to Date",
+                summary: "Every installed game in your library is already on the latest version.",
+                isError: false);
+            return;
+        }
+
+        _pendingGameUpdates = updates;
+        await ExecuteGameUpdatesAsync(isStartupAuto: false);
+    }
+
     private async Task RunGameUpdateCheckAsync(bool isStartupAuto)
     {
         if (_checkingGameUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
@@ -6207,6 +6288,7 @@ public partial class MainWindow : Window
     {
         if (_installingUpdate || _shuttingDown) return;
         _installingUpdate = true;
+        UpdateUpdateAllButtonUi();
         BannerInstallUpdateBtn.IsVisible = false;
         UpdatePromptOverlay.IsVisible = false;
 
@@ -6306,6 +6388,7 @@ public partial class MainWindow : Window
         {
             TransferProgressBar.IsVisible = false;
             _installingUpdate = false;
+            UpdateUpdateAllButtonUi();
         }
     }
 
@@ -6695,26 +6778,35 @@ public partial class MainWindow : Window
                 synthArtDirs.Clear();
             }
 
-            // 1. Library View assertions + SwitchViewBtn geometry & exact centering
+            // 1. Library View assertions + SwitchActionStack (SwitchViewBtn + UpdateAllGamesBtn) centering
             Assert(_activePage == PageLibrary, "Initial active page must be PageLibrary");
             Assert(LibrarySection.IsVisible && !DownloadsSection.IsVisible, "Library must show only MY LIBRARY");
             Assert(!UniversalBackBtn.IsVisible, "Back button hidden on root Library view");
             Assert(Equals(SwitchViewBtn.Content?.ToString(), "Switch to Catalog"), $"SwitchViewBtn text on Library={SwitchViewBtn.Content}");
+            Assert(UpdateAllGamesBtn.IsVisible && Equals(UpdateAllGamesBtn.Content?.ToString(), "Update All (1)"),
+                $"UpdateAllGamesBtn must be visible with 'Update All (1)', got IsVisible={UpdateAllGamesBtn.IsVisible}, Content={UpdateAllGamesBtn.Content}");
 
-            static (Rect Btn, double LeftGap, double RightGap) MeasureSwitchButton(Window win, Button sw, Button leftNeighbor, Button rightNeighbor)
+            static (Rect Group, Rect SwitchBtn, Rect UpdateBtn, double LeftGap, double RightGap) MeasureSwitchGroup(
+                Window win, Control group, Button sw, Button upd, Button leftNeighbor, Button rightNeighbor)
             {
+                Point grpPos = group.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No group transform");
                 Point swPos = sw.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No sw transform");
+                Point updPos = upd.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No upd transform");
                 Point leftPos = leftNeighbor.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No left transform");
                 Point rightPos = rightNeighbor.TranslatePoint(new Point(0, 0), win) ?? throw new InvalidOperationException("No right transform");
+                var grpRect = new Rect(grpPos, group.Bounds.Size);
                 var swRect = new Rect(swPos, sw.Bounds.Size);
+                var updRect = new Rect(updPos, upd.Bounds.Size);
                 double leftEdge = leftPos.X + leftNeighbor.Bounds.Width;
                 double rightEdge = rightPos.X;
-                return (swRect, swRect.X - leftEdge, rightEdge - (swRect.X + swRect.Width));
+                return (grpRect, swRect, updRect, grpRect.X - leftEdge, rightEdge - (grpRect.X + grpRect.Width));
             }
 
-            var libMeas = MeasureSwitchButton(this, SwitchViewBtn, SortConsoleBtn, RefreshLibraryBtn);
+            var libMeas = MeasureSwitchGroup(this, SwitchActionStack, SwitchViewBtn, UpdateAllGamesBtn, SortConsoleBtn, RefreshLibraryBtn);
             Assert(Math.Abs(libMeas.LeftGap - libMeas.RightGap) <= 2.0,
-                $"SwitchViewBtn not centered on Library: leftGap={libMeas.LeftGap:F2}, rightGap={libMeas.RightGap:F2}");
+                $"SwitchActionStack not centered on Library: leftGap={libMeas.LeftGap:F2}, rightGap={libMeas.RightGap:F2}");
+            Assert(libMeas.UpdateBtn.X > libMeas.SwitchBtn.X + libMeas.SwitchBtn.Width,
+                $"UpdateAllGamesBtn must sit to the right of SwitchViewBtn: sw={libMeas.SwitchBtn}, upd={libMeas.UpdateBtn}");
 
             // Cards wraps centered check
             Assert(LibraryCardsWrap.HorizontalAlignment == HorizontalAlignment.Center, "Library wrap must be centered");
@@ -6729,7 +6821,7 @@ public partial class MainWindow : Window
                 rtbLib.Save(libPng);
             }
 
-            // 2. Click Switch to Catalog -> verify button stays in exact same spot & size
+            // 2. Click Switch to Catalog -> verify both buttons stay in exact same spot & size
             SwitchViewBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             UpdateLayout();
 
@@ -6738,15 +6830,20 @@ public partial class MainWindow : Window
             Assert(!UniversalBackBtn.IsVisible, "Back button hidden on root Catalog view");
             Assert(Equals(SwitchViewBtn.Content?.ToString(), "Switch to Library"), $"SwitchViewBtn text on Catalog={SwitchViewBtn.Content}");
 
-            var catMeas = MeasureSwitchButton(this, SwitchViewBtn, SortConsoleBtn, RefreshLibraryBtn);
-            Assert(Math.Abs(libMeas.Btn.X - catMeas.Btn.X) < 0.5
-                && Math.Abs(libMeas.Btn.Y - catMeas.Btn.Y) < 0.5
-                && Math.Abs(libMeas.Btn.Width - catMeas.Btn.Width) < 0.5
-                && Math.Abs(libMeas.Btn.Height - catMeas.Btn.Height) < 0.5,
-                $"SwitchViewBtn shifted or resized between views: lib={libMeas.Btn} vs cat={catMeas.Btn}");
+            var catMeas = MeasureSwitchGroup(this, SwitchActionStack, SwitchViewBtn, UpdateAllGamesBtn, SortConsoleBtn, RefreshLibraryBtn);
+            Assert(Math.Abs(libMeas.SwitchBtn.X - catMeas.SwitchBtn.X) < 0.5
+                && Math.Abs(libMeas.SwitchBtn.Y - catMeas.SwitchBtn.Y) < 0.5
+                && Math.Abs(libMeas.SwitchBtn.Width - catMeas.SwitchBtn.Width) < 0.5
+                && Math.Abs(libMeas.SwitchBtn.Height - catMeas.SwitchBtn.Height) < 0.5,
+                $"SwitchViewBtn shifted or resized between views: lib={libMeas.SwitchBtn} vs cat={catMeas.SwitchBtn}");
+            Assert(Math.Abs(libMeas.UpdateBtn.X - catMeas.UpdateBtn.X) < 0.5
+                && Math.Abs(libMeas.UpdateBtn.Y - catMeas.UpdateBtn.Y) < 0.5
+                && Math.Abs(libMeas.UpdateBtn.Width - catMeas.UpdateBtn.Width) < 0.5
+                && Math.Abs(libMeas.UpdateBtn.Height - catMeas.UpdateBtn.Height) < 0.5,
+                $"UpdateAllGamesBtn shifted or resized between views: lib={libMeas.UpdateBtn} vs cat={catMeas.UpdateBtn}");
             Assert(Math.Abs(catMeas.LeftGap - catMeas.RightGap) <= 2.0,
-                $"SwitchViewBtn not centered on Catalog: leftGap={catMeas.LeftGap:F2}, rightGap={catMeas.RightGap:F2}");
-            Console.WriteLine($"[self-test] SwitchViewBtn fixed ({catMeas.Btn.Width:F0}x{catMeas.Btn.Height:F0} @ X={catMeas.Btn.X:F1}, leftGap={catMeas.LeftGap:F1}, rightGap={catMeas.RightGap:F1}) (OK)");
+                $"SwitchActionStack not centered on Catalog: leftGap={catMeas.LeftGap:F2}, rightGap={catMeas.RightGap:F2}");
+            Console.WriteLine($"[self-test] SwitchViewBtn + UpdateAllGamesBtn fixed (sw={catMeas.SwitchBtn.Width:F0}x{catMeas.SwitchBtn.Height:F0}, upd={catMeas.UpdateBtn.Width:F0}x{catMeas.UpdateBtn.Height:F0}, leftGap={catMeas.LeftGap:F1}, rightGap={catMeas.RightGap:F1}) (OK)");
 
             if (DownloadsCardsWrap.Children.Count >= _cardCols && _cardCols > 1)
             {

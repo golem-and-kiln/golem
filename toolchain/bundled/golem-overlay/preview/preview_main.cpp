@@ -854,6 +854,7 @@ void run_screenshot_suite(PreviewApp& app, const std::filesystem::path& out_dir)
 
 int main(int argc, char** argv) {
 #ifdef _WIN32
+    _putenv_s("GOLEM_BUG_REPORT_ENABLED", "1");
     if (HMODULE u32 = GetModuleHandleA("user32.dll")) {
         using Fn = BOOL(WINAPI*)(HANDLE);
         if (auto* fn = reinterpret_cast<Fn>(GetProcAddress(u32, "SetProcessDpiAwarenessContext"))) {

@@ -2,8 +2,10 @@
 
 #include <SDL.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -67,6 +69,21 @@ float key_pill_width(const char* key_label, const char* action_label, float s) {
 }
 
 } // namespace
+
+bool GolemOverlay_IsBugReportingEnabled(void) {
+    const char* v = std::getenv("GOLEM_BUG_REPORT_ENABLED");
+    if (!v || !v[0]) return false;
+    if (v[0] == '1' && v[1] == '\0') return true;
+    auto eq_ci = [](const char* a, const char* b) {
+        while (*a && *b) {
+            if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b))) return false;
+            ++a;
+            ++b;
+        }
+        return *a == '\0' && *b == '\0';
+    };
+    return eq_ci(v, "true") || eq_ci(v, "yes") || eq_ci(v, "on");
+}
 
 float GolemOverlay_ComputeResolutionScale(float target_ovl_w, float target_ovl_h) {
     float eff_h = std::min(target_ovl_h, target_ovl_w * (9.0f / 16.0f));
@@ -241,12 +258,13 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
         const char* br_lbl = "Report (F12)";
         const char* res_lbl = "Resume";
 
+        const bool show_br = st.host.show_bug_report_btn && GolemOverlay_IsBugReportingEnabled();
         float ff_w = st.host.show_fast_forward_btn ? (ImGui::CalcTextSize(ff_lbl).x + pad_x * 2.0f + 6.0f * s) : 0.0f;
-        float br_w = st.host.show_bug_report_btn ? (ImGui::CalcTextSize(br_lbl).x + pad_x * 2.0f + 6.0f * s) : 0.0f;
+        float br_w = show_br ? (ImGui::CalcTextSize(br_lbl).x + pad_x * 2.0f + 6.0f * s) : 0.0f;
         float res_w = ImGui::CalcTextSize(res_lbl).x + pad_x * 2.0f + 10.0f * s;
         float right_btns_w = res_w
                            + (st.host.show_fast_forward_btn ? (ff_w + item_sp) : 0.0f)
-                           + (st.host.show_bug_report_btn ? (br_w + item_sp) : 0.0f);
+                           + (show_br ? (br_w + item_sp) : 0.0f);
         float right_x = std::max(120.0f * s, ImGui::GetWindowWidth() - right_btns_w - 12.0f * s);
 
         ImVec2 clip_min = ImGui::GetWindowPos();
@@ -291,7 +309,7 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
             ImGui::SameLine();
         }
 
-        if (st.host.show_bug_report_btn) {
+        if (show_br) {
             if (ImGui::Button(br_lbl, ImVec2(br_w, 0.0f))) {
                 if (st.debug.on_open_bug_report) st.debug.on_open_bug_report();
                 flags |= GOLEM_ACT_BUG_REPORT | GOLEM_ACT_CLOSE_OVERLAY;
@@ -519,8 +537,7 @@ unsigned GolemOverlay_RenderBugReportModal(GolemOverlayState& st, bool docked_fi
                              IM_COL32(5, 7, 11, (int)(st.theme.backdrop_dim * 255.0f)));
     }
 
-    ImGuiWindowFlags wflags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar
-                            | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    ImGuiWindowFlags wflags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
     if (docked_fill_viewport) {
         ImGui::SetNextWindowPos(vp->WorkPos, ImGuiCond_Always);
         ImGui::SetNextWindowSize(vp->WorkSize, ImGuiCond_Always);
@@ -530,12 +547,13 @@ unsigned GolemOverlay_RenderBugReportModal(GolemOverlayState& st, bool docked_fi
     } else {
         float eff_h = std::min((vp->WorkSize.y - 16.0f) * 0.90f, (vp->WorkSize.x - 16.0f) * 0.92f * (9.0f / 16.0f));
         float w = std::min(vp->WorkSize.x - 16.0f, std::max(340.0f, eff_h * 1.52f));
-        float h = std::min(vp->WorkSize.y - 16.0f, std::max(280.0f, eff_h * 0.98f));
+        float min_h = std::min(vp->WorkSize.y - 16.0f, std::max(280.0f, eff_h * 0.98f));
+        float max_h = vp->WorkSize.y - 16.0f;
+        ImGui::SetNextWindowSizeConstraints(ImVec2(w, min_h), ImVec2(w, max_h));
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f,
                                        vp->WorkPos.y + vp->WorkSize.y * 0.5f),
                                 ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-        ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
-        wflags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize;
+        wflags |= ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize;
     }
 
     if (ImGui::Begin("##GolemBugReportModal", nullptr, wflags)) {

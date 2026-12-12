@@ -3,7 +3,7 @@ id: modern-movement
 title: Modern Movement
 category: Controls
 platforms: all
-genre: 1st & 3rd Person
+genre: Gameplay
 donor_game: 007 The World Is Not Enough / Castlevania - Legacy of Darkness / Eternal Ring
 donor_port_rel: pc port/007 The World Is Not Enough
 summary: Unified modern controls for 1st-person and 3rd-person games across all platforms — Mouse & Keyboard (decoupled WASD forward/back/strafe + direct 1:1 mouse yaw/pitch) paired with Twin-Stick Controller (Left Stick forward/back/strafe + Right Stick camera yaw/pitch) under Golem's Smart Control Filter.

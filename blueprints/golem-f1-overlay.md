@@ -3,7 +3,7 @@ id: golem-f1-overlay
 title: Golem Overlay
 category: UX Standard
 platforms: n64, ps1, ps2
-genre: Universal
+genre: Prerequisite
 donor_game: 007 The World Is Not Enough
 donor_port_rel: pc port/007 The World Is Not Enough
 summary: Shared modern Dear ImGui F1 overlay shell, theme studio, controller visualizer, visual save-state grid, mods A->Z UI, and standalone game-free preview sandbox.
@@ -23,11 +23,11 @@ Reusable Dear ImGui F1 Settings, HUD overlays, and F12 Bug Report UI located in 
 
 ## Blueprint Checklist
 
-- **Instant Quick Menu:** Press `F1` on keyboard or `Select + Start` on any controller to pause gameplay and audio, with one-click access to Continue, Save/Load State, Report Bug, Reset, and Quit.
+- **Instant Quick Menu:** Press `F1` on keyboard or `Select + Start` on any controller to pause gameplay and audio, with one-click access to Continue, Save/Load State, Reset, and Quit.
 - **Big-Screen Readable Scaling:** Menus and text automatically scale cleanly across 720p, 1080p, 1440p, and 4K displays so everything stays crisp and legible on handhelds, monitors, and TVs.
 - **Visual Save States & Live HUD:** Browse save slots with game thumbnails, toggle fast-forward pills and notifications, and manage local folders through native file pickers.
 - **Smart Controls & A-to-Z Mods:** Switch between Modern, Classic, MKB, and Custom controls with a live controller visualizer, and toggle mods in clean A-to-Z load order.
-- **One-Press Bug Reporting:** Press `F12` (or choose Report Bug in the Quick Menu) to capture a fresh gameplay screenshot and bundle diagnostics into a ready-to-share zip archive.
+- **Developer-Only Bug Reporting:** When launched from Golem Build or a wireless/wired Golem Play developer connection (`GOLEM_BUG_REPORT_ENABLED=1`), press `F12` (or use the overlay Debug tab) to capture a fresh gameplay screenshot and bundle diagnostics into a ready-to-share zip archive; ordinary player launches keep bug reporting hidden.
 - **Full Gamepad Navigation & Theme Studio:** Navigate every screen with keyboard or hotplugged controllers with zero double-trigger bounce, and preview or restyle themes anytime in the standalone `GolemOverlayPreview` sandbox (`F3`).
 
 ---
@@ -79,7 +79,7 @@ If a standalone port does not already build Dear ImGui, set `GOLEM_OVERLAY_BUILD
 1. **Init Context & Resolution-Independent ~3x Big-Screen Scaling:** Call `GolemOverlay_InitContext(&fonts, state.theme, sdl_window);` once after `ImGui::CreateContext()` (before `ImGui_ImplSDLRenderer2_Init` or `ImGui_ImplVulkan_Init`). Enable `ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad`.
    - Use `GolemOverlay_GetRecommendedWindowSize(main_window, is_bug_report, &w, &h)` when sizing secondary/pop-out overlay windows so the window scales proportionally to the active monitor (720p..4K).
    - Call `GolemOverlay_SyncScaleForSize(state.theme, ref_w, ref_h, docked_fill_viewport)` **before `ImGui::NewFrame()`** every frame so text and widgets stay at a constant ~3x big-screen physical proportion regardless of display/render resolution (`1440p` -> ~48px crisp Segoe UI, `1080p` -> ~36px, `4K` -> ~72px, `720p` -> ~24px) via ImGui dynamic TrueType rasterization.
-2. **Quick Menu Tab 0 & `Select + Start` Chord:** The first tab (`GolemOverlayTab::QuickMenu`) is selected by default when opening the overlay via **`F1`** or **`Select + Start`** on any connected controller. It exposes full-width handheld-navigable actions (**Continue**, **Save State**, **Load State**, **Report Bug** [returns to the game, captures the first newly loaded frame, and opens the Bug Report modal with image + note ready and `include_audio = false` by default], **Reset** [`GOLEM_ACT_RESET_PORT` — relaunches the PC port from boot], **Quit** [`GOLEM_ACT_QUIT_PORT` — exits cleanly without closing Golem Play]).
+2. **Quick Menu Tab 0 & `Select + Start` Chord:** The first tab (`GolemOverlayTab::QuickMenu`) is selected by default when opening the overlay via **`F1`** or **`Select + Start`** on any connected controller. It exposes full-width handheld-navigable actions (**Continue**, **Save State**, **Load State**, **Reset** [`GOLEM_ACT_RESET_PORT` — relaunches the PC port from boot], **Quit** [`GOLEM_ACT_QUIT_PORT` — exits cleanly without closing Golem Play]). Developer bug reporting (`F12` / `Report Bug... (F12)` in the Debug tab) is gated behind `GolemOverlay_IsBugReportingEnabled()` (`GOLEM_BUG_REPORT_ENABLED=1`), so ordinary non-dev players never see or trigger bug-report UI.
 3. **Sync & Render (plus Optional Custom Page Hooks):** Populate `GolemOverlayState` (`host`, `display`, `audio`, `controls`, `hotkeys`, `saves`, `mods`, `system`, `debug`, `bug_report`, `hud`) — or provide `custom_page_draw` callbacks wrapped in `GolemUI::BeginCard` / `EndCard` on ports with specialized pages (e.g., PS2 ports) — and call:
    - `GolemOverlay_RenderMain(state, docked_fill_viewport, SDL_GetTicks())`
    - `GolemOverlay_RenderBugReportModal(state, docked_fill_viewport)`

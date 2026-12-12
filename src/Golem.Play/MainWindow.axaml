@@ -145,18 +145,32 @@
                 ColumnDefinitions="*,Auto"
                 Margin="0"
                 VerticalAlignment="Center">
-            <Button x:Name="SwitchViewBtn"
-                    Grid.Column="0"
-                    Classes="switchViewBtn"
-                    Width="156"
-                    MinWidth="156"
-                    MaxWidth="156"
-                    Height="32"
-                    MinHeight="32"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Content="Switch to Catalog"
-                    Click="OnSwitchViewClicked" />
+            <StackPanel x:Name="SwitchActionStack"
+                        Grid.Column="0"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center">
+              <Button x:Name="SwitchViewBtn"
+                      Classes="switchViewBtn"
+                      Width="156"
+                      MinWidth="156"
+                      MaxWidth="156"
+                      Height="32"
+                      MinHeight="32"
+                      VerticalAlignment="Center"
+                      Content="Switch to Catalog"
+                      Click="OnSwitchViewClicked" />
+              <Button x:Name="UpdateAllGamesBtn"
+                      Classes="secondaryPillBtn"
+                      Height="32"
+                      MinHeight="32"
+                      Padding="12,4"
+                      VerticalAlignment="Center"
+                      Content="Update All"
+                      ToolTip.Tip="Check for and install updates for all installed games"
+                      Click="OnUpdateAllGamesClicked" />
+            </StackPanel>
 
             <StackPanel Grid.Column="1"
                         Orientation="Horizontal"
@@ -446,7 +460,7 @@
               </StackPanel>
 
               <StackPanel Grid.Row="2" Grid.Column="0" Spacing="3" Margin="0,0,16,0">
-                <TextBlock Text="PLATFORM &amp; ROM" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
+                <TextBlock Text="PLATFORM" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
                 <TextBlock x:Name="InfoPlatformRomText" Text="—" FontSize="13" Foreground="#CBD5E1" TextWrapping="Wrap" />
               </StackPanel>
               <StackPanel Grid.Row="2" Grid.Column="1" Spacing="3">
@@ -454,6 +468,66 @@
                 <TextBlock x:Name="InfoModsText" Text="None" FontSize="13" Foreground="#CBD5E1" TextWrapping="Wrap" />
               </StackPanel>
             </Grid>
+
+            <Border x:Name="InfoYouBringCard"
+                    Background="#111521"
+                    BorderBrush="#22283A"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="14,12">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="YOU BRING"
+                               FontSize="10.5"
+                               FontWeight="Bold"
+                               Foreground="#94A3B8"
+                               LetterSpacing="0.6"
+                               VerticalAlignment="Center" />
+                    <Border x:Name="InfoYouBringStatusBadge"
+                            CornerRadius="4"
+                            Padding="7,2"
+                            BorderThickness="1"
+                            Background="#2A1E0E"
+                            BorderBrush="#D97706"
+                            VerticalAlignment="Center">
+                      <TextBlock x:Name="InfoYouBringStatusText"
+                                 Text="NEEDED"
+                                 FontSize="10"
+                                 FontWeight="Bold"
+                                 Foreground="#FCD34D" />
+                    </Border>
+                  </StackPanel>
+                  <StackPanel x:Name="InfoYouBringActionsPanel"
+                              Grid.Column="1"
+                              Orientation="Horizontal"
+                              Spacing="8"
+                              VerticalAlignment="Center">
+                    <Button x:Name="InfoYouBringRescanBtn"
+                            Classes="secondaryPillBtn"
+                            Content="Rescan"
+                            Click="OnRescanRomsClicked" />
+                    <Button x:Name="InfoYouBringOpenRomsBtn"
+                            Classes="primaryPillBtn"
+                            Content="Open ROMs Folder"
+                            Click="OnOpenRomsFolderClicked" />
+                  </StackPanel>
+                </Grid>
+
+                <TextBlock x:Name="InfoYouBringPrimaryText"
+                           Text="—"
+                           FontSize="13"
+                           FontWeight="SemiBold"
+                           Foreground="#F8FAFC"
+                           TextWrapping="Wrap" />
+                <TextBlock x:Name="InfoYouBringDetailText"
+                           Text=""
+                           FontSize="12"
+                           LineHeight="18"
+                           Foreground="#94A3B8"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
 
             <StackPanel Spacing="4">
               <TextBlock Text="SUMMARY" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />

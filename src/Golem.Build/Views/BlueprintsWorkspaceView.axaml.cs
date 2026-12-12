@@ -232,7 +232,7 @@ public partial class BlueprintsWorkspaceView : UserControl
             ps1: string.Equals(_activePlatformHint, "ps1", StringComparison.OrdinalIgnoreCase),
             pc: string.Equals(_activePlatformHint, "pc", StringComparison.OrdinalIgnoreCase));
 
-        RefreshModalTypeChoices(selectType: "Universal");
+        RefreshModalTypeChoices(selectType: "Gameplay");
         AddNewTypePanel.IsVisible = false;
         NewCustomTypeBox.Text = "";
         NewSummaryBox.Text = "";
@@ -344,7 +344,7 @@ public partial class BlueprintsWorkspaceView : UserControl
 
     private void RefreshModalTypeChoices(string? selectType = null)
     {
-        var types = new List<string> { "FPS", "Universal" };
+        var types = new List<string> { "Gameplay", "Prerequisite", "QoL" };
         types.AddRange(_allBlueprints
             .Select(b => (b.Genre ?? "").Trim())
             .Where(g => !string.IsNullOrWhiteSpace(g)));

@@ -262,7 +262,7 @@ public partial class GameDetailWorkspaceView : UserControl
                 PublishedGithubBadge.BorderBrush = ParseBrush(finished ? "#FACC15" : "#10B981", "#10B981");
                 if (PublishedGithubBadgeText is not null)
                 {
-                    PublishedGithubBadgeText.Text = finished ? "★ Finished on GitHub" : "☆ Working on GitHub";
+                    PublishedGithubBadgeText.Text = finished ? "★ Finished on GitHub" : "Working on GitHub";
                     PublishedGithubBadgeText.Foreground = ParseBrush(finished ? "#FEF08A" : "#6EE7B7", "#6EE7B7");
                 }
             }
@@ -629,15 +629,15 @@ public partial class GameDetailWorkspaceView : UserControl
         if (ToggleFinishedBtn is not null)
         {
             bool finished = pub.IsPlayable;
-            ToggleFinishedBtn.Content = finished ? "★ Declared Finished" : "☆ Declare Finished";
+            ToggleFinishedBtn.Content = finished ? "★ Declared Finished" : "Declare Finished";
             ToggleFinishedBtn.Background = ParseBrush(finished ? "#854D0E" : "#1A1F2E", "#1A1F2E");
             ToggleFinishedBtn.BorderBrush = ParseBrush(finished ? "#FACC15" : "#CA8A04", "#CA8A04");
             ToggleFinishedBtn.Foreground = ParseBrush(finished ? "#FEF9C3" : "#FDE047", "#FDE047");
             ToolTip.SetTip(
                 ToggleFinishedBtn,
                 finished
-                    ? "Declared Finished (★). Click to switch back to Working (☆)."
-                    : "Declare this GitHub project Finished (fills the gold star ★).");
+                    ? "Declared Finished (★). Click to switch back to Working (GitHub icon)."
+                    : "Declare this GitHub project Finished (replaces GitHub icon with filled gold star ★).");
         }
     }
 
@@ -652,7 +652,7 @@ public partial class GameDetailWorkspaceView : UserControl
             PublishedRepoSyncStatusText.Foreground = ParseBrush(nextFinished ? "#FACC15" : "#6EE7B7", "#6EE7B7");
             PublishedRepoSyncStatusText.Text = nextFinished
                 ? "★ Declared Finished (solid star)"
-                : "☆ Marked as Working (hollow star)";
+                : "Marked as Working (GitHub icon)";
             MetadataChanged?.Invoke();
         }
     }

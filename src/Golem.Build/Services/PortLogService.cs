@@ -248,6 +248,7 @@ public static class PortLogService
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
+            psi.Environment["GOLEM_BUG_REPORT_ENABLED"] = "1";
 
             var proc = new Process
             {

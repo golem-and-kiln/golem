@@ -48,6 +48,9 @@ public static class DecompProgressEstimator
         double polishMinutes = Math.Clamp(15.0 + (estimatedWaves * 0.75), 15.0, 45.0);
 
         bool hasSeparateVerify = steps.Any(s => string.Equals(s.DetailKind, "verify", StringComparison.OrdinalIgnoreCase));
+        bool hasStartedDecompWork = steps.Any(s =>
+            !string.Equals(s.DetailKind, "intake", StringComparison.OrdinalIgnoreCase)
+            && s.Percent > 0.0);
 
         double totalMinutes = 0.0;
         double earnedMinutes = 0.0;
@@ -58,6 +61,18 @@ public static class DecompProgressEstimator
             double stepPct = Math.Clamp(step.Percent, 0.0, 100.0);
             totalMinutes += weight;
             earnedMinutes += weight * (stepPct / 100.0);
+        }
+
+        if (!hasStartedDecompWork)
+        {
+            return new DecompTimeProgress(
+                Percent: 0.0,
+                EarnedMinutes: 0.0,
+                TotalMinutes: totalMinutes,
+                EstimatedWaves: estimatedWaves,
+                CompleteStages: 0,
+                TotalStages: totalStages,
+                IsComplete: false);
         }
 
         bool isComplete = totalStages > 0 && completeStages == totalStages;
@@ -168,6 +183,13 @@ public static class DecompProgressEstimator
                 new PipelineStep { StepNumber = "5", DetailKind = "publish", Percent = s5 }
             ]
         };
+
+        // 0. Imported / intake-only project (no post-intake decomp work started) => strictly 0.0%
+        DecompTimeProgress intakeOnly = Compute(BuildSnap(1_000_000, 100, 0, 0, 0, 0, 0));
+        if (intakeOnly.IsComplete || intakeOnly.Percent > 0.0)
+        {
+            throw new InvalidOperationException($"Intake-only project must report 0.0%, got {intakeOnly.Percent}% (complete={intakeOnly.IsComplete}).");
+        }
 
         // 1. Mercenaries-scale (~3.06 MB) setup only (Stages 0-2 = 100%, lift 0%): ~30m / ~750m (~4%), NOT 50%
         DecompTimeProgress mercSetup = Compute(BuildSnap(3_058_264, 100, 100, 100, 0, 0, 0));

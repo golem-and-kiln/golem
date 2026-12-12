@@ -3,7 +3,7 @@ id: universal-menu-mouse-ux
 title: Mouse Menus
 category: UX Standard
 platforms: n64, ps1, ps2, pc
-genre: Universal
+genre: Prerequisite
 donor_game: 007 The World Is Not Enough
 donor_port_rel: pc port/007 The World Is Not Enough
 summary: Mandatory built-in standard for every Golem PC port — point-and-click menus, auto-hiding retro cursor, and click/key intro skips.

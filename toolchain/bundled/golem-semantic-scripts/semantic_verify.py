@@ -1245,7 +1245,8 @@ def main() -> int:
             {"id": "sce", "name": "SDK and runtime libraries", "measures": sce_measures},
         ],
         "authored_c": {
-            "files": len(studio_c) + len(sdk_c),
+            "files": len(studio_c),
+            "sdk_files": len(sdk_c),
             "lines": total_lines,
             "functions": total_authored_funcs,
             "code_bytes": total_authored_bytes,

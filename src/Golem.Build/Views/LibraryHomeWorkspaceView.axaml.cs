@@ -134,7 +134,9 @@ public partial class LibraryHomeWorkspaceView : UserControl
               .Append('|').Append(g.Platform)
               .Append('|').Append(coverTicks)
               .Append('|').Append(g.DecompPercent.ToString("0.0", CultureInfo.InvariantCulture))
+              .Append('|').Append(g.DecompComplete ? '1' : '0')
               .Append('|').Append(g.PcPortPercent.ToString("0.0", CultureInfo.InvariantCulture))
+              .Append('|').Append(g.PcPortComplete ? '1' : '0')
               .Append('|').Append(g.Mods.Count)
               .Append('|').Append(g.IsRomDisconnected ? '1' : '0')
               .Append('|').Append(g.HasSourceLeakReference ? '1' : '0')
@@ -353,9 +355,11 @@ public partial class LibraryHomeWorkspaceView : UserControl
                 : source.OrderByDescending(g => g.Platform, StringComparer.OrdinalIgnoreCase)
                     .ThenBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase),
             "decomp" => _sortAscending
-                ? source.OrderBy(g => g.DecompPercent)
+                ? source.OrderBy(GetDecompSortTier)
+                    .ThenBy(GetDecompSortPercent)
                     .ThenBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase)
-                : source.OrderByDescending(g => g.DecompPercent)
+                : source.OrderByDescending(GetDecompSortTier)
+                    .ThenByDescending(GetDecompSortPercent)
                     .ThenBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase),
             "port" => _sortAscending
                 ? source.OrderBy(g => g.PcPortPercent)
@@ -370,6 +374,39 @@ public partial class LibraryHomeWorkspaceView : UserControl
                 ? source.OrderBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase)
                 : source.OrderByDescending(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase)
         };
+
+    internal static bool HasCustomDecompLabel(UnifiedGameEntry entry)
+        => entry.HasSourceLeakReference || (entry.HasByteMatchReference && entry.Snapshot is null);
+
+    internal static bool IsGolemCompleteDecomp(UnifiedGameEntry entry)
+        => !HasCustomDecompLabel(entry) && entry.DecompComplete;
+
+    internal static bool IsDecompFinishedForCard(UnifiedGameEntry entry)
+        => HasCustomDecompLabel(entry) || entry.DecompComplete;
+
+    internal static bool IsPcPortFinishedForCard(UnifiedGameEntry entry)
+        => entry.IsNativePc
+            || (entry.Snapshot is null && entry.HasExternalPcPort)
+            || entry.PcPortComplete
+            || entry.PcPortPercent >= 99.95;
+
+    internal static bool IsModReadyCard(UnifiedGameEntry entry)
+        => IsDecompFinishedForCard(entry) && IsPcPortFinishedForCard(entry);
+
+    // Descending order of operations:
+    // 3 = Golem Complete (100% Golem decompiled)
+    // 2 = Custom text (source leak, byte-match, etc.)
+    // 1 = In-progress bar (> 0%)
+    // 0 = Empty bar (0%)
+    internal static int GetDecompSortTier(UnifiedGameEntry entry)
+    {
+        if (IsGolemCompleteDecomp(entry)) return 3;
+        if (HasCustomDecompLabel(entry)) return 2;
+        return entry.DecompPercent > 0.0 ? 1 : 0;
+    }
+
+    internal static double GetDecompSortPercent(UnifiedGameEntry entry)
+        => GetDecompSortTier(entry) == 1 ? entry.DecompPercent : 0.0;
 
     private static int GetStatusSortRank(GameWorkStatus status, bool workingFirst)
         => status switch
@@ -399,110 +436,160 @@ public partial class LibraryHomeWorkspaceView : UserControl
             MinHeight = 32
         };
 
-        var decompSlot = new Grid
+        Control statusArea;
+        if (IsModReadyCard(entry))
         {
-            Width = 150.0,
-            Height = 11.0,
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        if (entry.HasSourceLeakReference)
-        {
-            decompSlot.Children.Add(new TextBlock
+            var modReadySlot = new Grid
             {
-                Text = "source leak",
-                FontSize = 9,
-                FontWeight = FontWeight.Light,
-                LetterSpacing = 0.8,
-                LineHeight = 11,
-                Foreground = ParseBrush("#64B89A", "#64B89A"),
+                Width = 150.0,
+                Height = 24.0,
+                Margin = new Thickness(0, 2, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            modReadySlot.Children.Add(new TextBlock
+            {
+                Name = "ModReadyLabel",
+                Text = "Mod Ready",
+                FontSize = 13.5,
+                FontWeight = FontWeight.SemiBold,
+                LetterSpacing = 0.6,
+                LineHeight = 18,
+                Foreground = ParseBrush("#FACC15", "#FACC15"),
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center
             });
-            ToolTip.SetTip(decompSlot, $"Source Leak Reference: {entry.SourceLeakReference!.Title}");
-        }
-        else if (entry.HasByteMatchReference && entry.Snapshot is null)
-        {
-            decompSlot.Children.Add(new TextBlock
-            {
-                Text = "byte-match",
-                FontSize = 9,
-                FontWeight = FontWeight.Light,
-                LetterSpacing = 0.8,
-                LineHeight = 11,
-                Foreground = ParseBrush("#64B89A", "#64B89A"),
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
-            ToolTip.SetTip(decompSlot, $"Byte-Match Reference: {entry.ByteMatchReference!.Title}");
+            string decompPart = entry.HasSourceLeakReference
+                ? "Source Leak"
+                : (entry.HasByteMatchReference && entry.Snapshot is null ? "Byte-Match" : "Golem Complete (100%)");
+            string portPart = entry.IsNativePc
+                ? "Native PC"
+                : (entry.Snapshot is null && entry.HasExternalPcPort ? entry.ExternalPcPortName! : "PC Port (100%)");
+            ToolTip.SetTip(modReadySlot, $"Mod Ready — {decompPart} & {portPart}");
+            statusArea = modReadySlot;
         }
         else
         {
-            Border decompBar = BuildProgressBar(entry.DecompPercent, "#10B981", $"Decomp: {entry.DecompPercent:0.0}%");
-            decompBar.VerticalAlignment = VerticalAlignment.Center;
-            decompSlot.Children.Add(decompBar);
-        }
-
-        var pcPortSlot = new Grid
-        {
-            Width = 150.0,
-            Height = 11.0,
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        if (entry.IsNativePc)
-        {
-            pcPortSlot.Children.Add(new TextBlock
+            var decompSlot = new Grid
             {
-                Text = "native",
-                FontSize = 9,
-                FontWeight = FontWeight.Light,
-                LetterSpacing = 0.8,
-                LineHeight = 11,
-                Foreground = ParseBrush("#7899C2", "#7899C2"),
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
-            ToolTip.SetTip(pcPortSlot, "Native PC");
-        }
-        else if (entry.Snapshot is null && entry.HasExternalPcPort)
-        {
-            string portLabel = entry.ExternalPcPortName!.Trim().ToLowerInvariant();
-            pcPortSlot.Children.Add(new TextBlock
+                Width = 150.0,
+                Height = 11.0,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            if (entry.HasSourceLeakReference)
             {
-                Text = portLabel,
-                FontSize = 9,
-                FontWeight = FontWeight.Light,
-                LetterSpacing = 0.8,
-                LineHeight = 11,
-                Foreground = ParseBrush("#7899C2", "#7899C2"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
-            ToolTip.SetTip(pcPortSlot, $"PC Port: {entry.ExternalPcPortName}");
-        }
-        else
-        {
-            Border pcPortBar = BuildProgressBar(entry.PcPortPercent, "#3B82F6", $"PC Port: {entry.PcPortPercent:0.0}%");
-            pcPortBar.VerticalAlignment = VerticalAlignment.Center;
-            pcPortSlot.Children.Add(pcPortBar);
-        }
-
-        var barsPanel = new StackPanel
-        {
-            Spacing = 2,
-            Margin = new Thickness(0, 2, 0, 0),
-            Children =
-            {
-                decompSlot,
-                pcPortSlot
+                decompSlot.Children.Add(new TextBlock
+                {
+                    Text = "source leak",
+                    FontSize = 9,
+                    FontWeight = FontWeight.Light,
+                    LetterSpacing = 0.8,
+                    LineHeight = 11,
+                    Foreground = ParseBrush("#64B89A", "#64B89A"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                ToolTip.SetTip(decompSlot, $"Source Leak Reference: {entry.SourceLeakReference!.Title}");
             }
-        };
+            else if (entry.HasByteMatchReference && entry.Snapshot is null)
+            {
+                decompSlot.Children.Add(new TextBlock
+                {
+                    Text = "byte-match",
+                    FontSize = 9,
+                    FontWeight = FontWeight.Light,
+                    LetterSpacing = 0.8,
+                    LineHeight = 11,
+                    Foreground = ParseBrush("#64B89A", "#64B89A"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                ToolTip.SetTip(decompSlot, $"Byte-Match Reference: {entry.ByteMatchReference!.Title}");
+            }
+            else if (entry.DecompComplete)
+            {
+                decompSlot.Children.Add(new TextBlock
+                {
+                    Name = "GolemCompleteLabel",
+                    Text = "Golem Complete",
+                    FontSize = 9,
+                    FontWeight = FontWeight.Light,
+                    LetterSpacing = 0.8,
+                    LineHeight = 11,
+                    Foreground = ParseBrush("#64B89A", "#64B89A"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                ToolTip.SetTip(decompSlot, "Decomp: Golem Complete (100%)");
+            }
+            else
+            {
+                Control decompBar = BuildProgressBar(entry.DecompPercent, "#10B981", "#64B89A", $"Decomp: {entry.DecompPercent:0.0}%");
+                decompBar.VerticalAlignment = VerticalAlignment.Center;
+                decompSlot.Children.Add(decompBar);
+            }
+
+            var pcPortSlot = new Grid
+            {
+                Width = 150.0,
+                Height = 11.0,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            if (entry.IsNativePc)
+            {
+                pcPortSlot.Children.Add(new TextBlock
+                {
+                    Text = "native",
+                    FontSize = 9,
+                    FontWeight = FontWeight.Light,
+                    LetterSpacing = 0.8,
+                    LineHeight = 11,
+                    Foreground = ParseBrush("#7899C2", "#7899C2"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                ToolTip.SetTip(pcPortSlot, "Native PC");
+            }
+            else if (entry.Snapshot is null && entry.HasExternalPcPort)
+            {
+                string portLabel = entry.ExternalPcPortName!.Trim().ToLowerInvariant();
+                pcPortSlot.Children.Add(new TextBlock
+                {
+                    Text = portLabel,
+                    FontSize = 9,
+                    FontWeight = FontWeight.Light,
+                    LetterSpacing = 0.8,
+                    LineHeight = 11,
+                    Foreground = ParseBrush("#7899C2", "#7899C2"),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                });
+                ToolTip.SetTip(pcPortSlot, $"PC Port: {entry.ExternalPcPortName}");
+            }
+            else
+            {
+                Control pcPortBar = BuildProgressBar(entry.PcPortPercent, "#3B82F6", "#7899C2", $"PC Port: {entry.PcPortPercent:0.0}%");
+                pcPortBar.VerticalAlignment = VerticalAlignment.Center;
+                pcPortSlot.Children.Add(pcPortBar);
+            }
+
+            statusArea = new StackPanel
+            {
+                Spacing = 2,
+                Margin = new Thickness(0, 2, 0, 0),
+                Children =
+                {
+                    decompSlot,
+                    pcPortSlot
+                }
+            };
+        }
 
         var footerChildren = new StackPanel
         {
             Spacing = 6,
             Margin = new Thickness(10, 9, 10, 10),
-            Children = { titleText, barsPanel }
+            Children = { titleText, statusArea }
         };
 
         var cardContent = new StackPanel
@@ -668,40 +755,77 @@ public partial class LibraryHomeWorkspaceView : UserControl
         if (entry.IsPublishedOnGitHub)
         {
             bool playable = entry.IsPlayableOnGitHub;
-            var starPath = new Avalonia.Controls.Shapes.Path
+            Control badgeIcon;
+            if (playable)
             {
-                Name = "PublishedStarIcon",
-                Width = 18,
-                Height = 18,
-                Stretch = Stretch.Uniform,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                StrokeJoin = PenLineJoin.Round,
-                Fill = playable ? ParseBrush("#FACC15", "#FACC15") : Brushes.Transparent,
-                Stroke = playable ? ParseBrush("#FEF08A", "#FEF08A") : ParseBrush("#FACC15", "#FACC15"),
-                StrokeThickness = playable ? 1.2 : 2.0,
-                Data = Geometry.Parse("M 12,2 L 15.09,8.26 L 22,9.27 L 17,14.14 L 18.18,21.02 L 12,17.77 L 5.82,21.02 L 7,14.14 L 2,9.27 L 8.91,8.26 Z"),
-                Effect = new DropShadowEffect
+                badgeIcon = new Avalonia.Controls.Shapes.Path
                 {
-                    BlurRadius = 5,
-                    Opacity = 0.9,
-                    Color = Colors.Black,
-                    OffsetX = 0,
-                    OffsetY = 1
-                }
-            };
+                    Name = "PublishedStarIcon",
+                    Width = 18,
+                    Height = 18,
+                    Stretch = Stretch.Uniform,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    StrokeJoin = PenLineJoin.Round,
+                    Fill = ParseBrush("#FACC15", "#FACC15"),
+                    Stroke = ParseBrush("#FEF08A", "#FEF08A"),
+                    StrokeThickness = 1.2,
+                    Data = Geometry.Parse("M 12,2 L 15.09,8.26 L 22,9.27 L 17,14.14 L 18.18,21.02 L 12,17.77 L 5.82,21.02 L 7,14.14 L 2,9.27 L 8.91,8.26 Z"),
+                    Effect = new DropShadowEffect
+                    {
+                        BlurRadius = 5,
+                        Opacity = 0.9,
+                        Color = Colors.Black,
+                        OffsetX = 0,
+                        OffsetY = 1
+                    }
+                };
+            }
+            else
+            {
+                badgeIcon = new Border
+                {
+                    Width = 20,
+                    Height = 20,
+                    CornerRadius = new CornerRadius(10),
+                    Background = ParseBrush("#CC0D1117", "#CC0D1117"),
+                    BorderBrush = ParseBrush("#475569", "#475569"),
+                    BorderThickness = new Thickness(0.75),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Effect = new DropShadowEffect
+                    {
+                        BlurRadius = 5,
+                        Opacity = 0.9,
+                        Color = Colors.Black,
+                        OffsetX = 0,
+                        OffsetY = 1
+                    },
+                    Child = new Avalonia.Controls.Shapes.Path
+                    {
+                        Name = "PublishedStarIcon",
+                        Width = 16,
+                        Height = 16,
+                        Stretch = Stretch.Uniform,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Fill = ParseBrush("#F8FAFC", "#F8FAFC"),
+                        Data = Geometry.Parse("M12 0.297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12")
+                    }
+                };
+            }
 
             var starBadge = new Grid
             {
                 Name = "PublishedStarBadge",
-                Tag = playable ? "solid-gold-star" : "hollow-gold-star",
+                Tag = playable ? "solid-gold-star" : "github-logo",
                 Width = 20,
                 Height = 20,
                 Margin = new Thickness(7, 7, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Top,
                 Background = Brushes.Transparent,
-                Children = { starPath }
+                Children = { badgeIcon }
             };
             ToolTip.SetTip(
                 starBadge,
@@ -759,7 +883,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
             bool targetFinished = !entry.IsPlayableOnGitHub;
             var statusToggleItem = new MenuItem
             {
-                Header = entry.IsPlayableOnGitHub ? "☆ Mark as Working" : "★ Declare Finished"
+                Header = entry.IsPlayableOnGitHub ? "Mark as Working" : "★ Declare Finished"
             };
             statusToggleItem.Click += (_, _) => SetFinishedRequested?.Invoke(entry, targetFinished);
             menu.Items.Add(statusToggleItem);
@@ -813,31 +937,100 @@ public partial class LibraryHomeWorkspaceView : UserControl
         }
     }
 
-    private static Border BuildProgressBar(double percent, string fillHex, string tooltip)
+    private static Control BuildProgressBar(double percent, string fillHex, string labelHex, string tooltip)
     {
-        const double barWidth = 150.0;
+        const double slotWidth = 150.0;
         double clamped = Math.Clamp(percent, 0.0, 100.0);
-        double fillWidth = clamped <= 0.0 ? 0.0 : Math.Clamp(barWidth * (clamped / 100.0), 3.0, barWidth);
 
-        var track = new Border
+        if (clamped <= 0.0)
         {
-            Width = barWidth,
-            Height = 4.5,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Background = ParseBrush("#1E2332", "#1E2332"),
-            CornerRadius = new CornerRadius(2.25),
-            ClipToBounds = true,
-            Child = new Border
+            var emptyTrack = new Border
             {
-                Width = fillWidth,
+                Width = slotWidth,
                 Height = 4.5,
                 HorizontalAlignment = HorizontalAlignment.Left,
-                Background = ParseBrush(fillHex, fillHex),
-                CornerRadius = new CornerRadius(2.25)
-            }
+                VerticalAlignment = VerticalAlignment.Center,
+                Background = ParseBrush("#1E2332", "#1E2332"),
+                CornerRadius = new CornerRadius(2.25),
+                ClipToBounds = true
+            };
+            ToolTip.SetTip(emptyTrack, tooltip);
+            return emptyTrack;
+        }
+
+        double visualPct = Math.Max(clamped, 3.0);
+        var track = new Border
+        {
+            Height = 4.5,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+            Background = ParseBrush("#1E2332", "#1E2332"),
+            CornerRadius = new CornerRadius(2.25),
+            ClipToBounds = true
         };
-        ToolTip.SetTip(track, tooltip);
-        return track;
+
+        IBrush fillBrush = ParseBrush(fillHex, fillHex);
+        if (visualPct >= 99.95)
+        {
+            track.Child = new Border
+            {
+                Background = fillBrush,
+                CornerRadius = new CornerRadius(2.25)
+            };
+        }
+        else
+        {
+            var fillGrid = new Grid
+            {
+                ColumnDefinitions =
+                {
+                    new ColumnDefinition(visualPct, GridUnitType.Star),
+                    new ColumnDefinition(Math.Max(0.001, 100.0 - visualPct), GridUnitType.Star)
+                }
+            };
+            var fillBar = new Border
+            {
+                Background = fillBrush,
+                CornerRadius = new CornerRadius(2.25)
+            };
+            Grid.SetColumn(fillBar, 0);
+            fillGrid.Children.Add(fillBar);
+            track.Child = fillGrid;
+        }
+
+        var pctText = new TextBlock
+        {
+            Name = "BarPercentText",
+            Text = FormatBarPercent(clamped),
+            FontSize = 8.5,
+            FontWeight = FontWeight.SemiBold,
+            LineHeight = 11,
+            Foreground = ParseBrush(labelHex, fillHex),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+
+        var rowGrid = new Grid
+        {
+            Width = slotWidth,
+            Height = 11.0,
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(track, 0);
+        Grid.SetColumn(pctText, 1);
+        rowGrid.Children.Add(track);
+        rowGrid.Children.Add(pctText);
+        ToolTip.SetTip(rowGrid, tooltip);
+        return rowGrid;
+    }
+
+    private static string FormatBarPercent(double clamped)
+    {
+        if (clamped >= 99.95) return "100%";
+        if (clamped >= 1.0) return $"{Math.Min(99, (int)Math.Round(clamped))}%";
+        return $"{clamped:0.0}%";
     }
 
     private static string BuildCardTooltip(UnifiedGameEntry entry)
@@ -861,7 +1054,9 @@ public partial class LibraryHomeWorkspaceView : UserControl
         }
         else if (entry.HasDecomp)
         {
-            parts.Add($"Decomp: {entry.DecompPercent:0.0}%");
+            parts.Add(entry.DecompComplete
+                ? "Decomp: Golem Complete (100%)"
+                : $"Decomp: {entry.DecompPercent:0.0}%");
         }
         if (entry.HasPcPort)
         {
@@ -884,7 +1079,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
         }
         if (entry.IsPublishedOnGitHub)
         {
-            string pubStatus = entry.IsPlayableOnGitHub ? "Finished ★" : "Working ☆";
+            string pubStatus = entry.IsPlayableOnGitHub ? "Finished ★" : "Working";
             parts.Add($"GitHub: sheeshfr-mods/{entry.PublishedRepo!.RepoName} ({pubStatus})");
             parts.Add($"Unified Folder: Published/{entry.PublishedRepo.RepoName}");
         }
