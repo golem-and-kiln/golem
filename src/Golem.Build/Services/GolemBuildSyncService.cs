@@ -51,8 +51,6 @@ public sealed class GolemBuildSyncService : IDisposable
     private readonly ConcurrentDictionary<string, byte> _handledRequestIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _wiredProbeMissCount = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _lastPairedProbeUtc = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, (string PcSaveSig, DateTime LastSyncUtc)> _lastPrimarySaveSyncUtc = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, string> _lastAutoSyncedSaveHashByPeerGame = new(StringComparer.OrdinalIgnoreCase);
     private List<ResolvedProjectRecord> _projects = [];
     private List<UnifiedGameEntry> _unifiedGames = [];
     private List<CatalogGameItem>? _cachedCatalog;
@@ -110,11 +108,6 @@ public sealed class GolemBuildSyncService : IDisposable
             {
                 string peerKey = string.IsNullOrWhiteSpace(peer.PeerId) ? $"{peer.HostIp}:{peer.HttpPort}" : peer.PeerId;
                 _peerCatalogState.TryRemove(peerKey, out _);
-                _lastPrimarySaveSyncUtc.TryRemove(peerKey, out _);
-                foreach (string key in _lastAutoSyncedSaveHashByPeerGame.Keys.Where(k => k.StartsWith(peerKey + "|", StringComparison.OrdinalIgnoreCase)).ToList())
-                {
-                    _lastAutoSyncedSaveHashByPeerGame.TryRemove(key, out _);
-                }
                 SignalReverseSyncWake();
             }
         };
@@ -254,11 +247,6 @@ public sealed class GolemBuildSyncService : IDisposable
         if (string.IsNullOrWhiteSpace(peerId)) return;
         _registry.RemovePairedPlayDevice(peerId);
         _peerCatalogState.TryRemove(peerId, out _);
-        _lastPrimarySaveSyncUtc.TryRemove(peerId, out _);
-        foreach (string key in _lastAutoSyncedSaveHashByPeerGame.Keys.Where(k => k.StartsWith(peerId + "|", StringComparison.OrdinalIgnoreCase)).ToList())
-        {
-            _lastAutoSyncedSaveHashByPeerGame.TryRemove(key, out _);
-        }
         ActivityLog?.Invoke("Unlinked device");
         PairingChanged?.Invoke();
     }
@@ -267,8 +255,6 @@ public sealed class GolemBuildSyncService : IDisposable
     {
         bool hasPrimary = _registry.SetPrimaryPlayDevice(peerId);
         _peerCatalogState.Clear();
-        _lastPrimarySaveSyncUtc.Clear();
-        _lastAutoSyncedSaveHashByPeerGame.Clear();
         PairedPeerRecord? primary = _registry.GetPrimaryPlayDevice();
         ActivityLog?.Invoke(primary is not null
             ? $"Primary: {primary.Alias}"
@@ -1087,39 +1073,6 @@ public sealed class GolemBuildSyncService : IDisposable
             string localHost = LanDiscoveryService.GetLocalIpForPeer(peer.HostIp);
             string transport = isWiredPeer ? "wired" : "lan";
 
-            if (isAuthorized)
-            {
-                bool needPush = !_peerCatalogState.TryGetValue(peerKey, out var state)
-                    || !string.Equals(state.CatalogSig, catalogSig, StringComparison.Ordinal)
-                    || (DateTime.UtcNow - state.LastPushUtc) > TimeSpan.FromSeconds(12);
-
-                if (needPush)
-                {
-                    try
-                    {
-                        await _client.PushCatalogAsync(peer.HostIp, peer.HttpPort, new CatalogPushEnvelope
-                        {
-                            SourceAlias = alias,
-                            SourceHost = localHost,
-                            SourcePort = listenPort,
-                            SourceTransport = transport,
-                            IsPrimaryDevice = paired?.IsPrimary == true,
-                            Items = catalog
-                        }, ct, peerToken).ConfigureAwait(false);
-                        _peerCatalogState[peerKey] = (catalogSig, DateTime.UtcNow);
-                        _ = Task.Run(() => PushMissingArtworkToPeerAsync(peer, peerKey, catalog, peerToken, ct), ct);
-                    }
-                    catch
-                    {
-                    }
-                }
-            }
-
-            if (paired?.IsPrimary == true)
-            {
-                await AutoSyncPrimarySavesAsync(peer, paired, peerKey, catalog, ct).ConfigureAwait(false);
-            }
-
             try
             {
                 List<HandheldPendingRequest> pending = await _client.GetPendingRequestsAsync(peer.HostIp, peer.HttpPort, ct).ConfigureAwait(false);
@@ -1152,6 +1105,34 @@ public sealed class GolemBuildSyncService : IDisposable
             }
             catch
             {
+            }
+
+            if (isAuthorized)
+            {
+                bool needPush = !_peerCatalogState.TryGetValue(peerKey, out var state)
+                    || !string.Equals(state.CatalogSig, catalogSig, StringComparison.Ordinal)
+                    || (DateTime.UtcNow - state.LastPushUtc) > TimeSpan.FromSeconds(12);
+
+                if (needPush)
+                {
+                    try
+                    {
+                        await _client.PushCatalogAsync(peer.HostIp, peer.HttpPort, new CatalogPushEnvelope
+                        {
+                            SourceAlias = alias,
+                            SourceHost = localHost,
+                            SourcePort = listenPort,
+                            SourceTransport = transport,
+                            IsPrimaryDevice = paired?.IsPrimary == true,
+                            Items = catalog
+                        }, ct, peerToken).ConfigureAwait(false);
+                        _peerCatalogState[peerKey] = (catalogSig, DateTime.UtcNow);
+                        _ = Task.Run(() => PushMissingArtworkToPeerAsync(peer, peerKey, catalog, peerToken, ct), ct);
+                    }
+                    catch
+                    {
+                    }
+                }
             }
         }
     }
@@ -1265,6 +1246,15 @@ public sealed class GolemBuildSyncService : IDisposable
                     });
                     await _client.PushRomAsync(peer.HostIp, peer.HttpPort, rom.Value.Path, rom.Value.Platform, romProg, req.GameId, ct, peerToken).ConfigureAwait(false);
                 }
+
+                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                {
+                    RequestId = req.RequestId,
+                    GameId = req.GameId,
+                    Phase = "working",
+                    Message = "Packing PC port on PC...",
+                    Percentage = rcStart
+                }, ct, peerToken).ConfigureAwait(false);
 
                 zipPath = await BuildRcZipForDownloadAsync(req.GameId, ct).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
@@ -1537,136 +1527,6 @@ public sealed class GolemBuildSyncService : IDisposable
             .ThenByDescending(t => t.IsOnline)
             .ThenBy(t => t.Alias, StringComparer.OrdinalIgnoreCase)
             .ToList();
-    }
-
-    private async Task AutoSyncPrimarySavesAsync(
-        PeerAnnouncement peer,
-        PairedPeerRecord paired,
-        string peerKey,
-        List<CatalogGameItem> catalog,
-        CancellationToken ct)
-    {
-        string pcSaveSig = string.Join("|", catalog.Select(c => $"{c.GameId}:{c.SaveRevision}:{c.SaveCompositeSha256}"));
-        if (_lastPrimarySaveSyncUtc.TryGetValue(peerKey, out var prev)
-            && string.Equals(prev.PcSaveSig, pcSaveSig, StringComparison.Ordinal)
-            && (DateTime.UtcNow - prev.LastSyncUtc) < TimeSpan.FromSeconds(15))
-        {
-            return;
-        }
-
-        _lastPrimarySaveSyncUtc[peerKey] = (pcSaveSig, DateTime.UtcNow);
-        try
-        {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
-            List<InstalledGameState> remoteGames = await _client.GetRemoteGamesAsync(
-                peer.HostIp,
-                peer.HttpPort,
-                timeoutCts.Token,
-                paired.AuthToken).ConfigureAwait(false);
-            if (remoteGames.Count == 0) return;
-
-            var target = new HandheldSendTarget(
-                paired.PeerId,
-                string.IsNullOrWhiteSpace(paired.Alias) ? peer.Alias : paired.Alias,
-                peer.HostIp,
-                peer.HttpPort,
-                paired.AuthToken,
-                true,
-                IsPrimary: true);
-
-            foreach (InstalledGameState remoteGame in remoteGames)
-            {
-                if (ct.IsCancellationRequested || remoteGame.PendingConflictCount > 0) continue;
-
-                ResolvedProjectRecord? proj = FindProjectByIdOrTitle(remoteGame.GameId, remoteGame.GameTitle);
-                if (proj is null || string.IsNullOrWhiteSpace(proj.Snapshot.PcPortDir)) continue;
-
-                string portDir = proj.Snapshot.PcPortDir;
-                string memcardDir = Path.Combine(portDir, "userdata", "memcard");
-                string stagingDir = Path.Combine(portDir, "userdata", "saves_staging");
-                string backupDir = Path.Combine(portDir, "userdata", "saves_backup");
-                string revStatePath = Path.Combine(portDir, "userdata", "save_revision.json");
-
-                if (SaveStagingManager.ListPendingConflicts(stagingDir).Count > 0) continue;
-
-                string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
-                SaveRevisionState pcRev = SaveRevisionTracker.RefreshAndGetState(memcardDir, revStatePath, gameId, "Golem");
-                bool hasPcFiles = HasLocalSaveFiles(portDir);
-                bool hasHhFiles = !string.IsNullOrEmpty(remoteGame.SaveCompositeSha256) || remoteGame.SaveRevision > 0;
-                if (!hasPcFiles && !hasHhFiles) continue;
-                if (hasPcFiles && !string.IsNullOrEmpty(remoteGame.SaveCompositeSha256)
-                    && string.Equals(pcRev.CompositeSha256, remoteGame.SaveCompositeSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                bool pcDirty = pcRev.Revision > pcRev.LastSyncedRevision;
-                bool hhDirty = remoteGame.SaveRevision > remoteGame.SaveLastSyncedRevision;
-                string syncKey = $"{peer.PeerId}|{gameId}";
-
-                if ((hasPcFiles && !hasHhFiles)
-                    || (hasPcFiles && hasHhFiles && !hhDirty && (pcDirty || pcRev.Revision > remoteGame.SaveRevision)))
-                {
-                    if (!hhDirty
-                        && !string.IsNullOrEmpty(pcRev.CompositeSha256)
-                        && _lastAutoSyncedSaveHashByPeerGame.TryGetValue(syncKey, out string? lastHash)
-                        && string.Equals(lastHash, pcRev.CompositeSha256, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
-
-                    SaveSendGameResult sendRes = await SendSavesToTargetAsync(proj, target, ct, isAutoSync: true).ConfigureAwait(false);
-                    if (sendRes.Success && !string.IsNullOrEmpty(pcRev.CompositeSha256))
-                    {
-                        _lastAutoSyncedSaveHashByPeerGame[syncKey] = pcRev.CompositeSha256;
-                    }
-                    continue;
-                }
-
-                if (hasHhFiles)
-                {
-                    Directory.CreateDirectory(stagingDir);
-                    string tmpZip = Path.Combine(stagingDir, $".auto_in_{Guid.NewGuid():N}.zip");
-                    try
-                    {
-                        await _client.PullSavesAsync(peer.HostIp, peer.HttpPort, remoteGame.GameId, tmpZip, ct, paired.AuthToken).ConfigureAwait(false);
-                        SaveSyncResponse resp = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
-                            tmpZip,
-                            memcardDir,
-                            stagingDir,
-                            backupDir,
-                            gameId,
-                            proj.Snapshot.Title,
-                            proj.Snapshot.PlatformId,
-                            pcRev,
-                            revStatePath,
-                            string.IsNullOrWhiteSpace(paired.Alias) ? peer.Alias : paired.Alias,
-                            ct).ConfigureAwait(false);
-                        if (resp.Status == SaveSyncStatus.AutoPromoted)
-                        {
-                            SaveRevisionState updatedRev = SaveRevisionTracker.RefreshAndGetState(memcardDir, revStatePath, gameId, "Golem");
-                            if (!string.IsNullOrEmpty(updatedRev.CompositeSha256))
-                            {
-                                _lastAutoSyncedSaveHashByPeerGame[syncKey] = updatedRev.CompositeSha256;
-                            }
-                        }
-                        if (resp.Status is SaveSyncStatus.AutoPromoted or SaveSyncStatus.ConflictHeld)
-                        {
-                            ActivityLog?.Invoke(FormatShortSaveSyncLog("←", proj.Snapshot.Title, resp.Status, resp.Message));
-                            SaveSynced?.Invoke(resp);
-                        }
-                    }
-                    finally
-                    {
-                        try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
-                    }
-                }
-            }
-        }
-        catch
-        {
-        }
     }
 
     public bool HasLocalSaveFiles(string? portDir)

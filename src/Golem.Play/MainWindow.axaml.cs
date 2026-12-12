@@ -84,9 +84,11 @@ public partial class MainWindow : Window
     private bool _loadingUi;
     private bool _launching;
     private bool _downloading;
+    private string? _lastDownloadError;
     private bool _syncingCatalog;
     private bool _checkingAppUpdates;
     private bool _checkingGameUpdates;
+    private bool _checkingSelectedGameUpdate;
     private bool _installingUpdate;
     private bool _sendingAllSaves;
     private bool _retriedUpdateOnLanPeer;
@@ -807,8 +809,8 @@ public partial class MainWindow : Window
             }
             else if (_librarySortMode == "version")
             {
-                bool aUpd = catalogById.TryGetValue(a.GameId, out var ac) && IsGameUpdateAvailable(a, ac);
-                bool bUpd = catalogById.TryGetValue(b.GameId, out var bc) && IsGameUpdateAvailable(b, bc);
+                bool aUpd = FindCatalogMatch(a) is { } ac && IsGameUpdateAvailable(a, ac);
+                bool bUpd = FindCatalogMatch(b) is { } bc && IsGameUpdateAvailable(b, bc);
                 cmp = aUpd.CompareTo(bUpd);
                 if (cmp == 0)
                 {
@@ -1041,7 +1043,7 @@ public partial class MainWindow : Window
         string platUpper = string.IsNullOrWhiteSpace(game.Platform) ? "PORT" : game.Platform.ToUpperInvariant();
         string platBg = platUpper == "N64" ? "#991B1B" : platUpper == "PS2" ? "#1E3A8A" : platUpper == "PC" ? "#065F46" : "#312E81";
 
-        CatalogGameItem? catUpdate = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
+        CatalogGameItem? catUpdate = FindCatalogMatch(game);
         bool hasUpdateBadge = catUpdate is not null && IsGameUpdateAvailable(game, catUpdate);
         if (hasUpdateBadge || game.PendingConflictCount > 0)
         {
@@ -1136,6 +1138,15 @@ public partial class MainWindow : Window
         SwitchPage(PageDetail);
         DetailView.Offset = Vector.Zero;
 
+        if (!_headlessRender && !_runningSelfTest && IsDevMode)
+        {
+            if (IsWiredMode || _catalogViaReversePush)
+            {
+                EnqueuePendingRequest("refresh_catalog");
+            }
+            _ = LoadCatalogAsync(forceRefresh: true);
+        }
+
         string section = (scrollToSection ?? "").Trim().ToLowerInvariant();
         if (section is "saves" or "controls")
         {
@@ -1150,6 +1161,17 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RefreshActiveDetailHeader()
+    {
+        if (_activePage != PageDetail || _selectedGame is null) return;
+        InstalledGameState? fresh = _games.FirstOrDefault(g => string.Equals(g.GameId, _selectedGame.GameId, StringComparison.OrdinalIgnoreCase));
+        if (fresh is not null)
+        {
+            _selectedGame = fresh;
+        }
+        RenderDetailHeader(_selectedGame);
+    }
+
     private void RenderDetailHeader(InstalledGameState game)
     {
         string displayTitle = !string.IsNullOrWhiteSpace(game.Metadata?.DisplayTitle)
@@ -1159,15 +1181,35 @@ public partial class MainWindow : Window
         string verDisplay = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
         DetailTitleText.Text = displayTitle;
         DetailPlatformText.Text = string.IsNullOrWhiteSpace(game.Platform) ? "PORT" : game.Platform.ToUpperInvariant();
-        DetailVersionText.Text = $"Version {verDisplay}";
 
-        CatalogGameItem? catMatch = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
+        CatalogGameItem? catMatch = FindCatalogMatch(game);
         bool canUpdateGame = catMatch is not null && IsGameUpdateAvailable(game, catMatch);
         _selectedGameCatalogUpdate = canUpdateGame ? catMatch : null;
-        UpdateGameBtn.IsVisible = canUpdateGame;
+        UpdateGameBtn.IsVisible = true;
         if (canUpdateGame && catMatch is not null)
         {
-            UpdateGameBtn.Content = $"Update to {PortVersionService.FormatDisplay(catMatch.PortVersion)}";
+            string nextVer = PortVersionService.FormatDisplay(catMatch.PortVersion);
+            DetailVersionText.Text = $"Version {verDisplay}  ·  {nextVer} available";
+            DetailVersionText.Foreground = Brush.Parse("#67E8F9");
+            if (!_checkingSelectedGameUpdate)
+            {
+                UpdateGameBtn.Content = $"Update to {nextVer}";
+                UpdateGameBtn.Background = Brush.Parse("#0E7490");
+                UpdateGameBtn.BorderBrush = Brush.Parse("#06B6D4");
+                UpdateGameBtn.Foreground = Brush.Parse("#ECFEFF");
+            }
+        }
+        else
+        {
+            DetailVersionText.Text = $"Version {verDisplay}";
+            DetailVersionText.Foreground = Brush.Parse("#CBD5E1");
+            if (!_checkingSelectedGameUpdate)
+            {
+                UpdateGameBtn.Content = "Check for Updates";
+                UpdateGameBtn.Background = Brush.Parse("#1E2436");
+                UpdateGameBtn.BorderBrush = Brush.Parse("#3B4563");
+                UpdateGameBtn.Foreground = Brush.Parse("#F8FAFC");
+            }
         }
 
         Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath);
@@ -1910,6 +1952,7 @@ public partial class MainWindow : Window
                 SetStatus($"Catalog ready ({_catalog.Count} available from {workingTarget.Label}).");
                 UpdateLanStatusBadge();
                 RenderLibraryCards();
+                RefreshActiveDetailHeader();
                 RenderDownloadsCards();
                 _ = ReappraiseRomsAsync();
                 artStartedForLan = true;
@@ -1921,9 +1964,11 @@ public partial class MainWindow : Window
 
             _defaultGitHubCatalog = ghItems.ToList();
 
-            if (devMode && lanFetched is null && candidates.Count > 0 && !sawUnauthorized && _catalogViaReversePush && HasActiveDevPcConnection && _catalog.Count > 0)
+            bool usedReversePushFallback = false;
+            if (devMode && lanFetched is null && !sawUnauthorized && _catalogViaReversePush && HasActiveDevPcConnection && _catalog.Count > 0)
             {
                 lanFetched = _catalog.Where(c => !string.Equals(c.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)).ToList();
+                usedReversePushFallback = lanFetched.Count > 0;
             }
 
             List<CatalogGameItem> merged = MergeCatalogItems(ghItems, lanFetched);
@@ -1956,12 +2001,20 @@ public partial class MainWindow : Window
                 return false;
             }
 
-            _lastWorkingBuildTarget = lanFetched is not null ? workingTarget : null;
+            if (usedReversePushFallback)
+            {
+                _lastWorkingBuildTarget ??= _wiredPushBuildTarget;
+                _catalogViaReversePush = true;
+            }
+            else
+            {
+                _lastWorkingBuildTarget = lanFetched is not null ? workingTarget : null;
+                _catalogViaReversePush = false;
+            }
             _catalog = merged;
             _catalogNeedsLink = false;
             _catalogStatusError = null;
             _catalogLoadedOnce = true;
-            _catalogViaReversePush = false;
 
             foreach (CatalogGameItem item in _catalog)
             {
@@ -1972,16 +2025,19 @@ public partial class MainWindow : Window
             }
 
             string ghSourceLabel = $"github.com/orgs/{org}";
-            string sourceSummary = lanFetched is not null
-                ? $"{ghSourceLabel} + {workingTarget.Label}"
-                : ghSourceLabel;
+            string sourceSummary = usedReversePushFallback
+                ? $"{ghSourceLabel} + {(!string.IsNullOrWhiteSpace(_lastWorkingBuildTarget?.Label) ? _lastWorkingBuildTarget.Value.Label : "Build PC")}"
+                : (lanFetched is not null
+                    ? $"{ghSourceLabel} + {workingTarget.Label}"
+                    : ghSourceLabel);
             SetStatus($"Catalog ready ({_catalog.Count} available from {sourceSummary}).");
             UpdateLanStatusBadge();
             RenderLibraryCards();
+            RefreshActiveDetailHeader();
             RenderDownloadsCards();
             _ = ReappraiseRomsAsync();
 
-            if (lanFetched is not null && !artStartedForLan)
+            if (!usedReversePushFallback && lanFetched is not null && !artStartedForLan)
             {
                 _ = FetchMissingArtworkAsync(workingTarget, _catalog.ToList());
             }
@@ -2027,6 +2083,33 @@ public partial class MainWindow : Window
             rawSlug = SyncPathHelper.SlugifyGameId(c.DisplayTitle);
         }
         return $"{plat}:{rawSlug}";
+    }
+
+    private static string CanonicalInstalledKey(InstalledGameState g)
+    {
+        string plat = (g.Platform ?? "").Trim().ToLowerInvariant();
+        string rawSlug = !string.IsNullOrWhiteSpace(g.GameId)
+            ? g.GameId.Trim().ToLowerInvariant()
+            : SyncPathHelper.SlugifyGameId(g.GameTitle);
+
+        if (!string.IsNullOrEmpty(plat) && rawSlug.StartsWith(plat + "-", StringComparison.OrdinalIgnoreCase))
+        {
+            rawSlug = rawSlug[(plat.Length + 1)..];
+        }
+        if (string.IsNullOrWhiteSpace(rawSlug))
+        {
+            rawSlug = SyncPathHelper.SlugifyGameId(g.GameTitle);
+        }
+        return $"{plat}:{rawSlug}";
+    }
+
+    private CatalogGameItem? FindCatalogMatch(InstalledGameState game)
+    {
+        CatalogGameItem? exact = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact;
+
+        string targetKey = CanonicalInstalledKey(game);
+        return _catalog.FirstOrDefault(c => string.Equals(CanonicalCatalogKey(c), targetKey, StringComparison.OrdinalIgnoreCase));
     }
 
     private static GameMetadataPayload? MergeCatalogMetadata(GameMetadataPayload? primary, GameMetadataPayload? fallback)
@@ -2167,12 +2250,23 @@ public partial class MainWindow : Window
         Action<HandheldTransferStatusUpdate>? onProgress,
         TimeSpan timeout,
         string fileName = "",
-        string gameTitle = "")
+        string gameTitle = "",
+        TimeSpan? initialAckTimeout = null)
     {
         string reqId = EnqueuePendingRequest(kind, gameId, fileName: fileName, gameTitle: gameTitle);
         var tcs = new TaskCompletionSource<HandheldTransferStatusUpdate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool ackReceived = false;
+        Action<HandheldTransferStatusUpdate> wrappedProgress = upd =>
+        {
+            if (string.Equals(upd.RequestId, reqId, StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(upd.RequestId))
+            {
+                ackReceived = true;
+            }
+            onProgress?.Invoke(upd);
+        };
         _pendingTransferWaiters[reqId] = tcs;
-        _activeTransferProgressCallback = onProgress;
+        _activeTransferProgressCallback = wrappedProgress;
 
         if (_discovery is not null)
         {
@@ -2181,17 +2275,31 @@ public partial class MainWindow : Window
 
         try
         {
-            Task completed = await Task.WhenAny(tcs.Task, Task.Delay(timeout));
-            if (completed != tcs.Task)
+            TimeSpan remaining = timeout;
+            if (initialAckTimeout is { } ackSpan && ackSpan > TimeSpan.Zero && ackSpan < timeout)
             {
-                throw new TimeoutException($"Timed out waiting for PC to complete '{kind}'.");
+                Task initialDone = await Task.WhenAny(tcs.Task, Task.Delay(ackSpan));
+                if (initialDone != tcs.Task && !ackReceived)
+                {
+                    throw new TimeoutException($"No response from Golem Build PC for '{kind}' (verify Golem Build is open and USB/LAN link is active).");
+                }
+                remaining = timeout - ackSpan;
+            }
+
+            if (!tcs.Task.IsCompleted)
+            {
+                Task completed = await Task.WhenAny(tcs.Task, Task.Delay(remaining));
+                if (completed != tcs.Task)
+                {
+                    throw new TimeoutException($"Timed out waiting for PC to complete '{kind}'.");
+                }
             }
             return await tcs.Task;
         }
         finally
         {
             _pendingTransferWaiters.TryRemove(reqId, out _);
-            if (_activeTransferProgressCallback == onProgress)
+            if (_activeTransferProgressCallback == wrappedProgress)
             {
                 _activeTransferProgressCallback = null;
             }
@@ -2232,6 +2340,7 @@ public partial class MainWindow : Window
         SetStatus($"Catalog ready ({_catalog.Count} pushed by {label}).");
         RenderLibraryCards();
         RenderDownloadsCards();
+        RefreshActiveDetailHeader();
         if (_activePage == PageDetail)
         {
             RenderDetailSaves();
@@ -2575,7 +2684,12 @@ public partial class MainWindow : Window
         int stepIndex = 1,
         int totalSteps = 1)
     {
-        if (_downloading) return false;
+        if (_downloading)
+        {
+            _lastDownloadError = "Another download is already in progress.";
+            return false;
+        }
+        _lastDownloadError = null;
 
         bool isGitHubItem = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase);
         if (isGitHubItem && !string.IsNullOrWhiteSpace(item.ReleaseDownloadApiUrl))
@@ -2636,6 +2750,7 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
+                _lastDownloadError = ex.Message;
                 SetStatus($"GitHub download failed: {ex.Message}");
                 if (showCompletionPopup)
                 {
@@ -2653,11 +2768,13 @@ public partial class MainWindow : Window
         }
 
         (string Host, int Port)? target = ResolveBuildTarget();
-        if (target is null)
+        bool canUseReversePush = _catalogViaReversePush && HasActiveDevPcConnection;
+        if (target is null && !canUseReversePush)
         {
             string msg = isGitHubItem
                 ? $"No GitHub Release binary is uploaded for {item.DisplayTitle} ({item.GitHubRepoFullName}) yet, and no Golem Build PC is connected."
                 : "No Golem Build PC connected.";
+            _lastDownloadError = msg;
             SetStatus(msg);
             if (showCompletionPopup && isGitHubItem)
             {
@@ -2683,8 +2800,26 @@ public partial class MainWindow : Window
         string tmpZip = Path.Combine(_storage.ReleasesDir, $".dl_{Guid.NewGuid():N}.zip");
         try
         {
-            if (_catalogViaReversePush)
+            if (_catalogViaReversePush || target is null)
             {
+                return await RequestReverseInstallAsync(item, showCompletionPopup, ToOverallPct);
+            }
+
+            bool directReachable = false;
+            try
+            {
+                using var probeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2500));
+                PeerAnnouncement? probe = await _client.ProbePeerAsync(target.Value.Host, target.Value.Port, probeCts.Token);
+                directReachable = probe is not null;
+            }
+            catch
+            {
+                directReachable = false;
+            }
+
+            if (!directReachable)
+            {
+                _catalogViaReversePush = true;
                 return await RequestReverseInstallAsync(item, showCompletionPopup, ToOverallPct);
             }
 
@@ -2770,17 +2905,20 @@ public partial class MainWindow : Window
                 }
                 catch (Exception revEx)
                 {
+                    _lastDownloadError = revEx.Message;
                     SetStatus($"Download failed: {revEx.Message}");
                     if (showCompletionPopup) HideProgressOverlay();
                     return false;
                 }
             }
+            _lastDownloadError = ex.Message;
             SetStatus($"Download failed: {ex.Message}");
             if (showCompletionPopup) HideProgressOverlay();
             return false;
         }
         catch (Exception ex)
         {
+            _lastDownloadError = ex.Message;
             SetStatus($"Download failed: {ex.Message}");
             if (showCompletionPopup)
             {
@@ -2820,7 +2958,8 @@ public partial class MainWindow : Window
                 UpdateProgressOverlayState(string.IsNullOrWhiteSpace(upd.Message) ? $"Transferring {item.DisplayTitle}..." : upd.Message, toOverallPct(clamped));
                 if (!string.IsNullOrWhiteSpace(upd.Message)) SetStatus(upd.Message);
             },
-            TimeSpan.FromMinutes(10));
+            TimeSpan.FromMinutes(10),
+            initialAckTimeout: TimeSpan.FromSeconds(25));
 
         if (!string.Equals(result.Phase, "completed", StringComparison.OrdinalIgnoreCase))
         {
@@ -3187,8 +3326,88 @@ public partial class MainWindow : Window
 
     private async void OnUpdateSelectedGameClicked(object? sender, RoutedEventArgs e)
     {
-        if (_selectedGameCatalogUpdate is null) return;
-        await DownloadCatalogItemAsync(_selectedGameCatalogUpdate, showCompletionPopup: true);
+        if (_selectedGame is null || _checkingSelectedGameUpdate || _installingUpdate) return;
+
+        if (_selectedGameCatalogUpdate is not null)
+        {
+            await DownloadCatalogItemAsync(_selectedGameCatalogUpdate, showCompletionPopup: true);
+            RefreshActiveDetailHeader();
+            return;
+        }
+
+        InstalledGameState targetGame = _selectedGame;
+        string title = GetDisplayTitle(targetGame);
+        _checkingSelectedGameUpdate = true;
+        UpdateGameBtn.IsEnabled = false;
+        UpdateGameBtn.Content = "Checking...";
+        SetStatus($"Checking for updates to {title}...");
+
+        TaskCompletionSource<bool>? pushTcs = null;
+        if (IsDevMode)
+        {
+            pushTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _catalogPushWaiter = pushTcs;
+            EnqueuePendingRequest("refresh_catalog");
+            if (_discovery is not null)
+            {
+                _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
+            }
+        }
+
+        bool ok = false;
+        try
+        {
+            ok = await LoadCatalogAsync(forceRefresh: true);
+            if (_shuttingDown) return;
+
+            if (pushTcs is not null && !pushTcs.Task.IsCompleted && _selectedGame is not null && IsDevMode && HasActiveDevPcConnection)
+            {
+                CatalogGameItem? preCheck = FindCatalogMatch(_selectedGame);
+                if (preCheck is null || !IsGameUpdateAvailable(_selectedGame, preCheck))
+                {
+                    await Task.WhenAny(pushTcs.Task, Task.Delay(2500));
+                }
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_catalogPushWaiter, pushTcs))
+            {
+                _catalogPushWaiter = null;
+            }
+            _checkingSelectedGameUpdate = false;
+            UpdateGameBtn.IsEnabled = true;
+        }
+
+        if (_shuttingDown) return;
+
+        InstalledGameState currentGame = _games.FirstOrDefault(g => string.Equals(g.GameId, targetGame.GameId, StringComparison.OrdinalIgnoreCase)) ?? targetGame;
+        if (_selectedGame is not null && string.Equals(_selectedGame.GameId, currentGame.GameId, StringComparison.OrdinalIgnoreCase))
+        {
+            _selectedGame = currentGame;
+            RenderDetailHeader(currentGame);
+        }
+
+        CatalogGameItem? catMatch = FindCatalogMatch(currentGame);
+        if (catMatch is not null && IsGameUpdateAvailable(currentGame, catMatch))
+        {
+            _selectedGameCatalogUpdate = catMatch;
+            SetStatus($"Update {PortVersionService.FormatDisplay(catMatch.PortVersion)} found for {title} — downloading...");
+            await DownloadCatalogItemAsync(catMatch, showCompletionPopup: true);
+            RefreshActiveDetailHeader();
+        }
+        else
+        {
+            string verDisplay = PortVersionService.FormatDisplay(GetEffectivePortVersion(currentGame));
+            if (!ok && IsDevMode && !HasActiveDevPcConnection)
+            {
+                SetStatus($"Not connected to Golem Build — could not check updates ({verDisplay} installed).");
+            }
+            else
+            {
+                SetStatus($"{title} is up to date ({verDisplay}).");
+            }
+        }
     }
 
     private async Task LaunchSelectedAsync(bool forceProton)
@@ -5495,7 +5714,8 @@ public partial class MainWindow : Window
                 return;
             }
 
-            bool catalogOk = await LoadCatalogAsync(forceRefresh: true);
+            bool hasFreshReversePushCatalog = _catalogViaReversePush && HasActiveDevPcConnection && _catalog.Count > 0;
+            bool catalogOk = hasFreshReversePushCatalog || await LoadCatalogAsync(forceRefresh: true);
             if (_shuttingDown) return;
 
             if (!catalogOk)
@@ -5508,7 +5728,7 @@ public partial class MainWindow : Window
 
             foreach (InstalledGameState g in _games)
             {
-                CatalogGameItem? match = _catalog.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));
+                CatalogGameItem? match = FindCatalogMatch(g);
                 if (match is null) continue;
 
                 if (IsGameUpdateAvailable(g, match))
@@ -5540,7 +5760,7 @@ public partial class MainWindow : Window
 
             if (isStartupAuto)
             {
-                await ExecuteGameUpdatesAsync();
+                await ExecuteGameUpdatesAsync(isStartupAuto: true);
             }
             else
             {
@@ -5676,7 +5896,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task ExecuteGameUpdatesAsync()
+    private async Task ExecuteGameUpdatesAsync(bool isStartupAuto = false)
     {
         if (_installingUpdate || _shuttingDown) return;
         _installingUpdate = true;
@@ -5711,13 +5931,27 @@ public partial class MainWindow : Window
                 UpdateProgressOverlayState($"Downloading {PortVersionService.FormatDisplay(cat.PortVersion)}...", ((capturedStep - 1) * 100.0) / totalSteps);
 
                 bool ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps);
+                if (!ok && isStartupAuto && !_shuttingDown)
+                {
+                    UpdateProgressOverlayState($"Retrying {game.GameTitle}...", ((capturedStep - 1) * 100.0) / totalSteps);
+                    if (_discovery is not null)
+                    {
+                        _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
+                    }
+                    await Task.Delay(1500);
+                    if (!_shuttingDown)
+                    {
+                        ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps);
+                    }
+                }
                 if (ok)
                 {
                     completed.Add($"{game.GameTitle}: updated to {PortVersionService.FormatDisplay(cat.PortVersion)}");
                 }
                 else
                 {
-                    failed.Add($"{game.GameTitle}: port update failed");
+                    string reason = string.IsNullOrWhiteSpace(_lastDownloadError) ? "port update failed" : _lastDownloadError;
+                    failed.Add($"{game.GameTitle}: {reason}");
                 }
             }
 
@@ -5734,9 +5968,18 @@ public partial class MainWindow : Window
                 lines.Add("• All checked games are already up to date.");
             }
 
-            string title = lines.Count > 1 ? "Game Updates Complete" : "Game Update Complete";
+            string title;
+            if (completed.Count == 0 && failed.Count > 0)
+            {
+                title = failed.Count > 1 ? "Game Updates Failed" : "Game Update Failed";
+                SetStatus(failed[0]);
+            }
+            else
+            {
+                title = lines.Count > 1 ? "Game Updates Complete" : "Game Update Complete";
+                SetStatus($"{completed.Count} game/save update(s) completed.");
+            }
             ShowUpdateCompletePopup(title, string.Join("\n", lines));
-            SetStatus($"{completed.Count} game/save update(s) completed.");
             RefreshLibrary();
         }
         catch (Exception ex)
@@ -6246,6 +6489,42 @@ public partial class MainWindow : Window
             Assert(UniversalBackBtn.IsVisible, "Back button visible on Detail view");
             Assert(Math.Abs(_savedCatalogScrollOffset.Y - appliedScroll) < 0.5,
                 $"Saved catalog scroll offset mismatch: {_savedCatalogScrollOffset.Y} vs {appliedScroll}");
+
+            // Verify Detail hero action layout (Update/Check to left of Play in lower-right corner)
+            Assert(DetailHeroActionsPanel.HorizontalAlignment == HorizontalAlignment.Right
+                && DetailHeroActionsPanel.VerticalAlignment == VerticalAlignment.Bottom,
+                $"DetailHeroActionsPanel must be aligned Right/Bottom, got {DetailHeroActionsPanel.HorizontalAlignment}/{DetailHeroActionsPanel.VerticalAlignment}");
+            Assert(DetailHeroActionsPanel.Children.IndexOf(UpdateGameBtn) < DetailHeroActionsPanel.Children.IndexOf(PlayPrimaryBtn),
+                "UpdateGameBtn must precede PlayPrimaryBtn in DetailHeroActionsPanel");
+
+            CatalogGameItem? selftestCat = FindCatalogMatch(_selectedGame!);
+            Assert(selftestCat is not null, "selftest_game_02 catalog item must exist");
+            string origCatVer = selftestCat!.PortVersion;
+
+            // Update-available state
+            Assert(UpdateGameBtn.IsVisible
+                && (UpdateGameBtn.Content?.ToString()?.StartsWith("Update to ", StringComparison.Ordinal) ?? false)
+                && (DetailVersionText.Text?.Contains("available", StringComparison.Ordinal) ?? false),
+                $"Higher catalog version must update Detail header: visible={UpdateGameBtn.IsVisible}, btn='{UpdateGameBtn.Content}', verText='{DetailVersionText.Text}'");
+            Point updPos = UpdateGameBtn.TranslatePoint(new Point(0, 0), this)
+                ?? throw new InvalidOperationException("No UpdateGameBtn transform");
+            Point playPos = PlayPrimaryBtn.TranslatePoint(new Point(0, 0), this)
+                ?? throw new InvalidOperationException("No PlayPrimaryBtn transform");
+            Assert(updPos.X < playPos.X && playPos.X > width * 0.5,
+                $"UpdateGameBtn must sit left of lower-right PlayPrimaryBtn: updX={updPos.X:F1}, playX={playPos.X:F1}, winW={width}");
+
+            // Up-to-date state -> UpdateGameBtn stays visible as "Check for Updates"
+            selftestCat.PortVersion = GetEffectivePortVersion(_selectedGame!);
+            RenderDetailHeader(_selectedGame!);
+            UpdateLayout();
+            Assert(UpdateGameBtn.IsVisible && Equals(UpdateGameBtn.Content?.ToString(), "Check for Updates"),
+                $"UpdateGameBtn must remain visible with 'Check for Updates' when up-to-date, got visible={UpdateGameBtn.IsVisible} content='{UpdateGameBtn.Content}'");
+            Assert(!(DetailVersionText.Text?.Contains("available", StringComparison.OrdinalIgnoreCase) ?? false),
+                $"DetailVersionText must not show 'available' when up-to-date, got '{DetailVersionText.Text}'");
+
+            selftestCat.PortVersion = origCatVer;
+            RenderDetailHeader(_selectedGame!);
+            UpdateLayout();
 
             UniversalBackBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             UpdateLayout();

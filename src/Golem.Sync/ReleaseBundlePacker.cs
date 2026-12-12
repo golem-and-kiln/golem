@@ -254,7 +254,7 @@ public static class ReleaseBundlePacker
         }
 
         // Also copy any runtime data folders required by the port (like data/ if small & non-retail) only if explicitly beside exe
-        ZipArchiveEntry manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Optimal);
+        ZipArchiveEntry manifestEntry = zip.CreateEntry("manifest.json", CompressionLevel.Fastest);
         await using (Stream ms = manifestEntry.Open())
         {
             await JsonSerializer.SerializeAsync(ms, manifest, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
@@ -312,7 +312,7 @@ public static class ReleaseBundlePacker
     private static async Task WriteEntryFromFileAsync(ZipArchive zip, string filePath, string entryPath, CancellationToken ct)
     {
         var fi = new FileInfo(filePath);
-        ZipArchiveEntry entry = zip.CreateEntry(entryPath, CompressionLevel.Optimal);
+        ZipArchiveEntry entry = zip.CreateEntry(entryPath, CompressionLevel.Fastest);
         entry.LastWriteTime = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
         await using Stream es = entry.Open();
         await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 128, useAsync: true);
