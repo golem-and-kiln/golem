@@ -215,6 +215,13 @@ public sealed class LanDiscoveryService : IDisposable
                             {
                                 using var wiredUdp = new UdpClient(new IPEndPoint(uni.Address, 0));
                                 wiredUdp.EnableBroadcast = true;
+                                try
+                                {
+                                    wiredUdp.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, uni.Address.GetAddressBytes());
+                                }
+                                catch
+                                {
+                                }
                                 await wiredUdp.SendAsync(bytes, bytes.Length, multicastEp).ConfigureAwait(false);
                                 if (TryComputeDirectedBroadcast(uni, out string? wiredBcast) && !string.IsNullOrWhiteSpace(wiredBcast))
                                 {

@@ -3930,7 +3930,7 @@ public partial class MainWindow : Window
             Title = "SelfTest Mod",
             Origin = ModOriginIds.Pc,
             ModOverview = "Widescreen FOV and custom texture fixes.",
-            BlueprintIds = ["n64-fps-template"],
+            BlueprintIds = ["modern-movement"],
             CustomScopeNotes = ["Custom FOV slider"],
             WorkspaceRoot = mockModRoot,
             VanillaPath = mockModRoot,
@@ -3962,7 +3962,7 @@ public partial class MainWindow : Window
             if (!modPrompt.Contains("SelfTest Mod", StringComparison.Ordinal)
                 || !modPrompt.Contains("Focus on FOV", StringComparison.Ordinal)
                 || !modPrompt.Contains("Mod Scope — Blueprints vs Custom", StringComparison.Ordinal)
-                || !modPrompt.Contains("N64 FPS Template", StringComparison.Ordinal)
+                || !modPrompt.Contains("Modern Movement", StringComparison.Ordinal)
                 || !modPrompt.Contains("Custom FOV slider", StringComparison.Ordinal))
             {
                 throw new InvalidOperationException("BuildModPrompt check failed.");
@@ -4217,7 +4217,7 @@ public partial class MainWindow : Window
             _navHistory.Clear();
         }
 
-        // Verify Blueprints tab, N64 FPS Template loading, Apply prompt generation, and AI context export
+        // Verify Blueprints tab, Modern Movement loading, Apply prompt generation, and AI context export
         BlueprintService.RunSelfTest();
         if (NormalizeViewId("blueprints") != ViewBlueprints || NormalizeViewId("templates") != ViewBlueprints)
         {
@@ -4236,12 +4236,12 @@ public partial class MainWindow : Window
                 $"Blueprints view activation check failed (visible={BlueprintsWorkspaceHost.IsVisible}, topActions={BlueprintsTopActionsPanel.IsVisible}, title='{TopbarTitleText.Text}', count={BlueprintsWorkspaceHost.BlueprintCount}).");
         }
         BlueprintsWorkspaceHost.SelectPlatformFilter("n64");
-        BlueprintsWorkspaceHost.SelectBlueprintById("n64-fps-template");
+        BlueprintsWorkspaceHost.SelectBlueprintById("modern-movement");
         UpdateLayout();
-        if (!string.Equals(BlueprintsWorkspaceHost.SelectedBlueprintId, "n64-fps-template", StringComparison.Ordinal)
+        if (!string.Equals(BlueprintsWorkspaceHost.SelectedBlueprintId, "modern-movement", StringComparison.Ordinal)
             || BlueprintsWorkspaceHost.ChecklistItemCount <= 0)
         {
-            throw new InvalidOperationException($"Expected selected blueprint 'n64-fps-template' with checklist items, got '{BlueprintsWorkspaceHost.SelectedBlueprintId}' (items={BlueprintsWorkspaceHost.ChecklistItemCount}).");
+            throw new InvalidOperationException($"Expected selected blueprint 'modern-movement' with checklist items, got '{BlueprintsWorkspaceHost.SelectedBlueprintId}' (items={BlueprintsWorkspaceHost.ChecklistItemCount}).");
         }
         BlueprintsWorkspaceHost.OpenNewBlueprintModal();
         if (!BlueprintsWorkspaceHost.IsNewModalOpen || BlueprintsWorkspaceHost.IsEditMode)
@@ -4267,7 +4267,7 @@ public partial class MainWindow : Window
         BlueprintsWorkspaceHost.SelectTypeFilter("Universal");
         if (BlueprintsWorkspaceHost.VisibleBlueprintCount < 2
             || BlueprintsWorkspaceHost.VisibleBlueprintCount >= BlueprintsWorkspaceHost.BlueprintCount
-            || string.Equals(BlueprintsWorkspaceHost.SelectedBlueprintId, "n64-fps-template", StringComparison.Ordinal))
+            || string.Equals(BlueprintsWorkspaceHost.SelectedBlueprintId, "modern-movement", StringComparison.Ordinal))
         {
             throw new InvalidOperationException("BlueprintsWorkspaceHost SelectTypeFilter('Universal') check failed.");
         }
@@ -4292,17 +4292,17 @@ public partial class MainWindow : Window
         {
             throw new InvalidOperationException("Blueprints selection did not persist across skipIfUnchanged Bind.");
         }
-        BlueprintsWorkspaceHost.SelectBlueprintById("n64-fps-template");
+        BlueprintsWorkspaceHost.SelectBlueprintById("modern-movement");
         GolemAiContextSnapshot bpCtx = _workspaceRegistry.BuildAiContext(
             _hubRoot, _toolchainService, _resolvedProjects, _activePlatformId, _selectedGameTitle, _activeViewId, _referenceEntries, computeLiveModDiffs: false);
         if (string.IsNullOrWhiteSpace(bpCtx.BlueprintsRoot)
-            || !bpCtx.Blueprints.Any(b => string.Equals(b.Id, "n64-fps-template", StringComparison.Ordinal)))
+            || !bpCtx.Blueprints.Any(b => string.Equals(b.Id, "modern-movement", StringComparison.Ordinal)))
         {
-            throw new InvalidOperationException("golem_context.json snapshot missing blueprints_root or n64-fps-template.");
+            throw new InvalidOperationException("golem_context.json snapshot missing blueprints_root or modern-movement.");
         }
         SelectWorkspaceView(ViewObserver, persist: false);
         UpdateLayout();
-        Console.WriteLine($"[self-test] Blueprints tab ({BlueprintsWorkspaceHost.BlueprintCount} loaded, n64-fps-template + Apply prompt + golem_context) (OK)");
+        Console.WriteLine($"[self-test] Blueprints tab ({BlueprintsWorkspaceHost.BlueprintCount} loaded, modern-movement + Apply prompt + golem_context) (OK)");
 
         // Verify GDDS navigator tab
         GddsService.RunSelfTest(_workspaceRegistry.GolemRoot);

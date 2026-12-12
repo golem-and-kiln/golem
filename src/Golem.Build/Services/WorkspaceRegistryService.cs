@@ -3829,7 +3829,7 @@ public sealed class WorkspaceRegistryService
                - `semantic_root`: `{{{SemanticRoot}}}`
                - `pc_port_root`: `{{{PcPortRoot}}}`
                - `reference_library_root`: `{{{ReferenceLibraryRoot}}}` (strictly READ-ONLY vanilla upstream decomps & PC ports for AI lookup)
-               - `blueprints_root`: `{{{BlueprintsRoot}}}` (`blueprints[]` — reusable recomp & PC port boilerplates such as `n64-fps-template`)
+               - `blueprints_root`: `{{{BlueprintsRoot}}}` (`blueprints[]` — reusable recomp & PC port boilerplates such as `modern-movement`)
                - `vault_root`: `{{{VaultRoot}}}` (gitignored user-local harvest DBs — never commit or share online)
                - `toolchain[]`: exact paths and readiness of every tool
                - `projects[]`: every connected ROM/game with `rom_path`, `pc_install_dir`, `intake_dir`, `pc_deploy`, `semantic_dir`, `pc_port_dir`, `is_disconnected`, and live pipeline progress

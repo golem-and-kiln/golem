@@ -44,7 +44,7 @@ Open **only** the guide that matches what you are doing right now:
 | :--- | :--- |
 | Bootstrapping a ROM, Truth Oracle (`recomp/`), symbols, structs, clean C99 (`decomp/`), shadow verification, or `summary.json` | [agent_docs/SEMANTIC_WORKFLOW.md](agent_docs/SEMANTIC_WORKFLOW.md) |
 | Wiring native graphics/audio/input/saves, building Windows `.exe`s, F12 bug reports, or universal PC port standards | [agent_docs/PC_PORT_WORKFLOW.md](agent_docs/PC_PORT_WORKFLOW.md) |
-| Applying a reusable genre/system recomp boilerplate (e.g. N64 FPS template from 007 TWINE, Universal Menu Mouse UX) | [blueprints/](blueprints/) |
+| Applying a reusable genre/system recomp boilerplate (e.g. Modern Movement for 1st & 3rd person MKB + Twin-Stick, Universal Menu Mouse UX) | [blueprints/](blueprints/) |
 | Modding PC games, Official Mod SDK community ports (`mod_contract.json`), Bare-Bones Recomp forks, `tunables.json`, or proxy DLLs | [agent_docs/MODDING_WORKFLOW.md](agent_docs/MODDING_WORKFLOW.md) |
 | Looking up or logging cross-project hardware quirks, microcodes (`F3DJFG`/`RT64`), or `N64Recomp` / PS2 renderer traps (**GDDS**) | [agent_docs/GDDS.md](agent_docs/GDDS.md) |
 | Finding which compiler, recompiler, splitter, renderer, or bundled script to invoke across scopes (`shared`/`pc`/`n64`/`ps1`/`ps2`/`misc`) | [agent_docs/TOOLCHAIN_REFERENCE.md](agent_docs/TOOLCHAIN_REFERENCE.md) |

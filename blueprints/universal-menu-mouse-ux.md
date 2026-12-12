@@ -1,6 +1,6 @@
 ---
 id: universal-menu-mouse-ux
-title: Mouse Menus & Intro Skips
+title: Mouse Menus
 category: UX Standard
 platforms: n64, ps1, ps2, pc
 genre: Universal
@@ -10,7 +10,7 @@ summary: Mandatory built-in standard for every Golem PC port — point-and-click
 tags: ux, menu, mouse, cursor, capture, gameplay-detection, intro-skip, universal
 ---
 
-# Mouse Menus & Intro Skips
+# Mouse Menus
 
 > **Built-In Standard (Auto-Included):** This capability is a **mandatory baseline requirement** automatically built into every Golem PC port (`N64`, `PS1`, `PS2`, `PC`). It is kept here as the authoritative implementation spec and for retrofitting older ports.
 

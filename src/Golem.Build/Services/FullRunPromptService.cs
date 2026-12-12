@@ -671,20 +671,20 @@ public static class FullRunPromptService
 
         var bpMock = new BlueprintItem
         {
-            Id = "n64-fps-template",
-            Title = "N64 FPS Template (007 TWINE Baseline)",
-            Category = "Recomp Boilerplate",
-            Platforms = ["n64"],
-            Genre = "FPS",
+            Id = "modern-movement",
+            Title = "Modern Movement",
+            Category = "Controls",
+            Platforms = ["all"],
+            Genre = "1st & 3rd Person",
             DonorGame = "007 The World Is Not Enough",
             DonorPortRel = Path.Combine("pc port", "007 The World Is Not Enough"),
-            Summary = "Modern N64 FPS boilerplate.",
-            FilePath = Path.Combine(hubRoot, "blueprints", "n64-fps-template.md"),
-            Checklist = ["4-profile input layer", "Decoupled WASD strafe + mouse look"],
+            Summary = "Unified modern MKB + Twin-Stick movement and camera controls.",
+            FilePath = Path.Combine(hubRoot, "blueprints", "modern-movement.md"),
+            Checklist = ["4-profile input layer", "Decoupled WASD / Left Stick strafe + Mouse / Right Stick look"],
             BodyMarkdown = "# Template Body\nApply controls and hooks cleanly."
         };
         string bpPrompt = BuildBlueprintApplyPrompt(bpMock, n64Mock, hubRoot, toolchain, "Use 80% ADS scale.");
-        if (!bpPrompt.Contains("n64-fps-template", StringComparison.Ordinal)
+        if (!bpPrompt.Contains("modern-movement", StringComparison.Ordinal)
             || !bpPrompt.Contains("SelfTest N64 Game", StringComparison.Ordinal)
             || !bpPrompt.Contains("4-profile input layer", StringComparison.Ordinal)
             || !bpPrompt.Contains("Use 80% ADS scale.", StringComparison.Ordinal))

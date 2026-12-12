@@ -1,6 +1,6 @@
 ---
 id: golem-f1-overlay
-title: Shared Golem F1 Overlay Kit & Live Preview Sandbox
+title: Golem Overlay
 category: UX Standard
 platforms: n64, ps1, ps2
 genre: Universal
@@ -10,7 +10,7 @@ summary: Shared modern Dear ImGui F1 overlay shell, theme studio, controller vis
 tags: ux, overlay, f1, imgui, theme, gamepad, mods, savestates, universal
 ---
 
-# Shared Golem F1 Overlay Kit & Live Preview Sandbox
+# Golem Overlay
 
 Reusable Dear ImGui F1 Settings, HUD overlays, and F12 Bug Report UI located in `toolchain/bundled/golem-overlay/`, paired with a standalone live preview app (`GolemOverlayPreview.exe`) that runs without any game or ROM.
 

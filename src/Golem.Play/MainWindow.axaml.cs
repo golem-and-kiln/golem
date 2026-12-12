@@ -390,6 +390,14 @@ public partial class MainWindow : Window
                 bool wiredAllowed = IsDevMode && IsWiredMode && IsWiredLinkConfigured;
                 if (wiredAllowed)
                 {
+                    if (OperatingSystem.IsLinux())
+                    {
+                        bool newlyConfigured = await WiredLinkSetupService.EnsureLinuxEthernetLinkLocalAsync(immediate: false, ct).ConfigureAwait(false);
+                        if (newlyConfigured)
+                        {
+                            _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+                        }
+                    }
                     await ProbeWiredPeersOnceAsync(ct).ConfigureAwait(false);
                 }
 
@@ -6315,6 +6323,7 @@ public partial class MainWindow : Window
                 Assert(EnableWiredSettingsBtn.IsVisible && !WiredEnabledBadge.IsVisible && !ReapplyWiredSettingsBtn.IsVisible && !DisableWiredSettingsBtn.IsVisible,
                     "Wired panel must show Enable USB-to-Ethernet before enabling");
 
+                WiredLinkSetupService.RunSelfTest();
                 ApplyWiredLinkEnabled("Self-test USB-to-Ethernet enabled.", showPopup: false, triggerDiscovery: false);
                 UpdateLayout();
                 Assert(WiredEnabledBadge.IsVisible && !EnableWiredSettingsBtn.IsVisible && ReapplyWiredSettingsBtn.IsVisible && DisableWiredSettingsBtn.IsVisible,

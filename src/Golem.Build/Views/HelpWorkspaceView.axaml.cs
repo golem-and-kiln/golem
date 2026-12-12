@@ -90,7 +90,7 @@ public partial class HelpWorkspaceView : UserControl
                 ]),
                 new(null, "Blueprints & Custom Prompts", null, "#22D3EE",
                 [
-                    "Reusable game-feel templates (like N64 FPS Template, Mouse Menus & Intro Skips, and Controller & Rumble Combo Pak) and custom LLM prompts stored in blueprints/*.md, browsed and edited in the Blueprints tab and taggable on Mods."
+                    "Reusable game-feel templates (like Modern Movement, Mouse Menus & Intro Skips, and Controller & Rumble Combo Pak) and custom LLM prompts stored in blueprints/*.md, browsed and edited in the Blueprints tab and taggable on Mods."
                 ]),
                 new(null, "GDDS (Gaming Dewey Decimal System)", null, "#38BDF8",
                 [
@@ -251,7 +251,7 @@ public partial class HelpWorkspaceView : UserControl
             [
                 new(null, "Blueprints & Custom Prompts", "Standard game-feel baselines plus editable custom prompts.", "#22D3EE",
                 [
-                    "Built-in blueprints (N64 FPS Template, Mouse Menus & Intro Skips, N64 Controller & Rumble Combo Pak) define clean, consistent input, cursor, and pak behavior without touching gameplay logic.",
+                    "Built-in blueprints (Modern Movement, Mouse Menus & Intro Skips, N64 Controller & Rumble Combo Pak) define clean, consistent input, cursor, and pak behavior without touching gameplay logic.",
                     "Click 'New Blueprint' to save your own prompt with multi-console selection (including automatic 'All' rollup) and Type categories ('FPS', 'Universal', or custom types via 'Add New'). Use the 'Edit' button in the inspector whenever you intentionally want to update a blueprint."
                 ]),
                 new(null, "Mods Workbench & Blueprint Scope Tracking", "Separate shared blueprint behavior from per-mod custom work.", "#C084FC",

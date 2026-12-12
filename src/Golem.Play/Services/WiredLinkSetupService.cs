@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
@@ -25,6 +27,22 @@ public static class WiredLinkSetupService
     public const string HelperScriptPath = "/etc/golem/golem-usb-link.sh";
     public const string SudoersPath = "/etc/sudoers.d/golem-usb-link";
     public const string DefaultGadgetIp = "169.254.77.2";
+
+    private static readonly ConcurrentDictionary<string, DateTime> _carrierNoIpSinceUtc = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, DateTime> _lastNmAttemptUtc = new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] ExcludedLinuxIfacePrefixes =
+    [
+        "wl", "ww", "docker", "veth", "br-", "virbr", "tailscale",
+        "wg", "tun", "tap", "zt", "ham", "utun", "podman", "cni", "flannel", "usb"
+    ];
+
+    private sealed record LinuxWiredAdapterInfo(
+        string Name,
+        bool HasCarrier,
+        List<string> Ipv4Addresses,
+        bool HasLinkLocalIpv4,
+        bool HasNonLinkLocalIpv4);
 
     private const string HelperScriptContent =
         "#!/usr/bin/env bash\n" +
@@ -207,12 +225,12 @@ public static class WiredLinkSetupService
         {
             string ips = FormatCurrentLinkLocalIps();
             string detail = string.IsNullOrEmpty(ips)
-                ? "Windows natively binds UsbNcm (169.254.x.x) when your handheld connects over a USB-A to USB-C cable."
-                : $"Windows natively binds UsbNcm (169.254.x.x). Active link-local IP(s): {ips}";
+                ? "Windows natively binds link-local (169.254.x.x) on USB-to-Ethernet adapters and UsbNcm cables."
+                : $"Windows natively binds link-local (169.254.x.x) on USB-to-Ethernet adapters and UsbNcm cables. Active link-local IP(s): {ips}";
             return Task.FromResult(new WiredLinkSetupResult(
                 true,
                 WiredLinkSetupStatus.Ok,
-                "USB-C Direct-Link ready on Windows.",
+                "USB-to-Ethernet Direct-Link ready on Windows.",
                 detail));
         }
 
@@ -233,13 +251,15 @@ public static class WiredLinkSetupService
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            TearDownLinuxWiredNmProfiles();
+
             if (!IsHelperInstalledOnLinux())
             {
                 return new WiredLinkSetupResult(
                     true,
                     WiredLinkSetupStatus.Ok,
-                    "USB-C gadget was not active.",
-                    "Handheld USB-C ports are in normal Host mode.");
+                    "USB-to-Ethernet Direct-Link disabled.",
+                    "Ethernet Adapter Mode turned off; handheld ports remain in normal Host mode.");
             }
 
             var (exit, stdout, stderr) = RunCommand("sudo", ["-n", HelperScriptPath, "stop"], TimeSpan.FromSeconds(6));
@@ -261,9 +281,240 @@ public static class WiredLinkSetupService
         }, ct);
     }
 
+    internal static bool IsCandidateWiredEthernetName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        string trimmed = name.Trim();
+        if (string.Equals(trimmed, "lo", StringComparison.OrdinalIgnoreCase)) return false;
+        foreach (string prefix in ExcludedLinuxIfacePrefixes)
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static Task<bool> EnsureLinuxEthernetLinkLocalAsync(bool immediate = false, CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return Task.FromResult(false);
+        }
+
+        return Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            return EnsureLinuxEthernetLinkLocal(immediate, out _);
+        }, ct);
+    }
+
+    private static List<LinuxWiredAdapterInfo> FindLinuxWiredEthernetAdapters()
+    {
+        var results = new List<LinuxWiredAdapterInfo>();
+        if (!OperatingSystem.IsLinux() || !Directory.Exists("/sys/class/net"))
+        {
+            return results;
+        }
+
+        NetworkInterface[] allNics;
+        try
+        {
+            allNics = NetworkInterface.GetAllNetworkInterfaces();
+        }
+        catch
+        {
+            allNics = [];
+        }
+
+        try
+        {
+            foreach (string entry in Directory.EnumerateFileSystemEntries("/sys/class/net"))
+            {
+                string name = Path.GetFileName(entry);
+                if (!IsCandidateWiredEthernetName(name)) continue;
+                if (Directory.Exists(Path.Combine(entry, "wireless"))
+                    || Directory.Exists(Path.Combine(entry, "phy80211")))
+                {
+                    continue;
+                }
+                if (!Directory.Exists(Path.Combine(entry, "device")))
+                {
+                    continue;
+                }
+
+                bool hasCarrier = false;
+                try
+                {
+                    string carrierPath = Path.Combine(entry, "carrier");
+                    if (File.Exists(carrierPath))
+                    {
+                        hasCarrier = string.Equals(File.ReadAllText(carrierPath).Trim(), "1", StringComparison.Ordinal);
+                    }
+                }
+                catch
+                {
+                    hasCarrier = false;
+                }
+
+                var ipv4s = new List<string>();
+                bool hasLinkLocal = false;
+                bool hasNonLinkLocal = false;
+
+                NetworkInterface? ni = allNics.FirstOrDefault(n => string.Equals(n.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (ni is not null)
+                {
+                    try
+                    {
+                        foreach (UnicastIPAddressInformation ua in ni.GetIPProperties().UnicastAddresses)
+                        {
+                            if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                            byte[] b = ua.Address.GetAddressBytes();
+                            if (b.Length != 4) continue;
+                            ipv4s.Add(ua.Address.ToString());
+                            if (b[0] == 169 && b[1] == 254)
+                            {
+                                if (!(b[2] == 0 && b[3] == 0) && !(b[2] == 255 && b[3] == 255))
+                                {
+                                    hasLinkLocal = true;
+                                }
+                            }
+                            else
+                            {
+                                hasNonLinkLocal = true;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                results.Add(new LinuxWiredAdapterInfo(name, hasCarrier, ipv4s, hasLinkLocal, hasNonLinkLocal));
+            }
+        }
+        catch
+        {
+        }
+
+        return results;
+    }
+
+    private static bool EnsureLinuxEthernetLinkLocal(bool immediate, out string? configuredSummary)
+    {
+        configuredSummary = null;
+        if (!OperatingSystem.IsLinux()) return false;
+
+        bool configuredAny = false;
+        var configuredNames = new List<string>();
+        List<LinuxWiredAdapterInfo> adapters = FindLinuxWiredEthernetAdapters();
+
+        foreach (LinuxWiredAdapterInfo adapter in adapters)
+        {
+            if (!adapter.HasCarrier || adapter.HasLinkLocalIpv4 || adapter.HasNonLinkLocalIpv4)
+            {
+                _carrierNoIpSinceUtc.TryRemove(adapter.Name, out _);
+                continue;
+            }
+
+            DateTime now = DateTime.UtcNow;
+            DateTime firstSeen = _carrierNoIpSinceUtc.GetOrAdd(adapter.Name, now);
+            if (!immediate && (now - firstSeen) < TimeSpan.FromSeconds(6))
+            {
+                continue;
+            }
+
+            if (!immediate && _lastNmAttemptUtc.TryGetValue(adapter.Name, out DateTime lastTry)
+                && (now - lastTry) < TimeSpan.FromSeconds(15))
+            {
+                continue;
+            }
+
+            _lastNmAttemptUtc[adapter.Name] = now;
+
+            string conName = $"golem-wired-{adapter.Name}";
+            var (listExit, listOut, _) = RunCommand("nmcli", ["-t", "-f", "NAME", "connection", "show"], TimeSpan.FromSeconds(4));
+            if (listExit != 0) continue;
+
+            bool profileExists = listOut
+                .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .Any(line => string.Equals(line.Trim(), conName, StringComparison.Ordinal));
+
+            (int cfgExit, _, _) = profileExists
+                ? RunCommand("nmcli", ["connection", "modify", conName, "connection.interface-name", adapter.Name, "ipv4.method", "link-local", "ipv6.method", "ignore", "connection.autoconnect", "no"], TimeSpan.FromSeconds(6))
+                : RunCommand("nmcli", ["connection", "add", "type", "ethernet", "ifname", adapter.Name, "con-name", conName, "ipv4.method", "link-local", "ipv6.method", "ignore", "connection.autoconnect", "no"], TimeSpan.FromSeconds(6));
+
+            if (cfgExit != 0) continue;
+
+            var (upExit, _, _) = RunCommand("nmcli", ["connection", "up", conName], TimeSpan.FromSeconds(10));
+            if (upExit == 0)
+            {
+                Thread.Sleep(500);
+                _carrierNoIpSinceUtc.TryRemove(adapter.Name, out _);
+                configuredAny = true;
+                configuredNames.Add(adapter.Name);
+            }
+        }
+
+        if (configuredAny)
+        {
+            configuredSummary = $"Configured link-local (169.254.x.x) on: {string.Join(", ", configuredNames)}";
+        }
+        return configuredAny;
+    }
+
+    private static void TearDownLinuxWiredNmProfiles()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        try
+        {
+            var (exit, stdout, _) = RunCommand("nmcli", ["-t", "-f", "NAME", "connection", "show", "--active"], TimeSpan.FromSeconds(4));
+            if (exit != 0 || string.IsNullOrWhiteSpace(stdout)) return;
+            foreach (string rawLine in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                string name = rawLine.Trim();
+                if (name.StartsWith("golem-wired-", StringComparison.Ordinal))
+                {
+                    _ = RunCommand("nmcli", ["connection", "down", name], TimeSpan.FromSeconds(5));
+                }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static WiredLinkSetupResult BuildEthernetAdapterModeResult(bool immediate)
+    {
+        EnsureLinuxEthernetLinkLocal(immediate, out _);
+        string ips = FormatCurrentLinkLocalIps();
+        _ = FindLinuxWiredEthernetAdapters();
+
+        if (!string.IsNullOrEmpty(ips))
+        {
+            return new WiredLinkSetupResult(
+                true,
+                WiredLinkSetupStatus.Ok,
+                "USB-to-Ethernet Direct Link active (Ethernet Adapter Mode).",
+                $"Active link-local adapter(s): {ips}. Golem Play is ready to sync with Golem Build over the Ethernet cable — no USB Device Mode or password needed.");
+        }
+
+        return new WiredLinkSetupResult(
+            true,
+            WiredLinkSetupStatus.Ok,
+            "USB-to-Ethernet enabled (Ethernet Adapter Mode).",
+            "This handheld's USB-C ports are Host-only (no USB Device Mode). Connect your PC and handheld using USB-to-Ethernet adapters + an Ethernet cable — Golem Play will auto-configure link-local (169.254.x.x) and connect automatically.");
+    }
+
     private static WiredLinkSetupResult EnableOnLinux(string? sudoPassword, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+
+        if (!IsGadgetActiveOnLinux() && FindLinuxWiredEthernetAdapters().Any(a => a.HasLinkLocalIpv4))
+        {
+            return BuildEthernetAdapterModeResult(immediate: true);
+        }
 
         if (IsHelperInstalledOnLinux())
         {
@@ -271,14 +522,10 @@ public static class WiredLinkSetupService
             return MapHelperStartResult(startExit, startOut, startErr, alreadyInstalled: true);
         }
 
-        var (hasAnyUdc, udcDiag) = ProbeLinuxUdcCapability();
+        var (hasAnyUdc, _) = ProbeLinuxUdcCapability();
         if (!hasAnyUdc)
         {
-            return new WiredLinkSetupResult(
-                false,
-                WiredLinkSetupStatus.NoUdc,
-                "Handheld USB-C port does not expose Device Mode (UDC).",
-                udcDiag);
+            return BuildEthernetAdapterModeResult(immediate: true);
         }
 
         // Check if passwordless sudo already works
@@ -325,13 +572,7 @@ public static class WiredLinkSetupService
         string combined = $"{stderr}\n{stdout}".Trim();
         if (exit == 10 || combined.Contains("NO_UDC:", StringComparison.OrdinalIgnoreCase))
         {
-            return new WiredLinkSetupResult(
-                false,
-                WiredLinkSetupStatus.NoUdc,
-                "No USB Device Controller (UDC) active on this handheld.",
-                string.IsNullOrWhiteSpace(combined)
-                    ? "Try the other USB-C port on your Legion Go S, or enable USB Dual-Role Device (DRD) / XHCI Device Mode in BIOS."
-                    : combined);
+            return BuildEthernetAdapterModeResult(immediate: true);
         }
 
         if (exit == 0)
@@ -464,6 +705,36 @@ public static class WiredLinkSetupService
         catch (Exception ex)
         {
             return (-1, "", ex.Message);
+        }
+    }
+
+    public static void RunSelfTest()
+    {
+        string[] accepted = ["eth0", "enp4s0u1", "enx00e04c680102"];
+        foreach (string name in accepted)
+        {
+            if (!IsCandidateWiredEthernetName(name))
+            {
+                throw new InvalidOperationException($"WiredLinkSetupService expected '{name}' to be accepted as wired Ethernet.");
+            }
+        }
+
+        string[] rejected = ["", "lo", "wlan0", "docker0", "vethabc", "tailscale0", "usb0"];
+        foreach (string name in rejected)
+        {
+            if (IsCandidateWiredEthernetName(name))
+            {
+                throw new InvalidOperationException($"WiredLinkSetupService expected '{name}' to be rejected as wired Ethernet.");
+            }
+        }
+
+        if (!OperatingSystem.IsLinux())
+        {
+            WiredLinkSetupResult res = EnableWiredLinkAsync().GetAwaiter().GetResult();
+            if (!res.Success || res.Status != WiredLinkSetupStatus.Ok)
+            {
+                throw new InvalidOperationException("WiredLinkSetupService Windows EnableWiredLinkAsync self-test failed.");
+            }
         }
     }
 }

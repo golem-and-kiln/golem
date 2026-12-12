@@ -39,7 +39,7 @@ public static class BlueprintService
         }
 
         return results
-            .OrderByDescending(b => string.Equals(b.Id, "n64-fps-template", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(b => string.Equals(b.Id, "modern-movement", StringComparison.OrdinalIgnoreCase))
             .ThenBy(b => b.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
