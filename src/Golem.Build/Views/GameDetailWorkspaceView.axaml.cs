@@ -1658,8 +1658,9 @@ public partial class GameDetailWorkspaceView : UserControl
         var card = new Border
         {
             Classes = { "gameCoverSurface" },
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
+            Margin = new Thickness(1),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
             ClipToBounds = true,
             Child = new StackPanel
             {
@@ -1678,11 +1679,19 @@ public partial class GameDetailWorkspaceView : UserControl
             }
         };
 
+        var frame = new Border
+        {
+            Classes = { "gameCoverFrame" },
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            IsHitTestVisible = false
+        };
+
         var btn = new Button
         {
             Classes = { "gameCoverCardBtn" },
             Margin = new Thickness(0, 0, 10, 10),
-            Content = card
+            Content = new Panel { Children = { card, frame } }
         };
         btn.Click += async (_, _) =>
         {

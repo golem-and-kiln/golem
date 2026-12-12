@@ -116,6 +116,7 @@ public partial class MainWindow : Window
     private TaskCompletionSource<bool>? _catalogPushWaiter;
     private Action<HandheldTransferStatusUpdate>? _activeTransferProgressCallback;
     private readonly CancellationTokenSource _wiredMonitorCts = new();
+    private CancellationTokenSource? _postUpdateBannerDismissCts;
     private string _lastStatusMessage = "Ready.";
     private bool _runningSelfTest;
     private bool _shuttingDown;
@@ -531,6 +532,7 @@ public partial class MainWindow : Window
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         _shuttingDown = true;
+        CancelPostUpdateBannerAutoDismiss();
         try { _wiredMonitorCts.Cancel(); } catch { }
         _wiredMonitorCts.Dispose();
         CancelActiveCapture();
@@ -3969,6 +3971,10 @@ public partial class MainWindow : Window
     {
         UpdateCompleteOverlay.IsVisible = false;
         SetStatus("Ready.");
+        if (UpdateBanner.IsVisible && string.Equals(UpdateBannerBadgeText.Text, "UPDATED", StringComparison.Ordinal))
+        {
+            SchedulePostUpdateBannerAutoDismiss(2500);
+        }
         if (_relaunchGameAfterCompleteOk is not null)
         {
             var pending = _relaunchGameAfterCompleteOk.Value;
@@ -3979,7 +3985,55 @@ public partial class MainWindow : Window
     }
 
     private void OnDismissUpdateBannerClicked(object? sender, RoutedEventArgs e)
-        => UpdateBanner.IsVisible = false;
+    {
+        CancelPostUpdateBannerAutoDismiss();
+        UpdateBanner.IsVisible = false;
+    }
+
+    private void CancelPostUpdateBannerAutoDismiss()
+    {
+        try
+        {
+            _postUpdateBannerDismissCts?.Cancel();
+            _postUpdateBannerDismissCts?.Dispose();
+        }
+        catch
+        {
+        }
+        _postUpdateBannerDismissCts = null;
+    }
+
+    private void SchedulePostUpdateBannerAutoDismiss(int delayMs = 3500)
+    {
+        CancelPostUpdateBannerAutoDismiss();
+        if (_headlessRender && !_runningSelfTest) return;
+
+        var cts = new CancellationTokenSource();
+        _postUpdateBannerDismissCts = cts;
+        CancellationToken ct = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || _shuttingDown) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || _shuttingDown) return;
+                    if (UpdateBanner.IsVisible
+                        && !UpdateCompleteOverlay.IsVisible
+                        && string.Equals(UpdateBannerBadgeText.Text, "UPDATED", StringComparison.Ordinal))
+                    {
+                        UpdateBanner.IsVisible = false;
+                    }
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }, CancellationToken.None);
+    }
 
     private void ShowPostUpdateBanner()
     {
@@ -4016,6 +4070,8 @@ public partial class MainWindow : Window
         ShowUpdateCompletePopup(
             items.Count > 1 ? "Updates Complete" : "Update Complete",
             string.Join("\n", items.Select(x => $"• {x}")));
+
+        SchedulePostUpdateBannerAutoDismiss(3500);
     }
 
     private async Task RunStartupAutoUpdateAsync()
@@ -4239,6 +4295,7 @@ public partial class MainWindow : Window
         UpdatePromptOverlay.IsVisible = true;
         UpdatePromptInstallBtn.Focus();
 
+        CancelPostUpdateBannerAutoDismiss();
         UpdateBanner.Background = Brush.Parse("#172554");
         UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
         UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
@@ -4309,6 +4366,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            CancelPostUpdateBannerAutoDismiss();
             HideProgressOverlay();
             UpdateBannerProgress.IsVisible = false;
             TransferProgressBar.IsVisible = false;
@@ -4427,6 +4485,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            CancelPostUpdateBannerAutoDismiss();
             HideProgressOverlay();
             UpdateBannerProgress.IsVisible = false;
             TransferProgressBar.IsVisible = false;
@@ -5001,6 +5060,39 @@ public partial class MainWindow : Window
                 }
 
                 Console.WriteLine("[self-test] Dev-gated blank Catalog + Settings order + OS env handoff + sheeshfr-mods parser (OK)");
+
+                // 5. Green UPDATED banner auto-dismiss test
+                ShowPostUpdateBanner();
+                Assert(UpdateBanner.IsVisible && Equals(UpdateBannerBadgeText.Text, "UPDATED"), "Post-update banner must be visible with UPDATED pill");
+                UpdateCompleteOverlay.IsVisible = false;
+                SchedulePostUpdateBannerAutoDismiss(120);
+                var bannerFrame = new DispatcherFrame();
+                var waitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+                waitTimer.Tick += (_, _) =>
+                {
+                    waitTimer.Stop();
+                    bannerFrame.Continue = false;
+                };
+                waitTimer.Start();
+                Dispatcher.UIThread.PushFrame(bannerFrame);
+                Assert(!UpdateBanner.IsVisible, "Green UPDATED banner must auto-dismiss after delay");
+
+                UpdateBannerBadgeText.Text = "UPDATE AVAILABLE";
+                UpdateBanner.IsVisible = true;
+                SchedulePostUpdateBannerAutoDismiss(80);
+                var stayFrame = new DispatcherFrame();
+                var stayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+                stayTimer.Tick += (_, _) =>
+                {
+                    stayTimer.Stop();
+                    stayFrame.Continue = false;
+                };
+                stayTimer.Start();
+                Dispatcher.UIThread.PushFrame(stayFrame);
+                Assert(UpdateBanner.IsVisible, "Non-UPDATED banner must not be auto-dismissed");
+                CancelPostUpdateBannerAutoDismiss();
+                UpdateBanner.IsVisible = false;
+                Console.WriteLine("[self-test] Green UPDATED banner auto-dismiss (OK)");
             }
             finally
             {

@@ -524,14 +524,23 @@ public partial class HandheldWorkspaceView : UserControl
         var surface = new Border
         {
             Classes = { "gameCoverSurface" },
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(1),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(9),
             ClipToBounds = true,
             Child = new StackPanel
             {
                 Spacing = 0,
                 Children = { coverContainer, footerStack }
             }
+        };
+
+        var frame = new Border
+        {
+            Classes = { "gameCoverFrame" },
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            IsHitTestVisible = false
         };
 
         var menu = new ContextMenu();
@@ -557,7 +566,7 @@ public partial class HandheldWorkspaceView : UserControl
             Width = CardWidth,
             Height = CardHeight,
             Margin = new Thickness(0, 0, 14, 16),
-            Content = surface,
+            Content = new Panel { Children = { surface, frame } },
             ContextMenu = menu
         };
         string tipState = isWired ? "Wired Direct Link" : (isOnline ? "Online" : "Offline");
