@@ -175,8 +175,17 @@ public static class ReleaseBundlePacker
         List<ControlBindingEntry>? defaultControls = null;
         if (!string.IsNullOrWhiteSpace(portDir))
         {
-            string portSettingsPath = Path.Combine(portDir, "userdata", "settings.json");
-            defaultControls = PortControlsTranslator.LoadFromSettingsJson(portSettingsPath, gameTitle, platLower).Bindings;
+            string canonicalControlsPath = Path.Combine(portDir, "userdata", "default_controls.json");
+            GameControlsConfig? canonical = PortControlsTranslator.LoadDefaultControlsFile(canonicalControlsPath, gameTitle, platLower);
+            if (canonical is { Bindings.Count: > 0 })
+            {
+                defaultControls = canonical.Bindings;
+            }
+            else
+            {
+                string portSettingsPath = Path.Combine(portDir, "userdata", "settings.json");
+                defaultControls = PortControlsTranslator.LoadFromSettingsJson(portSettingsPath, gameTitle, platLower).Bindings;
+            }
         }
 
         var manifest = new ReleaseManifest

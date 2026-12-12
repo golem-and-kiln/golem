@@ -3773,6 +3773,28 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException(
                     $"PortWorkspaceHost scheduled spurious auto-save right after binding '{snap007.Title}'.");
             }
+            PortWorkspaceHost.SelectTab(2);
+            UpdateLayout();
+            if (!PortWorkspaceHost.IsUpdateControlsButtonVisible || PortWorkspaceHost.HasUnsavedControlChanges)
+            {
+                throw new InvalidOperationException("PortWorkspaceHost Update Controls bar check failed.");
+            }
+            string tempControlsPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"golem_def_ctrl_{Guid.NewGuid():N}.json");
+            try
+            {
+                Golem.Sync.GameControlsConfig sampleCfg = Golem.Sync.PortControlsTranslator.BuildDefaultConfig("007 The World Is Not Enough", PlatformIds.N64);
+                sampleCfg.Bindings[0].KbmBinding = "Z";
+                Golem.Sync.PortControlsTranslator.SaveDefaultControlsFile(tempControlsPath, sampleCfg);
+                Golem.Sync.GameControlsConfig? loadedCfg = Golem.Sync.PortControlsTranslator.LoadDefaultControlsFile(tempControlsPath, "007 The World Is Not Enough", PlatformIds.N64);
+                if (loadedCfg is null || !string.Equals(loadedCfg.Bindings[0].DefaultKbm, "Z", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("Canonical default_controls.json round-trip check failed.");
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(tempControlsPath)) File.Delete(tempControlsPath); } catch { }
+            }
             PortWorkspaceHost.SelectTab(3);
             if (!PortWorkspaceHost.ActiveSettingsJsonPath.EndsWith(
                     System.IO.Path.Combine("007 The World Is Not Enough", "userdata", "settings.json"),
@@ -3789,7 +3811,7 @@ public partial class MainWindow : Window
                 throw new InvalidOperationException("PortWorkspaceHost Log tab check failed.");
             }
             PortWorkspaceHost.SelectTab(0);
-            Console.WriteLine($"[self-test] Per-game PC Port settings & Log tab ('{snap007.Title}', {PortWorkspaceHost.GameSpecificSettingsCount} game-specific keys, log='{PortWorkspaceHost.PortLogMeta}') (OK)");
+            Console.WriteLine($"[self-test] Per-game PC Port settings, Update Controls & Log tab ('{snap007.Title}', {PortWorkspaceHost.GameSpecificSettingsCount} game-specific keys, log='{PortWorkspaceHost.PortLogMeta}') (OK)");
         }
 
         // Verify honest progress metrics when legacy hub games are present

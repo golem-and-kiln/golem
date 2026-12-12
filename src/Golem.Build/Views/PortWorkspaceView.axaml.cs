@@ -85,6 +85,8 @@ public partial class PortWorkspaceView : UserControl
     private int _loadUiGen;
     private bool _isPortReadyToLaunch;
     private GameControlsConfig? _controlsConfig;
+    private bool _controlsDirty;
+    private bool _controlsJustUpdated;
     private ControlBindingEntry? _capturingEntry;
     private bool _capturingIsController;
     private Button? _capturingButton;
@@ -128,6 +130,8 @@ public partial class PortWorkspaceView : UserControl
     public bool IsModsTabSelected => ModsTabItem is not null && ReferenceEquals(MainTabs?.SelectedItem, ModsTabItem);
     public bool IsModsTabVisible => ModsTabItem?.IsVisible == true && MainTabs?.IsVisible == true;
     public string PortLogMeta => PortLogMetaText?.Text ?? "";
+    public bool IsUpdateControlsButtonVisible => UpdateControlsBtn?.IsVisible == true && ConsoleControlsGrid?.IsVisible == true;
+    public bool HasUnsavedControlChanges => _controlsDirty;
 
     public PortWorkspaceView()
     {
@@ -733,13 +737,72 @@ public partial class PortWorkspaceView : UserControl
             _controlsConfig.Customized = true;
         }
 
+        _controlsDirty = true;
+        _controlsJustUpdated = false;
         StopCaptureOnly();
         bool prevLoading = _loadingUi;
         _loadingUi = true;
         try { PopulateControlsUi(); }
         finally { _loadingUi = prevLoading; }
 
-        SaveSettingsToDisk();
+        UpdateControlsActionUi();
+    }
+
+    private void UpdateControlsActionUi()
+    {
+        if (ControlsUpdateStatusText is null || UpdateControlsBtn is null) return;
+        if (_controlsDirty)
+        {
+            ControlsUpdateStatusText.Text = "Unsaved default control changes — click Update Controls to apply locally.";
+            ControlsUpdateStatusText.Foreground = ParseBrush("#FCD34D");
+            UpdateControlsBtn.Content = "Update Controls •";
+            UpdateControlsBtn.Background = ParseBrush("#2563EB");
+            UpdateControlsBtn.BorderBrush = ParseBrush("#60A5FA");
+            UpdateControlsBtn.Foreground = ParseBrush("#FFFFFF");
+        }
+        else if (_controlsJustUpdated)
+        {
+            ControlsUpdateStatusText.Text = "Default controls updated locally ✓ — ships to Golem Play on the next GitHub release.";
+            ControlsUpdateStatusText.Foreground = ParseBrush("#6EE7B7");
+            UpdateControlsBtn.Content = "Update Controls";
+            UpdateControlsBtn.Background = ParseBrush("#065F46");
+            UpdateControlsBtn.BorderBrush = ParseBrush("#10B981");
+            UpdateControlsBtn.Foreground = ParseBrush("#D1FAE5");
+        }
+        else
+        {
+            ControlsUpdateStatusText.Text = "Canonical default controls — updates apply to local builds here and ship to Golem Play on the next release.";
+            ControlsUpdateStatusText.Foreground = ParseBrush("#94A3B8");
+            UpdateControlsBtn.Content = "Update Controls";
+            UpdateControlsBtn.Background = ParseBrush("#1E293B");
+            UpdateControlsBtn.BorderBrush = ParseBrush("#334155");
+            UpdateControlsBtn.Foreground = ParseBrush("#E2E8F0");
+        }
+    }
+
+    private void OnUpdateControlsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_controlsConfig is null) return;
+        string? settingsPath = _report.SettingsJsonPath;
+        if (string.IsNullOrWhiteSpace(settingsPath) || string.IsNullOrWhiteSpace(_report.PortDir) || !Directory.Exists(_report.PortDir))
+        {
+            return;
+        }
+
+        foreach (ControlBindingEntry entry in _controlsConfig.Bindings)
+        {
+            entry.DefaultKbm = string.IsNullOrWhiteSpace(entry.KbmBinding) ? "Unbound" : entry.KbmBinding.Trim();
+            entry.DefaultController = string.IsNullOrWhiteSpace(entry.ControllerBinding) ? "Unbound" : entry.ControllerBinding.Trim();
+        }
+        _controlsConfig.Customized = false;
+
+        string canonicalPath = Path.Combine(Path.GetDirectoryName(settingsPath)!, "default_controls.json");
+        PortControlsTranslator.SaveDefaultControlsFile(canonicalPath, _controlsConfig);
+        SaveSettingsToDisk(explicitSave: true, includeControls: true);
+
+        _controlsDirty = false;
+        _controlsJustUpdated = true;
+        UpdateControlsActionUi();
     }
 
     private void CancelActiveCapture()
@@ -1195,11 +1258,21 @@ public partial class PortWorkspaceView : UserControl
             VolumeSlider.Value = Math.Clamp(GetInt(audio, "volume", 100), 0, 100);
             MuteCheck.IsChecked = GetBool(audio, "mute", false);
 
-            _controlsConfig = PortControlsTranslator.LoadFromControlsNode(
-                ctrl,
-                _snapshot?.Title ?? "",
-                _snapshot?.PlatformId ?? "");
+            _controlsDirty = false;
+            _controlsJustUpdated = false;
+            string? canonicalPath = !string.IsNullOrWhiteSpace(path)
+                ? Path.Combine(Path.GetDirectoryName(path)!, "default_controls.json")
+                : null;
+            _controlsConfig = PortControlsTranslator.LoadDefaultControlsFile(
+                    canonicalPath,
+                    _snapshot?.Title ?? "",
+                    _snapshot?.PlatformId ?? "")
+                ?? PortControlsTranslator.LoadFromControlsNode(
+                    ctrl,
+                    _snapshot?.Title ?? "",
+                    _snapshot?.PlatformId ?? "");
             PopulateControlsUi();
+            UpdateControlsActionUi();
 
             PopulateGameSpecificSettings(root);
         }
@@ -1719,7 +1792,7 @@ public partial class PortWorkspaceView : UserControl
         VolumeValueText.Text = $"{VolumeSlider.Value:0}%";
     }
 
-    private void SaveSettingsToDisk(bool explicitSave = false)
+    private void SaveSettingsToDisk(bool explicitSave = false, bool includeControls = false)
     {
         string? path = _report.SettingsJsonPath;
         if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(_report.PortDir) || !Directory.Exists(_report.PortDir))
@@ -1825,7 +1898,7 @@ public partial class PortWorkspaceView : UserControl
                 ctrl["swap_z_and_l"] = false;
                 ctrl["swap_left_stick_and_dpad"] = false;
             }
-            if (_controlsConfig is not null)
+            if (_controlsConfig is not null && (includeControls || ctrl["action_bindings"] is null))
             {
                 PortControlsTranslator.WriteControlsToJsonObject(ctrl, _controlsConfig, writeLegacyPlatformBindings: false);
             }

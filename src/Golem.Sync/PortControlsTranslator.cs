@@ -730,4 +730,91 @@ public static class PortControlsTranslator
         "Right Ctrl" => 228, "Right Shift" => 229,
         _ => 0
     };
+
+    /// <summary>
+    /// Loads canonical developer-approved default controls from <c>userdata/default_controls.json</c>.
+    /// Promotes each saved binding into its entry's <c>DefaultKbm</c> and <c>DefaultController</c> values.
+    /// </summary>
+    public static GameControlsConfig? LoadDefaultControlsFile(
+        string? defaultControlsPath,
+        string gameIdOrTitle,
+        string platform)
+    {
+        if (string.IsNullOrWhiteSpace(defaultControlsPath) || !File.Exists(defaultControlsPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            string raw = File.ReadAllText(defaultControlsPath);
+            GameControlsConfig? parsed = JsonSerializer.Deserialize<GameControlsConfig>(raw, GolemSyncDefaults.JsonOptions);
+            if (parsed is null || parsed.Bindings.Count == 0)
+            {
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(parsed.GameId)) parsed.GameId = gameIdOrTitle;
+            if (string.IsNullOrWhiteSpace(parsed.Platform)) parsed.Platform = (platform ?? "").Trim().ToLowerInvariant();
+            parsed.Customized = true;
+
+            foreach (ControlBindingEntry entry in parsed.Bindings)
+            {
+                entry.KbmBinding = string.IsNullOrWhiteSpace(entry.KbmBinding) ? "Unbound" : entry.KbmBinding.Trim();
+                entry.ControllerBinding = string.IsNullOrWhiteSpace(entry.ControllerBinding) ? "Unbound" : entry.ControllerBinding.Trim();
+                entry.DefaultKbm = entry.KbmBinding;
+                entry.DefaultController = entry.ControllerBinding;
+            }
+
+            NormalizeSorted(parsed);
+            parsed.Customized = false;
+            return parsed;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Writes canonical developer-approved default controls to <c>userdata/default_controls.json</c>.
+    /// Every binding is promoted to the new holy-grail default (<c>DefaultKbm</c>/<c>DefaultController</c>).
+    /// </summary>
+    public static void SaveDefaultControlsFile(string defaultControlsPath, GameControlsConfig config)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(defaultControlsPath);
+        ArgumentNullException.ThrowIfNull(config);
+
+        string? parentDir = Path.GetDirectoryName(defaultControlsPath);
+        if (!string.IsNullOrWhiteSpace(parentDir))
+        {
+            Directory.CreateDirectory(parentDir);
+        }
+
+        var canonical = new GameControlsConfig
+        {
+            GameId = config.GameId,
+            Platform = (config.Platform ?? "").Trim().ToLowerInvariant(),
+            Customized = false,
+            UpdatedUtc = DateTime.UtcNow.ToString("O"),
+            Bindings = config.Bindings.Select(b =>
+            {
+                string kbm = string.IsNullOrWhiteSpace(b.KbmBinding) ? "Unbound" : b.KbmBinding.Trim();
+                string ctrl = string.IsNullOrWhiteSpace(b.ControllerBinding) ? "Unbound" : b.ControllerBinding.Trim();
+                return new ControlBindingEntry
+                {
+                    ActionId = b.ActionId,
+                    DisplayName = b.DisplayName,
+                    Description = b.Description,
+                    KbmBinding = kbm,
+                    ControllerBinding = ctrl,
+                    DefaultKbm = kbm,
+                    DefaultController = ctrl
+                };
+            }).ToList()
+        };
+
+        string json = JsonSerializer.Serialize(canonical, GolemSyncDefaults.JsonOptions) + "\n";
+        File.WriteAllText(defaultControlsPath, json, Encoding.UTF8);
+    }
 }
