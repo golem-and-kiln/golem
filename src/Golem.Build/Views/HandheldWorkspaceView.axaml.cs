@@ -32,7 +32,8 @@ public partial class HandheldWorkspaceView : UserControl
         PairedPeerRecord? Paired,
         PeerAnnouncement? LivePeer,
         bool IsWired,
-        bool IsEphemeralWired);
+        bool IsEphemeralWired,
+        bool IsPrimary);
 
     private readonly StringBuilder _logSb = new();
     private readonly Dictionary<string, List<InstalledGameState>> _remoteGamesByPeer = new(StringComparer.OrdinalIgnoreCase);
@@ -178,7 +179,8 @@ public partial class HandheldWorkspaceView : UserControl
                 paired,
                 wired,
                 IsWired: true,
-                IsEphemeralWired: paired is null));
+                IsEphemeralWired: paired is null,
+                IsPrimary: paired?.IsPrimary == true));
         }
 
         foreach (PairedPeerRecord dev in _linkedDevices)
@@ -191,7 +193,8 @@ public partial class HandheldWorkspaceView : UserControl
                 dev,
                 live,
                 IsWired: live?.IsDirectWired == true,
-                IsEphemeralWired: false));
+                IsEphemeralWired: false,
+                IsPrimary: dev.IsPrimary));
         }
 
         return items;
@@ -238,7 +241,6 @@ public partial class HandheldWorkspaceView : UserControl
             if (active is not null)
             {
                 UpdateDeviceDetailHeader(active);
-                InstalledGamesHeaderText.Text = $"INSTALLED ON {active.Alias.ToUpperInvariant()}";
                 RenderGamesList();
                 RefreshConflictsUi();
             }
@@ -254,6 +256,28 @@ public partial class HandheldWorkspaceView : UserControl
     {
         DetailDeviceNameText.Text = active.Alias;
         UnlinkDeviceBtn.IsVisible = !active.IsEphemeralWired;
+        DetailDevicePrimaryPill.IsVisible = active.IsPrimary;
+
+        if (MarkPrimaryDeviceBtn is not null)
+        {
+            MarkPrimaryDeviceBtn.IsVisible = active.Paired is not null;
+            if (active.IsPrimary)
+            {
+                MarkPrimaryDeviceBtn.Content = "★ Primary Device";
+                MarkPrimaryDeviceBtn.Background = Brush.Parse("#854D0E");
+                MarkPrimaryDeviceBtn.BorderBrush = Brush.Parse("#FACC15");
+                MarkPrimaryDeviceBtn.Foreground = Brush.Parse("#FEF9C3");
+                ToolTip.SetTip(MarkPrimaryDeviceBtn, "Saves auto-sync with this Primary device. Click to unmark Primary.");
+            }
+            else
+            {
+                MarkPrimaryDeviceBtn.Content = "☆ Mark as Primary";
+                MarkPrimaryDeviceBtn.Background = Brush.Parse("#1A1F2E");
+                MarkPrimaryDeviceBtn.BorderBrush = Brush.Parse("#CA8A04");
+                MarkPrimaryDeviceBtn.Foreground = Brush.Parse("#FDE047");
+                ToolTip.SetTip(MarkPrimaryDeviceBtn, "Mark as your Primary device so saves auto-sync seamlessly (other devices only receive builds/catalog).");
+            }
+        }
 
         PeerAnnouncement? live = active.LivePeer;
         bool isOnline = live is not null;
@@ -306,7 +330,8 @@ public partial class HandheldWorkspaceView : UserControl
         DeviceCardsWrapPanel.Children.Clear();
 
         List<HandheldDeviceItem> ordered = (prebuilt ?? BuildDeviceDisplayList())
-            .OrderByDescending(d => d.IsWired)
+            .OrderByDescending(d => d.IsPrimary)
+            .ThenByDescending(d => d.IsWired)
             .ThenByDescending(d => d.LivePeer is not null)
             .ThenBy(d => d.Alias, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -417,6 +442,28 @@ public partial class HandheldWorkspaceView : UserControl
             }
         });
 
+        if (dev.IsPrimary)
+        {
+            coverContainer.Children.Add(new Border
+            {
+                Background = Brush.Parse("#CC422006"),
+                BorderBrush = Brush.Parse("#FACC15"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 2),
+                Margin = new Thickness(8, 8, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Child = new TextBlock
+                {
+                    Text = "★ PRIMARY",
+                    FontSize = 8.5,
+                    FontWeight = FontWeight.ExtraBold,
+                    Foreground = Brush.Parse("#FEF08A")
+                }
+            });
+        }
+
         string gamesLabel = _remoteGamesByPeer.TryGetValue(dev.PeerId, out List<InstalledGameState>? cachedGames)
             ? $"{cachedGames.Count} game{(cachedGames.Count == 1 ? "" : "s")}"
             : "";
@@ -451,6 +498,17 @@ public partial class HandheldWorkspaceView : UserControl
         if (dev.Paired is not null)
         {
             menu.Items.Add(new Separator());
+            var primaryItem = new MenuItem
+            {
+                Header = dev.IsPrimary ? "☆ Unmark Primary" : "★ Mark as Primary"
+            };
+            primaryItem.Click += (_, _) =>
+            {
+                _syncService?.SetPrimaryPlayDevice(dev.IsPrimary ? null : dev.PeerId);
+                RefreshLinkedDevicesUi();
+            };
+            menu.Items.Add(primaryItem);
+            menu.Items.Add(new Separator());
             var unlinkItem = new MenuItem { Header = "Unlink Device" };
             unlinkItem.Click += (_, _) => UnlinkDevice(dev.Paired);
             menu.Items.Add(unlinkItem);
@@ -466,8 +524,9 @@ public partial class HandheldWorkspaceView : UserControl
             ContextMenu = menu
         };
         string tipState = isWired ? "Wired Direct Link" : (isOnline ? "Online" : "Offline");
+        string tipPrimary = dev.IsPrimary ? "\n★ Primary Device (auto-syncs saves)" : "";
         string tipExtra = !string.IsNullOrEmpty(gamesLabel) ? $" · {gamesLabel}" : "";
-        ToolTip.SetTip(btn, $"{dev.Alias}\n{tipState} ({endpointText}){tipExtra}\nClick to view installed games & sync saves.");
+        ToolTip.SetTip(btn, $"{dev.Alias}\n{tipState} ({endpointText}){tipExtra}{tipPrimary}\nClick to view installed games & sync saves.");
         btn.Click += (_, _) => OpenDeviceDetail(dev.PeerId);
         return btn;
     }
@@ -636,9 +695,6 @@ public partial class HandheldWorkspaceView : UserControl
         }
     }
 
-    private void OnGameFilterChanged(object? sender, RoutedEventArgs e)
-        => RenderGamesList();
-
     private void OnBackToDevicesClicked(object? sender, RoutedEventArgs e)
         => CloseDeviceDetail();
 
@@ -693,28 +749,11 @@ public partial class HandheldWorkspaceView : UserControl
             return;
         }
 
-        string query = (GameSearchBox?.Text ?? "").Trim();
         var filtered = installed
-            .Where(g => string.IsNullOrEmpty(query)
-                || g.GameTitle.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || g.GameId.Contains(query, StringComparison.OrdinalIgnoreCase)
-                || g.Platform.Contains(query, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(g => !string.IsNullOrWhiteSpace(_highlightedGameTitle)
                 && string.Equals(g.GameTitle, _highlightedGameTitle, StringComparison.OrdinalIgnoreCase))
             .ThenBy(g => g.GameTitle, StringComparer.OrdinalIgnoreCase)
             .ToList();
-
-        if (filtered.Count == 0)
-        {
-            GamesStack.Children.Add(new TextBlock
-            {
-                Text = "No matching installed games on this device for current filter.",
-                Foreground = Brush.Parse("#94A3B8"),
-                FontSize = 12.5,
-                Margin = new Thickness(4)
-            });
-            return;
-        }
 
         foreach (InstalledGameState remoteGame in filtered)
         {
@@ -787,52 +826,11 @@ public partial class HandheldWorkspaceView : UserControl
                 : (!string.IsNullOrWhiteSpace(remoteGame.ActiveVersion) ? remoteGame.ActiveVersion : "Installed");
             badgesPanel.Children.Add(MakePill(deviceVer, "#1E293B", "#475569", "#E2E8F0"));
 
-            if (remoteGame.HasLinuxBinary)
-            {
-                badgesPanel.Children.Add(MakePill("linux-x64", "#064E3B", "#10B981", "#6EE7B7"));
-            }
-            if (remoteGame.HasWindowsBinary)
-            {
-                badgesPanel.Children.Add(MakePill("win-x64", "#172554", "#3B82F6", "#93C5FD"));
-            }
-
-            bool deviceHasRom = remoteGame.HasRom || !string.IsNullOrWhiteSpace(remoteGame.ResolvedRomPath);
             bool pcHasRom = proj is not null && !string.IsNullOrWhiteSpace(proj.RomFilePath) && File.Exists(proj.RomFilePath);
-            if (!string.Equals(platUpper, "PC", StringComparison.OrdinalIgnoreCase))
-            {
-                badgesPanel.Children.Add(deviceHasRom
-                    ? MakePill("ROM OK", "#0B291E", "#16A34A", "#86EFAC")
-                    : MakePill("No ROM", "#3B1219", "#EF4444", "#FCA5A5"));
-            }
-
-            if (remoteGame.ModCount > 0 || targets.ModFolders.Count > 0)
-            {
-                int modCount = Math.Max(remoteGame.ModCount, targets.ModFolders.Count);
-                badgesPanel.Children.Add(MakePill($"{modCount} mod(s)", "#241738", "#A855F7", "#D8B4FE"));
-            }
 
             Grid.SetColumn(badgesPanel, 1);
             topRow.Children.Add(badgesPanel);
             cardStack.Children.Add(topRow);
-
-            string exeName = !string.IsNullOrWhiteSpace(remoteGame.LinuxRelativeExe)
-                ? IOPath.GetFileName(remoteGame.LinuxRelativeExe)
-                : (!string.IsNullOrWhiteSpace(remoteGame.WindowsRelativeExe) ? IOPath.GetFileName(remoteGame.WindowsRelativeExe) : "—");
-            string romLabel = !string.IsNullOrWhiteSpace(remoteGame.RomFileName)
-                ? $"ROM: {remoteGame.RomFileName}"
-                : (pcHasRom ? $"ROM: {IOPath.GetFileName(proj!.RomFilePath)}" : "No ROM");
-            string workspaceStatus = proj is not null ? $"PC Version: {PortVersionService.FormatDisplay(PortVersionService.LoadOrDefault(proj.Snapshot.PcPortDir).Version)}" : "Not matched to a local PC project";
-            string metaFull = $"Device Exe: {exeName}   |   {romLabel}   |   {workspaceStatus}";
-
-            var metaTb = new TextBlock
-            {
-                Text = metaFull,
-                FontSize = 11.5,
-                Foreground = Brush.Parse(proj is not null ? "#94A3B8" : "#64748B"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            ToolTip.SetTip(metaTb, metaFull);
-            cardStack.Children.Add(metaTb);
 
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
 
@@ -1036,6 +1034,7 @@ public partial class HandheldWorkspaceView : UserControl
         string? portDir = proj.Snapshot.PcPortDir;
         if (string.IsNullOrWhiteSpace(portDir)) return;
 
+        string cleanTitle = GameLibraryService.CleanDisplayTitle(proj.Snapshot.Title);
         _busy = true;
         TransferProgress.IsVisible = true;
         TransferProgress.Value = 0;
@@ -1044,8 +1043,8 @@ public partial class HandheldWorkspaceView : UserControl
         {
             PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
             string version = PortVersionService.FormatDisplay(portVer.Version);
-            StatusText.Text = $"Packing RC bundle for {proj.Snapshot.Title} ({version})...";
-            AppendLog($"Packing RC bundle for {proj.Snapshot.Title} ({version})...");
+            StatusText.Text = $"Packing {cleanTitle} ({version})...";
+            AppendLog($"Packing {cleanTitle} ({version})...");
 
             string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
             UnifiedGameEntry? unified = _syncService.FindUnifiedByIdOrTitle(gameId, proj.Snapshot.Title);
@@ -1060,7 +1059,7 @@ public partial class HandheldWorkspaceView : UserControl
                 version,
                 _syncService.GetDeviceAlias(),
                 tmpZip,
-                includeMods: IncludeModsCheck.IsChecked == true,
+                includeMods: true,
                 metadata: meta,
                 coverImagePath: coverPath,
                 heroImagePath: heroPath,
@@ -1075,16 +1074,16 @@ public partial class HandheldWorkspaceView : UserControl
 
             ReleaseManifest? installed = await _syncService.Client.PushReleaseAsync(target.Value.Host, target.Value.Port, tmpZip, progress, authToken: target.Value.AuthToken);
             string msg = installed is not null
-                ? $"Pushed {installed.GameTitle} ({installed.Version}) to {target.Value.Alias}."
-                : "Push completed.";
+                ? $"Sent {cleanTitle} ({installed.Version})"
+                : $"Sent {cleanTitle} ({version})";
             StatusText.Text = msg;
             AppendLog(msg);
             _ = FetchSelectedDeviceGamesAsync();
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Push RC Build failed: {ex.Message}";
-            AppendLog($"Push RC Build failed: {ex.Message}");
+            StatusText.Text = $"Send failed: {cleanTitle} ({ex.Message})";
+            AppendLog($"Send failed: {cleanTitle}");
         }
         finally
         {
@@ -1104,6 +1103,7 @@ public partial class HandheldWorkspaceView : UserControl
             return;
         }
 
+        string cleanTitle = GameLibraryService.CleanDisplayTitle(proj.Snapshot.Title);
         _busy = true;
         TransferProgress.IsVisible = true;
         TransferProgress.Value = 0;
@@ -1118,16 +1118,16 @@ public partial class HandheldWorkspaceView : UserControl
             string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
             var (skipped, _) = await _syncService.Client.PushRomAsync(target.Value.Host, target.Value.Port, proj.RomFilePath, proj.Snapshot.PlatformId, progress, gameId, authToken: target.Value.AuthToken);
             string msg = skipped
-                ? $"ROM '{IOPath.GetFileName(proj.RomFilePath)}' already exists on {target.Value.Alias} (SHA-256 verified, skipped upload)."
-                : $"Transferred ROM '{IOPath.GetFileName(proj.RomFilePath)}' to {target.Value.Alias}.";
+                ? $"ROM up to date: {cleanTitle}"
+                : $"Sent ROM: {cleanTitle}";
             StatusText.Text = msg;
             AppendLog(msg);
             _ = FetchSelectedDeviceGamesAsync();
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Push ROM failed: {ex.Message}";
-            AppendLog($"Push ROM failed: {ex.Message}");
+            StatusText.Text = $"ROM send failed: {cleanTitle} ({ex.Message})";
+            AppendLog($"ROM send failed: {cleanTitle}");
         }
         finally
         {
@@ -1146,10 +1146,11 @@ public partial class HandheldWorkspaceView : UserControl
             return;
         }
 
+        string cleanTitle = GameLibraryService.CleanDisplayTitle(proj.Snapshot.Title);
         if (!_syncService.HasLocalSaveFiles(proj.Snapshot.PcPortDir))
         {
-            StatusText.Text = $"No local saves found for {proj.Snapshot.Title}.";
-            AppendLog(StatusText.Text);
+            StatusText.Text = $"No saves: {cleanTitle}";
+            AppendLog($"No saves: {cleanTitle}");
             return;
         }
 
@@ -1164,14 +1165,16 @@ public partial class HandheldWorkspaceView : UserControl
                 target.Value.AuthToken,
                 true);
             SaveSendGameResult res = await _syncService.SendSavesToTargetAsync(proj, sendTarget);
-            string msg = $"Handheld Save Send ({target.Value.Alias}): {(res.Status?.ToString() ?? (res.Success ? "Sent" : "Failed"))} — {res.Message}";
-            StatusText.Text = msg;
-            AppendLog(msg);
+            StatusText.Text = GolemBuildSyncService.FormatShortSaveSyncLog(
+                "→",
+                proj.Snapshot.Title,
+                res.Status ?? (res.Success ? SaveSyncStatus.AutoPromoted : SaveSyncStatus.ConflictHeld),
+                res.Success ? null : res.Message);
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Send Saves failed: {ex.Message}";
-            AppendLog($"Send Saves failed: {ex.Message}");
+            StatusText.Text = $"Save sync failed: {cleanTitle} ({ex.Message})";
+            AppendLog($"Save sync failed: {cleanTitle}");
         }
         finally
         {
@@ -1212,15 +1215,17 @@ public partial class HandheldWorkspaceView : UserControl
                 revStatePath,
                 target.Value.Alias);
 
-            StatusText.Text = $"PC Save Pull: {resp.Status} — {resp.Message}";
-            AppendLog(StatusText.Text);
+            string shortMsg = GolemBuildSyncService.FormatShortSaveSyncLog("←", proj.Snapshot.Title, resp.Status, resp.Message);
+            StatusText.Text = shortMsg;
+            AppendLog(shortMsg);
             RefreshConflictsUi();
             ProjectsRefreshRequested?.Invoke();
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Pull Saves failed: {ex.Message}";
-            AppendLog($"Pull Saves failed: {ex.Message}");
+            string cleanTitle = GameLibraryService.CleanDisplayTitle(proj.Snapshot.Title);
+            StatusText.Text = $"Save sync failed: {cleanTitle} ({ex.Message})";
+            AppendLog($"Save sync failed: {cleanTitle}");
         }
         finally
         {
@@ -1362,6 +1367,19 @@ public partial class HandheldWorkspaceView : UserControl
         }
     }
 
+    private void OnTogglePrimaryDeviceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_syncService is null) return;
+        HandheldDeviceItem? active = GetSelectedDeviceItem();
+        if (active?.Paired is null) return;
+        bool nextPrimary = !active.IsPrimary;
+        _syncService.SetPrimaryPlayDevice(nextPrimary ? active.PeerId : null);
+        StatusText.Text = nextPrimary
+            ? $"★ Marked '{active.Alias}' as Primary device — saves will auto-sync."
+            : $"Unmarked '{active.Alias}' as Primary device.";
+        RefreshLinkedDevicesUi();
+    }
+
     private void OnUnlinkSelectedDeviceClicked(object? sender, RoutedEventArgs e)
     {
         HandheldDeviceItem? active = GetSelectedDeviceItem();
@@ -1377,21 +1395,6 @@ public partial class HandheldWorkspaceView : UserControl
         if (IsDeviceDetailOpen)
         {
             await FetchSelectedDeviceGamesAsync();
-        }
-    }
-
-    private void OnOpenExportFolderClicked(object? sender, RoutedEventArgs e)
-    {
-        if (_registry is null) return;
-        string exportDir = IOPath.Combine(_registry.GolemRoot, "exports", "GolemPlay-linux-x64");
-        string target = Directory.Exists(exportDir) ? exportDir : IOPath.Combine(_registry.GolemRoot, "exports");
-        Directory.CreateDirectory(target);
-        try
-        {
-            Process.Start(new ProcessStartInfo { FileName = "explorer.exe", Arguments = target, UseShellExecute = true });
-        }
-        catch
-        {
         }
     }
 

@@ -52,6 +52,20 @@
                            Foreground="#CBD5E1"
                            LetterSpacing="0.5" />
               </Border>
+              <Border x:Name="DetailDevicePrimaryPill"
+                      IsVisible="False"
+                      Background="#422006"
+                      BorderBrush="#FACC15"
+                      BorderThickness="1"
+                      CornerRadius="4"
+                      Padding="7,2"
+                      VerticalAlignment="Center">
+                <TextBlock Text="★ PRIMARY"
+                           FontSize="10"
+                           FontWeight="ExtraBold"
+                           Foreground="#FEF08A"
+                           LetterSpacing="0.5" />
+              </Border>
             </StackPanel>
             <TextBlock x:Name="DetailDeviceMetaText"
                        Text="PC Receiver: initializing..."
@@ -61,8 +75,12 @@
           </StackPanel>
 
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Button x:Name="MarkPrimaryDeviceBtn"
+                    Classes="secondaryPillBtn"
+                    Content="☆ Mark as Primary"
+                    IsVisible="False"
+                    Click="OnTogglePrimaryDeviceClicked" />
             <Button Classes="secondaryPillBtn" Content="Refresh" Click="OnRefreshLanClicked" />
-            <Button Classes="secondaryPillBtn" Content="Open Linux Export" Click="OnOpenExportFolderClicked" />
             <Button x:Name="UnlinkDeviceBtn"
                     Classes="secondaryPillBtn"
                     BorderBrush="#7F1D1D"
@@ -82,45 +100,9 @@
                 CornerRadius="8"
                 Padding="14"
                 Margin="0,0,12,0">
-          <Grid RowDefinitions="Auto,*">
-            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,12">
-              <TextBlock x:Name="InstalledGamesHeaderText"
-                         Grid.Column="0"
-                         Text="INSTALLED ON DEVICE"
-                         FontSize="11"
-                         FontWeight="Bold"
-                         Foreground="#94A3B8"
-                         LetterSpacing="0.5"
-                         VerticalAlignment="Center" />
-              <TextBox x:Name="GameSearchBox"
-                       Grid.Column="1"
-                       Width="180"
-                       Height="30"
-                       MinHeight="30"
-                       Background="#16181F"
-                       Foreground="#F4F4F5"
-                       BorderBrush="#272A35"
-                       CornerRadius="6"
-                       Padding="9,4"
-                       FontSize="11.5"
-                       Margin="0,0,12,0"
-                       VerticalContentAlignment="Center"
-                       Watermark="Filter games..."
-                       TextChanged="OnGameFilterChanged" />
-              <CheckBox x:Name="IncludeModsCheck"
-                        Grid.Column="2"
-                        Content="Include mods/"
-                        IsChecked="True"
-                        FontSize="11.5"
-                        Foreground="#CBD5E1"
-                        HorizontalAlignment="Right"
-                        VerticalAlignment="Center" />
-            </Grid>
-
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-              <StackPanel x:Name="GamesStack" Spacing="10" Margin="0,0,8,0" />
-            </ScrollViewer>
-          </Grid>
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="GamesStack" Spacing="10" Margin="0,0,8,0" />
+          </ScrollViewer>
         </Border>
 
         <Grid Grid.Column="1" RowDefinitions="*,200">

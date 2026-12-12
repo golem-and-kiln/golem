@@ -128,12 +128,35 @@ public partial class MainWindow : Window
     private bool _enablingWiredLink;
     private bool _runningSelfTest;
     private bool _shuttingDown;
+    private bool? _isPrimaryFromPush;
 
     private bool IsDevMode => _storage.Settings.DeveloperMode;
     private bool IsWiredMode => string.Equals(_storage.Settings.DeveloperConnectionMode, "wired", StringComparison.OrdinalIgnoreCase);
     private bool IsWirelessMode => !IsWiredMode;
     private bool IsWiredLinkConfigured => _storage.Settings.WiredLinkEnabled;
     private bool HasActiveDevPcConnection => IsDevMode && ((IsWiredMode && IsWiredLinkConfigured && IsWiredConnected) || (IsWirelessMode && IsLatchedToBuild));
+    private bool IsPrimaryHandheld
+    {
+        get
+        {
+            if (!IsDevMode || !HasActiveDevPcConnection) return false;
+            string myPeerId = _storage.Settings.DevicePeerId.Trim();
+            if (_discovery is not null && !string.IsNullOrEmpty(myPeerId))
+            {
+                PeerAnnouncement? activeBuild = IsWiredMode
+                    ? _discovery.GetPeers().FirstOrDefault(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase) && p.IsDirectWired)
+                    : _discovery.GetPeers().FirstOrDefault(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)
+                        && !p.IsDirectWired
+                        && (!IsLatchedToBuild || string.Equals(p.PeerId, _storage.Settings.PairedBuildPeerId.Trim(), StringComparison.OrdinalIgnoreCase)));
+                if (activeBuild is not null)
+                {
+                    return !string.IsNullOrWhiteSpace(activeBuild.PrimaryPlayPeerId)
+                        && string.Equals(activeBuild.PrimaryPlayPeerId.Trim(), myPeerId, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            return _isPrimaryFromPush == true;
+        }
+    }
 
     public MainWindow() : this(null, null, false) { }
 
@@ -232,6 +255,10 @@ public partial class MainWindow : Window
                 else
                 {
                     RenderDownloadsCards();
+                }
+                if (_activePage == PageDetail)
+                {
+                    RenderDetailSaves();
                 }
                 if (!_retriedUpdateOnLanPeer && _storage.Settings.AutoUpdateOnLaunch && !Program.SkipAutoUpdateArg && !Program.PostUpdateArg)
                 {
@@ -926,7 +953,6 @@ public partial class MainWindow : Window
                 || g.Platform.Contains(query, StringComparison.OrdinalIgnoreCase)));
 
         bool hasLibraryGames = _games.Count > 0;
-        LibraryCountText.Text = _games.Count == 1 ? "1 game" : $"{_games.Count} games";
         LibraryEmptyState.IsVisible = !hasLibraryGames;
         LibraryFilterEmptyText.IsVisible = hasLibraryGames && filtered.Count == 0;
 
@@ -992,25 +1018,8 @@ public partial class MainWindow : Window
             posterPanel.Children.Add(BuildCenteredCoverLayer(coverBmp));
         }
 
-        // Top-left platform badge
         string platUpper = string.IsNullOrWhiteSpace(game.Platform) ? "PORT" : game.Platform.ToUpperInvariant();
         string platBg = platUpper == "N64" ? "#991B1B" : platUpper == "PS2" ? "#1E3A8A" : platUpper == "PC" ? "#065F46" : "#312E81";
-        posterPanel.Children.Add(new Border
-        {
-            Background = Brush.Parse(platBg),
-            CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(7, 2),
-            Margin = new Thickness(8),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            Child = new TextBlock
-            {
-                Text = platUpper,
-                FontSize = 10,
-                FontWeight = FontWeight.ExtraBold,
-                Foreground = Brush.Parse("#FFFFFF")
-            }
-        });
 
         CatalogGameItem? catUpdate = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
         bool hasUpdateBadge = catUpdate is not null && IsGameUpdateAvailable(game, catUpdate);
@@ -1056,18 +1065,46 @@ public partial class MainWindow : Window
         string romTag = !string.IsNullOrWhiteSpace(game.RomFileName) && !game.HasRom ? "Missing ROM" : "";
         string verLabel = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
         string footerLabel = string.IsNullOrEmpty(romTag) ? verLabel : $"{verLabel} · {romTag}";
-        footer.Children.Add(new TextBlock
-        {
-            Text = footerLabel,
-            FontSize = 11,
-            Foreground = Brush.Parse(game.HasRom || string.IsNullOrWhiteSpace(game.RomFileName) ? "#94A3B8" : "#FCA5A5"),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        string footerFg = game.HasRom || string.IsNullOrWhiteSpace(game.RomFileName) ? "#94A3B8" : "#FCA5A5";
+        footer.Children.Add(CreateVersionConsoleRow(footerLabel, footerFg, platUpper, platBg));
 
         rootStack.Children.Add(footer);
         cardBtn.Content = rootStack;
         cardBtn.Click += (_, _) => OpenGameDetail(game);
         return cardBtn;
+    }
+
+    private static StackPanel CreateVersionConsoleRow(string labelText, string labelFgHex, string platUpper, string platBg)
+    {
+        var row = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        row.Children.Add(new TextBlock
+        {
+            Text = labelText,
+            FontSize = 11,
+            Foreground = Brush.Parse(labelFgHex),
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        row.Children.Add(new Border
+        {
+            Background = Brush.Parse(platBg),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(6, 1),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = platUpper,
+                FontSize = 9.5,
+                FontWeight = FontWeight.ExtraBold,
+                Foreground = Brush.Parse("#FFFFFF")
+            }
+        });
+        return row;
     }
 
     private void OpenGameDetail(InstalledGameState game, string? scrollToSection = null)
@@ -1531,6 +1568,29 @@ public partial class MainWindow : Window
         if (_selectedGame is null) return;
 
         List<SaveConflictRecord> conflicts = SaveStagingManager.ListPendingConflicts(_storage.GetGameStagingDir(_selectedGame.GameId));
+        if (HasActiveDevPcConnection)
+        {
+            bool primary = IsPrimaryHandheld;
+            SavesRowsStack.Children.Add(new Border
+            {
+                Background = Brush.Parse(primary ? "#261B07" : "#151822"),
+                BorderBrush = Brush.Parse(primary ? "#CA8A04" : "#272A35"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(12, 8),
+                Margin = new Thickness(0, 0, 0, 4),
+                Child = new TextBlock
+                {
+                    Text = primary
+                        ? "★ Primary Device — saves auto-sync with Golem Build before launch & after exit."
+                        : "Beta / Secondary Device — saves stay local unless manually sent (Mark as Primary in Golem Build to auto-sync).",
+                    FontSize = 12,
+                    FontWeight = primary ? FontWeight.SemiBold : FontWeight.Normal,
+                    Foreground = Brush.Parse(primary ? "#FEF08A" : "#94A3B8"),
+                    TextWrapping = TextWrapping.Wrap
+                }
+            });
+        }
         foreach (SaveConflictRecord c in conflicts)
         {
             var card = new Border
@@ -1689,6 +1749,7 @@ public partial class MainWindow : Window
         _selectedGameCatalogUpdate = null;
         _lastWorkingBuildTarget = null;
         _catalogViaReversePush = false;
+        _isPrimaryFromPush = null;
         _catalogStatusError = null;
         _catalogNeedsLink = false;
         _catalogLoadedOnce = false;
@@ -2102,6 +2163,7 @@ public partial class MainWindow : Window
             _lastWiredPushUtc = DateTime.UtcNow;
         }
         _lastWorkingBuildTarget = (env.SourceHost, env.SourcePort, label);
+        _isPrimaryFromPush = env.IsPrimaryDevice;
         _catalog = MergeCatalogItems(_defaultGitHubCatalog, env.Items ?? []);
         _catalogStatusError = null;
         _catalogNeedsLink = false;
@@ -2121,6 +2183,10 @@ public partial class MainWindow : Window
         SetStatus($"Catalog ready ({_catalog.Count} pushed by {label}).");
         RenderLibraryCards();
         RenderDownloadsCards();
+        if (_activePage == PageDetail)
+        {
+            RenderDetailSaves();
+        }
         _catalogPushWaiter?.TrySetResult(true);
     }
 
@@ -2191,8 +2257,6 @@ public partial class MainWindow : Window
     {
         DownloadsCardsWrap.Children.Clear();
         string query = (LibrarySearchBox.Text ?? "").Trim();
-
-        DownloadsCountText.Text = _catalog.Count == 1 ? "1 available" : $"{_catalog.Count} available";
 
         var filtered = SortCatalogGames(_catalog
             .Where(c => string.IsNullOrEmpty(query)
@@ -2334,16 +2398,6 @@ public partial class MainWindow : Window
 
             string platUpper = string.IsNullOrWhiteSpace(item.Platform) ? "PC" : item.Platform.ToUpperInvariant();
             string platBg = platUpper == "N64" ? "#991B1B" : platUpper == "PS2" ? "#1E3A8A" : platUpper == "PC" ? "#065F46" : "#312E81";
-            posterPanel.Children.Add(new Border
-            {
-                Background = Brush.Parse(platBg),
-                CornerRadius = new CornerRadius(5),
-                Padding = new Thickness(7, 2),
-                Margin = new Thickness(8),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Top,
-                Child = new TextBlock { Text = platUpper, FontSize = 10, FontWeight = FontWeight.ExtraBold, Foreground = Brush.Parse("#FFFFFF") }
-            });
 
             if (updateAvail)
             {
@@ -2364,20 +2418,7 @@ public partial class MainWindow : Window
                     }
                 });
             }
-            else if (installed)
-            {
-                posterPanel.Children.Add(new Border
-                {
-                    Background = Brush.Parse("#065F46"),
-                    CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(7, 2),
-                    Margin = new Thickness(8),
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    VerticalAlignment = VerticalAlignment.Top,
-                    Child = new TextBlock { Text = "INSTALLED", FontSize = 9.5, FontWeight = FontWeight.Bold, Foreground = Brush.Parse("#6EE7B7") }
-                });
-            }
-            else if (_pairedRomByGameId.TryGetValue(item.GameId, out RomPairingResult? pairedRomBadge))
+            else if (!installed && _pairedRomByGameId.TryGetValue(item.GameId, out RomPairingResult? pairedRomBadge))
             {
                 posterPanel.Children.Add(new Border
                 {
@@ -2409,19 +2450,9 @@ public partial class MainWindow : Window
 
             bool isGitHubRepoOnly = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
                 && string.IsNullOrWhiteSpace(item.ReleaseDownloadApiUrl);
-            bool hasPairedRom = !installed && _pairedRomByGameId.ContainsKey(item.GameId);
 
-            var tags = new List<string> { isGitHubRepoOnly ? "Source Repo" : PortVersionService.FormatDisplay(item.PortVersion) };
-            if (item.HasRom) tags.Add(SyncPathHelper.FormatBytes(item.RomSizeBytes));
-            else if (hasPairedRom) tags.Add("ROM paired");
-            else if (item.ReleaseAssetSizeBytes > 0) tags.Add(SyncPathHelper.FormatBytes(item.ReleaseAssetSizeBytes));
-            body.Children.Add(new TextBlock
-            {
-                Text = string.Join(" · ", tags),
-                FontSize = 11,
-                Foreground = Brush.Parse("#94A3B8"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
+            string verLabel = isGitHubRepoOnly ? "Source Repo" : PortVersionService.FormatDisplay(item.PortVersion);
+            body.Children.Add(CreateVersionConsoleRow(verLabel, "#94A3B8", platUpper, platBg));
 
             string pillBg = updateAvail ? "#0E7490" : (installed ? "#132A1F" : (isGitHubRepoOnly ? "#1E293B" : "#1D4ED8"));
             string pillBorder = updateAvail ? "#06B6D4" : (installed ? "#16A34A" : (isGitHubRepoOnly ? "#334155" : "#3B82F6"));
@@ -3107,6 +3138,11 @@ public partial class MainWindow : Window
         PlayPrimaryBtn.Content = "Running...";
         SetStatus($"Starting {launchedGame.GameTitle}...");
 
+        if (IsPrimaryHandheld && CanReachAnyBuildPeer())
+        {
+            await TryAutoPullPrimarySavesBeforeLaunchAsync(launchedGame);
+        }
+
         try
         {
             LaunchResult res = await _launcher.LaunchGameAsync(
@@ -3151,6 +3187,11 @@ public partial class MainWindow : Window
                     {
                         SetStatus(syncedReports == 1 ? lastReportMsg : $"Synced {syncedReports} in-game bug report(s) to Golem Build.");
                     }
+                }
+
+                if (IsPrimaryHandheld && CanReachAnyBuildPeer())
+                {
+                    await SendGameSavesCoreAsync(launchedGame, ResolveBuildTarget(), silentIfEmpty: true);
                 }
             }
         }
@@ -3451,6 +3492,66 @@ public partial class MainWindow : Window
         }
 
         await PullSavesCoreAsync(_selectedGame, target.Value);
+    }
+
+    private async Task TryAutoPullPrimarySavesBeforeLaunchAsync(InstalledGameState game)
+    {
+        try
+        {
+            CatalogGameItem? cat = _catalog.FirstOrDefault(c =>
+                string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
+            if (cat is not null && !string.IsNullOrEmpty(cat.SaveCompositeSha256))
+            {
+                SaveRevisionState localRev = _storage.RefreshSaveRevision(game.GameId, "Golem Play");
+                if (string.Equals(localRev.CompositeSha256, cat.SaveCompositeSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+                bool localStrictlyAhead = localRev.Revision > cat.SaveRevision
+                    && cat.SaveRevision <= localRev.LastSyncedRevision;
+                if (localStrictlyAhead)
+                {
+                    return;
+                }
+            }
+
+            (string Host, int Port)? target = ResolveBuildTarget();
+            if (target is null) return;
+
+            SetStatus($"Syncing latest saves for {game.GameTitle} before launch...");
+            string tmpZip = Path.Combine(_storage.SavesStagingDir, $".prelaunch_{Guid.NewGuid():N}.zip");
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(3000));
+                await _client.PullSavesAsync(target.Value.Host, target.Value.Port, game.GameId, tmpZip, cts.Token);
+
+                SaveRevisionState localRev = _storage.RefreshSaveRevision(game.GameId, "Golem Play");
+                SaveSyncResponse resp = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                    tmpZip,
+                    _storage.GetGameMemcardDir(game.GameId),
+                    _storage.GetGameStagingDir(game.GameId),
+                    _storage.GetGameBackupDir(game.GameId),
+                    game.GameId,
+                    game.GameTitle,
+                    game.Platform,
+                    localRev,
+                    _storage.GetSaveRevisionPath(game.GameId),
+                    "Golem");
+                if (resp.Status == SaveSyncStatus.AutoPromoted)
+                {
+                    _storage.MarkAllCurrentSavesOrigin(game.GameId, "Golem");
+                    RefreshLibrary();
+                    SetStatus($"Pre-launch save sync: loaded latest {game.GameTitle} saves from Golem Build.");
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+            }
+        }
+        catch
+        {
+        }
     }
 
     private async Task<bool> PullSavesCoreAsync(InstalledGameState game, (string Host, int Port) target)
@@ -5613,6 +5714,10 @@ public partial class MainWindow : Window
                 {
                     RenderDownloadsCards();
                 }
+                if (_activePage == PageDetail)
+                {
+                    RenderDetailSaves();
+                }
             }
             else
             {
@@ -5941,8 +6046,7 @@ public partial class MainWindow : Window
             Assert(Math.Abs(libMeas.LeftGap - libMeas.RightGap) <= 2.0,
                 $"SwitchViewBtn not centered on Library: leftGap={libMeas.LeftGap:F2}, rightGap={libMeas.RightGap:F2}");
 
-            // Header centered check (LibraryHeader & Cards)
-            Assert(DownloadsHeaderStack.HorizontalAlignment == HorizontalAlignment.Center, "Catalog header must be centered");
+            // Cards wraps centered check
             Assert(LibraryCardsWrap.HorizontalAlignment == HorizontalAlignment.Center, "Library wrap must be centered");
             Assert(DownloadsCardsWrap.HorizontalAlignment == HorizontalAlignment.Center, "Catalog wrap must be centered");
 
@@ -6007,6 +6111,15 @@ public partial class MainWindow : Window
                 .OfType<Button>()
                 .FirstOrDefault(b => Equals(b.Tag?.ToString(), "selftest_game_02"));
             Assert(installedCatalogCard is not null, "Installed catalog card selftest_game_02 not found");
+            var catalogTexts = installedCatalogCard!
+                .GetVisualDescendants()
+                .OfType<TextBlock>()
+                .Select(t => t.Text ?? "")
+                .ToList();
+            Assert(!catalogTexts.Any(t => string.Equals(t, "INSTALLED", StringComparison.OrdinalIgnoreCase)),
+                $"Installed catalog card must not render INSTALLED pill: [{string.Join(", ", catalogTexts)}]");
+            Assert(!catalogTexts.Any(t => t.Contains(" MB", StringComparison.OrdinalIgnoreCase) || t.Contains(" KB", StringComparison.OrdinalIgnoreCase)),
+                $"Catalog card must not render file size: [{string.Join(", ", catalogTexts)}]");
 
             installedCatalogCard!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             UpdateLayout();
@@ -6171,6 +6284,29 @@ public partial class MainWindow : Window
                     rtbWireless.Render(this);
                     rtbWireless.Save(wirelessPng);
                 }
+
+                // Verify Primary vs Secondary device designation gating auto save sync
+                _storage.Settings.PairedBuildPeerId = "selftest_build_primary";
+                _storage.Settings.DeveloperConnectionMode = "wireless";
+                HandleCatalogPushed(new CatalogPushEnvelope
+                {
+                    SourceAlias = "TestBuild",
+                    SourceHost = "127.0.0.1",
+                    SourcePort = 53319,
+                    IsPrimaryDevice = true,
+                    Items = []
+                });
+                Assert(IsPrimaryHandheld, "IsPrimaryHandheld must be true when active Build PC designates this device as Primary");
+                HandleCatalogPushed(new CatalogPushEnvelope
+                {
+                    SourceAlias = "TestBuild",
+                    SourceHost = "127.0.0.1",
+                    SourcePort = 53319,
+                    IsPrimaryDevice = false,
+                    Items = []
+                });
+                Assert(!IsPrimaryHandheld, "IsPrimaryHandheld must be false when device is not designated as Primary");
+                _storage.Settings.PairedBuildPeerId = "";
 
                 // Developer Mode ON — Switch to Wired (USB-to-Ethernet) mode
                 OnSelectWiredModeClicked(DevModeWiredBtn, new RoutedEventArgs());

@@ -22,7 +22,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
     private List<string> _renderedTitles = [];
     private GameMetadataService? _metadataService;
     private string _searchQuery = "";
-    private string _sortMode = "title";
+    private string _sortMode = "status";
     private bool _sortAscending = true;
     private string _missingDepsTargetScope = "shared";
     private string? _lastRenderSignature;

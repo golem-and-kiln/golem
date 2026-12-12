@@ -98,9 +98,9 @@
                        FontWeight="SemiBold"
                        VerticalAlignment="Center" />
             <TextBlock x:Name="SortTitleArrow"
-                       Text="↑"
+                       Text="↕"
                        FontSize="11"
-                       FontWeight="Bold"
+                       FontWeight="SemiBold"
                        VerticalAlignment="Center" />
           </StackPanel>
         </Button>
@@ -181,14 +181,14 @@
                 Click="OnSortButtonClicked">
           <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
             <TextBlock x:Name="SortStatusText"
-                       Text="Status"
+                       Text="Working"
                        FontSize="11.5"
                        FontWeight="SemiBold"
                        VerticalAlignment="Center" />
             <TextBlock x:Name="SortStatusArrow"
-                       Text="↕"
+                       Text="↓"
                        FontSize="11"
-                       FontWeight="SemiBold"
+                       FontWeight="Bold"
                        VerticalAlignment="Center" />
           </StackPanel>
         </Button>

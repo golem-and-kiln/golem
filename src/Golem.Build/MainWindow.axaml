@@ -131,8 +131,6 @@
                   </Grid>
                 </Button>
 
-                <Border Height="1" Background="#242730" Margin="14,10" />
-
                 <Button x:Name="NavBugReportsBtn"
                         Classes="sidebarNavBtn"
                         Tag="bugreports"
@@ -166,6 +164,8 @@
                     </Border>
                   </Grid>
                 </Button>
+
+                <Border Height="1" Background="#242730" Margin="14,10" />
 
                 <Button x:Name="NavHandheldBtn"
                         Classes="sidebarNavBtn"
@@ -276,8 +276,6 @@
                   </StackPanel>
                 </Button>
 
-                <Border Height="1" Background="#242730" Margin="12,8" />
-
                 <Button x:Name="MiniBugReportsBtn"
                         Classes="sidebarMiniBtn"
                         Tag="bugreports"
@@ -287,6 +285,8 @@
                     <TextBlock Text="Bugs" FontSize="9.5" HorizontalAlignment="Center" />
                   </StackPanel>
                 </Button>
+
+                <Border Height="1" Background="#242730" Margin="12,8" />
 
                 <Button x:Name="MiniHandheldBtn"
                         Classes="sidebarMiniBtn"

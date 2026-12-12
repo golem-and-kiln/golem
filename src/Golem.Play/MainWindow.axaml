@@ -219,22 +219,6 @@
 
             <!-- VIEW A: MY LIBRARY -->
             <StackPanel x:Name="LibrarySection" Spacing="18" IsVisible="True">
-              <StackPanel Orientation="Horizontal"
-                          Spacing="10"
-                          HorizontalAlignment="Center"
-                          VerticalAlignment="Center"
-                          MinHeight="34">
-                <TextBlock Text="MY LIBRARY"
-                           FontSize="14"
-                           FontWeight="ExtraBold"
-                           Foreground="#E2E8F0"
-                           LetterSpacing="1.2"
-                           VerticalAlignment="Center" />
-                <Border Background="#181C28" BorderBrush="#2A3042" BorderThickness="1" CornerRadius="999" Padding="9,2" VerticalAlignment="Center">
-                  <TextBlock x:Name="LibraryCountText" Text="0 games" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8" />
-                </Border>
-              </StackPanel>
-
               <Border x:Name="LibraryEmptyState"
                       Background="#12141B"
                       BorderBrush="#232734"
@@ -280,23 +264,6 @@
 
             <!-- VIEW B: CATALOG (Separated View; switched via SwitchViewBtn) -->
             <StackPanel x:Name="DownloadsSection" Spacing="18" IsVisible="False">
-              <StackPanel x:Name="DownloadsHeaderStack"
-                          Orientation="Horizontal"
-                          Spacing="10"
-                          MinHeight="34"
-                          HorizontalAlignment="Center"
-                          VerticalAlignment="Center">
-                <TextBlock Text="CATALOG"
-                           FontSize="14"
-                           FontWeight="ExtraBold"
-                           Foreground="#E2E8F0"
-                           LetterSpacing="1.2"
-                           VerticalAlignment="Center" />
-                <Border Background="#181C28" BorderBrush="#2A3042" BorderThickness="1" CornerRadius="999" Padding="9,2" VerticalAlignment="Center">
-                  <TextBlock x:Name="DownloadsCountText" Text="0 available" FontSize="11" FontWeight="SemiBold" Foreground="#94A3B8" />
-                </Border>
-              </StackPanel>
-
               <Border x:Name="DownloadsEmptyState"
                       Background="#12141B"
                       BorderBrush="#232734"

@@ -45,6 +45,7 @@ public sealed class PeerAnnouncement
     public long FreeSpaceBytes { get; set; }
     public bool Announce { get; set; }
     public string Transport { get; set; } = "lan"; // "lan" or "wired"
+    public string PrimaryPlayPeerId { get; set; } = "";
     public DateTime LastSeenUtc { get; set; } = DateTime.UtcNow;
 
     [JsonIgnore]
@@ -204,6 +205,8 @@ public sealed class InstalledGameState
     public string PortVersion { get; set; } = "";
     public string BinaryHash { get; set; } = "";
     public int SaveRevision { get; set; }
+    public int SaveLastSyncedRevision { get; set; }
+    public string SaveCompositeSha256 { get; set; } = "";
     public List<string> InstalledVersions { get; set; } = [];
     public string ActiveReleaseDir { get; set; } = "";
     public bool HasLinuxBinary { get; set; }
@@ -339,6 +342,7 @@ public sealed class CatalogPushEnvelope
     public string SourceHost { get; set; } = "";
     public int SourcePort { get; set; } = GolemSyncDefaults.DefaultBuildPort;
     public string SourceTransport { get; set; } = "lan"; // "lan" or "wired"
+    public bool IsPrimaryDevice { get; set; }
     public List<CatalogGameItem> Items { get; set; } = [];
 
     [JsonIgnore]
@@ -367,6 +371,7 @@ public sealed class PairedPeerRecord
     public string PairedAtUtc { get; set; } = "";
     public string LastIp { get; set; } = "";
     public int LastPort { get; set; } = GolemSyncDefaults.DefaultPlayPort;
+    public bool IsPrimary { get; set; }
 }
 
 public sealed class PairConfirmRequest

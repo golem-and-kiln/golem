@@ -154,7 +154,8 @@ public sealed class LanDiscoveryService : IDisposable
             || existing.RequiresPin != peer.RequiresPin
             || existing.AwaitingPair != peer.AwaitingPair
             || !string.Equals(existing.Transport, peer.Transport, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(existing.Alias, peer.Alias, StringComparison.Ordinal);
+            || !string.Equals(existing.Alias, peer.Alias, StringComparison.Ordinal)
+            || !string.Equals(existing.PrimaryPlayPeerId, peer.PrimaryPlayPeerId, StringComparison.OrdinalIgnoreCase);
 
         _peers[peer.PeerId] = peer;
         if (changed)
@@ -364,7 +365,8 @@ public sealed class LanDiscoveryService : IDisposable
                     || existing.RequiresPin != incoming.RequiresPin
                     || existing.AwaitingPair != incoming.AwaitingPair
                     || !string.Equals(existing.Transport, incoming.Transport, StringComparison.OrdinalIgnoreCase)
-                    || !string.Equals(existing.Alias, incoming.Alias, StringComparison.Ordinal);
+                    || !string.Equals(existing.Alias, incoming.Alias, StringComparison.Ordinal)
+                    || !string.Equals(existing.PrimaryPlayPeerId, incoming.PrimaryPlayPeerId, StringComparison.OrdinalIgnoreCase);
 
                 _peers[incoming.PeerId] = incoming;
                 if (changed)

@@ -961,6 +961,38 @@ public sealed class WorkspaceRegistryService
         }
     }
 
+    public PairedPeerRecord? GetPrimaryPlayDevice()
+    {
+        lock (_syncPinLock)
+        {
+            return (LoadConfigReadOnly().HandheldSync?.PairedDevices ?? [])
+                .FirstOrDefault(p => p.IsPrimary);
+        }
+    }
+
+    public bool SetPrimaryPlayDevice(string? peerId)
+    {
+        string cleanId = (peerId ?? "").Trim();
+        lock (_syncPinLock)
+        {
+            GolemWorkspaceConfig cfg = LoadConfig();
+            cfg.HandheldSync ??= new HandheldSyncSettings();
+            cfg.HandheldSync.PairedDevices ??= [];
+
+            bool matched = false;
+            foreach (PairedPeerRecord p in cfg.HandheldSync.PairedDevices)
+            {
+                bool isTarget = !string.IsNullOrEmpty(cleanId)
+                    && string.Equals(p.PeerId, cleanId, StringComparison.OrdinalIgnoreCase);
+                p.IsPrimary = isTarget;
+                if (isTarget) matched = true;
+            }
+
+            SaveConfig(cfg);
+            return matched;
+        }
+    }
+
     public void ClearPairedPlayDevices()
     {
         lock (_syncPinLock)

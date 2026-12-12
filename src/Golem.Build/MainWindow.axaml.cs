@@ -772,7 +772,7 @@ public partial class MainWindow : Window
             SelectWorkspaceView(ViewHandheld, persist: true);
         };
         PortWorkspaceHost.ResolveHandheldTargets = () => (_buildSyncService?.GetAvailableSendTargets() ?? [])
-            .Select(t => (t.PeerId, t.IsOnline ? $"{t.Alias} (Online)" : $"{t.Alias} (Paired)"))
+            .Select(t => (t.PeerId, (t.IsPrimary ? "★ " : "") + (t.IsOnline ? $"{t.Alias} (Online)" : $"{t.Alias} (Paired)")))
             .ToList();
         PortWorkspaceHost.SendSavesToHandheldRequested += async (snap, peerId) =>
         {
@@ -2489,13 +2489,13 @@ public partial class MainWindow : Window
         }
         Console.WriteLine("[self-test] Sidebar collapse/expand 176 <-> 64 (OK)");
 
-        // Verify exact flat sidebar 3-lane structure: [Home, Blueprints, Reference] | [Bug Reports, Handheld] | [Toolchain, Settings, GDDS, Help]
+        // Verify exact flat sidebar 3-lane structure: [Home, Blueprints, Reference, Bug Reports] | [Handheld] | [Toolchain, Settings, GDDS, Help]
         if (ExpandedNavPanel.Children.Count != 11
             || ExpandedNavPanel.Children[0] != NavHomeBtn
             || ExpandedNavPanel.Children[1] != NavBlueprintsBtn
             || ExpandedNavPanel.Children[2] != NavReferenceBtn
-            || ExpandedNavPanel.Children[3] is not Border
-            || ExpandedNavPanel.Children[4] != NavBugReportsBtn
+            || ExpandedNavPanel.Children[3] != NavBugReportsBtn
+            || ExpandedNavPanel.Children[4] is not Border
             || ExpandedNavPanel.Children[5] != NavHandheldBtn
             || ExpandedNavPanel.Children[6] is not Border
             || ExpandedNavPanel.Children[7] != NavSettingsBtn
@@ -2503,7 +2503,7 @@ public partial class MainWindow : Window
             || ExpandedNavPanel.Children[9] != NavGddsBtn
             || ExpandedNavPanel.Children[10] != NavHelpBtn)
         {
-            throw new InvalidOperationException("ExpandedNavPanel must contain [Home, Blueprints, Reference], divider, [Bug Reports, Handheld], divider, [Toolchain, Settings, GDDS, Help].");
+            throw new InvalidOperationException("ExpandedNavPanel must contain [Home, Blueprints, Reference, Bug Reports], divider, [Handheld], divider, [Toolchain, Settings, GDDS, Help].");
         }
 
         SteamGridDbService.RunSelfTest();
@@ -2546,6 +2546,16 @@ public partial class MainWindow : Window
             LibraryHomeWorkspaceHost.SetSearchQuery("");
             UpdateLayout();
 
+            if (LibraryHomeWorkspaceHost.ActiveSortMode != "status" || !LibraryHomeWorkspaceHost.IsSortAscending)
+            {
+                throw new InvalidOperationException($"LibraryHomeWorkspaceHost should default to Working ↓ ('status', ascending=true), got mode='{LibraryHomeWorkspaceHost.ActiveSortMode}', asc={LibraryHomeWorkspaceHost.IsSortAscending}.");
+            }
+
+            LibraryHomeWorkspaceHost.ToggleSortMode("title");
+            if (LibraryHomeWorkspaceHost.ActiveSortMode != "title" || !LibraryHomeWorkspaceHost.IsSortAscending)
+            {
+                throw new InvalidOperationException("LibraryHomeWorkspaceHost title sort first click should switch to ascending.");
+            }
             string? firstAsc = LibraryHomeWorkspaceHost.GetRenderedTitles().FirstOrDefault();
             LibraryHomeWorkspaceHost.ToggleSortMode("title");
             if (LibraryHomeWorkspaceHost.ActiveSortMode != "title"
@@ -2643,7 +2653,7 @@ public partial class MainWindow : Window
             AssertStatusPartition(expectWorkingFirst: false, "Finished sort");
             Console.WriteLine("[self-test] Working / Finished sort button (starred contiguous, Untouched locked at bottom) (OK)");
 
-            LibraryHomeWorkspaceHost.SetSortMode("title", ascending: true);
+            LibraryHomeWorkspaceHost.SetSortMode("status", ascending: true);
             UpdateLayout();
             if (search007Count < 1 || LibraryHomeWorkspaceHost.RenderedCardCount != allRendered)
             {
@@ -2884,7 +2894,7 @@ public partial class MainWindow : Window
                 finally
                 {
                     publishedEntries[0].PublishedRepo!.IsPlayable = prevPlayable;
-                    LibraryHomeWorkspaceHost.SetSortMode("title", ascending: true);
+                    LibraryHomeWorkspaceHost.SetSortMode("status", ascending: true);
                     UpdateLayout();
                 }
 
@@ -3554,7 +3564,7 @@ public partial class MainWindow : Window
                 _buildSyncService.InjectSyntheticPeerForTest(new Golem.Sync.PeerAnnouncement
                 {
                     PeerId = testWiredPeerId,
-                    Alias = "Legion Go S",
+                    Alias = "SelfTest Wired Handheld",
                     Role = "play",
                     HostIp = "169.254.42.10",
                     HttpPort = Golem.Sync.GolemSyncDefaults.DefaultPlayPort,
@@ -3573,7 +3583,8 @@ public partial class MainWindow : Window
 
                 Button? wiredCardBtn = deviceWrap.Children
                     .OfType<Button>()
-                    .FirstOrDefault(b => b.Classes.Contains("gameCoverCardBtn"));
+                    .FirstOrDefault(b => b.Classes.Contains("gameCoverCardBtn")
+                        && b.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, "WIRED", StringComparison.Ordinal)));
                 if (wiredCardBtn is null
                     || Math.Abs(wiredCardBtn.Height - 257) > 0.1
                     || Math.Abs(addDeviceCardBtn.Height - 257) > 0.1)
@@ -3585,7 +3596,7 @@ public partial class MainWindow : Window
                     .GetVisualDescendants()
                     .OfType<TextBlock>()
                     .ToList();
-                TextBlock? titleTb = wiredCardTextBlocks.FirstOrDefault(tb => string.Equals(tb.Text, "Legion Go S", StringComparison.Ordinal));
+                TextBlock? titleTb = wiredCardTextBlocks.FirstOrDefault(tb => string.Equals(tb.Text, "SelfTest Wired Handheld", StringComparison.Ordinal));
                 if (titleTb is null || titleTb.TextAlignment != TextAlignment.Center)
                 {
                     throw new InvalidOperationException($"Device card centered title check failed (alignment={titleTb?.TextAlignment}).");
@@ -3600,7 +3611,7 @@ public partial class MainWindow : Window
                     .OfType<TextBlock>()
                     .Select(tb => tb.Text ?? "")
                     .ToList();
-                if (!hubWithWiredTexts.Contains("Legion Go S", StringComparer.Ordinal)
+                if (!hubWithWiredTexts.Contains("SelfTest Wired Handheld", StringComparer.Ordinal)
                     || !hubWithWiredTexts.Contains("WIRED", StringComparer.Ordinal)
                     || !hubWithWiredTexts.Contains("Add New Device", StringComparer.Ordinal))
                 {
@@ -3638,10 +3649,43 @@ public partial class MainWindow : Window
                 .Select(tb => tb.Text ?? "")
                 .ToList();
             if (HandheldWorkspaceHost.IsDeviceDetailOpen
-                || hubAfterUnplugTexts.Contains("Legion Go S", StringComparer.Ordinal))
+                || hubAfterUnplugTexts.Contains("SelfTest Wired Handheld", StringComparer.Ordinal))
             {
                 throw new InvalidOperationException("Unplugging ephemeral wired peer did not remove card and close detail view.");
             }
+        }
+
+        if (HandheldWorkspaceHost.FindControl<Button>("MarkPrimaryDeviceBtn") is null)
+        {
+            throw new InvalidOperationException("Handheld DeviceDetailGrid missing MarkPrimaryDeviceBtn.");
+        }
+
+        string tempPrimaryDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"golem_primary_test_{Guid.NewGuid():N}");
+        try
+        {
+            Directory.CreateDirectory(tempPrimaryDir);
+            var tempReg = new WorkspaceRegistryService(tempPrimaryDir);
+            tempReg.AddOrUpdatePairedPlayDevice("peer_a", "My Deck", "192.168.1.10");
+            tempReg.AddOrUpdatePairedPlayDevice("peer_b", "GF Deck", "192.168.1.11");
+            if (!tempReg.SetPrimaryPlayDevice("peer_a")
+                || !string.Equals(tempReg.GetPrimaryPlayDevice()?.PeerId, "peer_a", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("SetPrimaryPlayDevice('peer_a') failed.");
+            }
+            if (!tempReg.SetPrimaryPlayDevice("peer_b")
+                || !string.Equals(tempReg.GetPrimaryPlayDevice()?.PeerId, "peer_b", StringComparison.Ordinal)
+                || tempReg.GetPairedPlayDevice("peer_a")?.IsPrimary != false)
+            {
+                throw new InvalidOperationException("SetPrimaryPlayDevice('peer_b') did not exclusively clear peer_a.");
+            }
+            if (tempReg.SetPrimaryPlayDevice(null) || tempReg.GetPrimaryPlayDevice() is not null)
+            {
+                throw new InvalidOperationException("SetPrimaryPlayDevice(null) did not clear primary device.");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempPrimaryDir, recursive: true); } catch { }
         }
 
         SelectWorkspaceView(ViewHome, persist: false);

@@ -805,6 +805,8 @@ public sealed class HandheldStorageManager
                 PortVersion = resolvedPortVer,
                 BinaryHash = manifest.BinaryHash,
                 SaveRevision = revState.Revision,
+                SaveLastSyncedRevision = revState.LastSyncedRevision,
+                SaveCompositeSha256 = revState.CompositeSha256,
                 InstalledVersions = versions,
                 ActiveReleaseDir = activeDir,
                 HasLinuxBinary = hasLinux,

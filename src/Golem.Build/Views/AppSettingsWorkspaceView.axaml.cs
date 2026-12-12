@@ -451,7 +451,12 @@ public partial class AppSettingsWorkspaceView : UserControl
             {
                 PairedDevicesSummaryText.Text = paired.Count == 0
                     ? "No linked devices yet."
-                    : $"{paired.Count} linked: " + string.Join(", ", paired.Select(p => string.IsNullOrWhiteSpace(p.LastIp) ? p.Alias : $"{p.Alias} ({p.LastIp})"));
+                    : $"{paired.Count} linked: " + string.Join(", ", paired.Select(p =>
+                    {
+                        string ipPart = string.IsNullOrWhiteSpace(p.LastIp) ? "" : $" ({p.LastIp})";
+                        string primaryPart = p.IsPrimary ? " ★ Primary" : "";
+                        return $"{p.Alias}{primaryPart}{ipPart}";
+                    }));
             }
             if (UnpairAllDevicesBtn is not null)
             {
@@ -466,7 +471,8 @@ public partial class AppSettingsWorkspaceView : UserControl
                 for (int i = 0; i < targets.Count; i++)
                 {
                     HandheldSendTarget t = targets[i];
-                    string label = t.IsOnline ? $"{t.Alias} (Online)" : $"{t.Alias} (Paired)";
+                    string primaryTag = t.IsPrimary ? "★ " : "";
+                    string label = t.IsOnline ? $"{primaryTag}{t.Alias} (Online)" : $"{primaryTag}{t.Alias} (Paired)";
                     SendAllSavesTargetCombo.Items.Add(new ComboBoxItem { Content = label, Tag = t.PeerId });
                     if (!string.IsNullOrWhiteSpace(prevPeerId) && string.Equals(t.PeerId, prevPeerId, StringComparison.OrdinalIgnoreCase))
                     {

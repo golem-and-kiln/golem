@@ -159,7 +159,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                 _boundPort = candidatePort;
                 IsRunning = true;
                 LastError = null;
-                ActivityLog?.Invoke($"HTTP listener started ({_role}) on port {_boundPort}.");
+                ActivityLog?.Invoke($"Receiver ready (:{_boundPort})");
                 return;
             }
             catch (Exception ex)
@@ -178,7 +178,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         }
 
         LastError = lastEx?.Message ?? $"Failed to bind HTTP listener on port {_port}.";
-        ActivityLog?.Invoke($"HTTP listener failed on port {_port}: {LastError}");
+        ActivityLog?.Invoke($"Receiver failed on :{_port}: {LastError}");
     }
 
     private void ConfigureRoutes(WebApplication app)
@@ -243,9 +243,8 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                 return Results.BadRequest(new { error = "Missing X-Golem-Filename header." });
             }
 
-            ActivityLog?.Invoke($"Receiving ROM '{fileName}' ({platform})...");
             RomVaultEntry entry = await storage.ReceiveRomStreamAsync(ctx.Request.Body, platform, fileName, sha256, gameId, ct).ConfigureAwait(false);
-            ActivityLog?.Invoke($"Stored ROM '{entry.FileName}' ({SyncPathHelper.FormatBytes(entry.SizeBytes)}).");
+            ActivityLog?.Invoke($"ROM stored: {entry.FileName}");
             LibraryChanged?.Invoke();
             return Results.Json(entry, GolemSyncDefaults.JsonOptions);
         });
@@ -254,9 +253,8 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         {
             if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
-            ActivityLog?.Invoke("Receiving RC release bundle...");
             ReleaseManifest manifest = await storage.ReceiveReleaseZipAsync(ctx.Request.Body, ct).ConfigureAwait(false);
-            ActivityLog?.Invoke($"Installed {manifest.GameTitle} ({manifest.Version}).");
+            ActivityLog?.Invoke($"Installed {manifest.GameTitle} ({manifest.Version})");
             LibraryChanged?.Invoke();
             return Results.Json(manifest, GolemSyncDefaults.JsonOptions);
         });
@@ -291,7 +289,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     storage.MarkAllCurrentSavesOrigin(safeId, "Golem");
                 }
 
-                ActivityLog?.Invoke($"Save sync ({safeId}): {response.Status} — {response.Message}");
+                ActivityLog?.Invoke(FormatShortSaveLog(safeId, response.Status));
                 SaveSynced?.Invoke(response);
                 LibraryChanged?.Invoke();
                 return Results.Json(response, GolemSyncDefaults.JsonOptions);
@@ -603,7 +601,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     "Golem Play",
                     ct).ConfigureAwait(false);
 
-                ActivityLog?.Invoke($"Received saves for {loc.GameTitle}: {response.Status} — {response.Message}");
+                ActivityLog?.Invoke(FormatShortSaveLog(loc.GameTitle, response.Status));
                 SaveSynced?.Invoke(response);
                 return Results.Json(response, GolemSyncDefaults.JsonOptions);
             }
@@ -630,7 +628,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                 new BugBundleReceiveRequest(gameId, gameTitle, fileName, ctx.Request.Body),
                 ct).ConfigureAwait(false);
 
-            ActivityLog?.Invoke($"Bug bundle for {res.GameTitle}: {res.Message}");
+            ActivityLog?.Invoke($"Bug report: {res.GameTitle}");
             BugBundleReceived?.Invoke(res);
             return Results.Json(res, GolemSyncDefaults.JsonOptions);
         });
@@ -660,6 +658,15 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             return Results.Empty;
         });
     }
+
+    private static string FormatShortSaveLog(string gameLabel, SaveSyncStatus status)
+        => status switch
+        {
+            SaveSyncStatus.AutoPromoted => $"Saves synced ← {gameLabel}",
+            SaveSyncStatus.Identical => $"Saves up to date: {gameLabel}",
+            SaveSyncStatus.ConflictHeld => $"Save conflict: {gameLabel}",
+            _ => $"Save sync failed: {gameLabel}"
+        };
 
     private static void DisableRequestBodyLimit(HttpContext ctx)
     {
