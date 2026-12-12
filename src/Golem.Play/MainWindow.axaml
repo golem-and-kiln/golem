@@ -578,7 +578,7 @@
       <Grid x:Name="SettingsView"
             MaxWidth="1040"
             HorizontalAlignment="Stretch"
-            Margin="24,58,24,0"
+            Margin="68,14,68,0"
             ColumnDefinitions="196,*"
             IsVisible="False">
 
@@ -587,7 +587,7 @@
                 Grid.Column="0"
                 Width="196"
                 VerticalAlignment="Top"
-                Margin="0,6,22,0"
+                Margin="0,0,22,0"
                 Background="#13151D"
                 BorderBrush="#252834"
                 BorderThickness="1"
@@ -662,7 +662,7 @@
                       MaxWidth="780"
                       HorizontalAlignment="Stretch"
                       Spacing="24"
-                      Margin="0,6,6,56">
+                      Margin="0,0,6,56">
 
             <!-- Section 1: Updates (Split App Updates & Game Updates) -->
             <StackPanel x:Name="UpdatesSection" Spacing="10">

@@ -21,6 +21,17 @@ Reusable Dear ImGui F1 Settings, HUD overlays, and F12 Bug Report UI located in 
 
 ---
 
+## Blueprint Checklist
+
+- **Instant Quick Menu:** Press `F1` on keyboard or `Select + Start` on any controller to pause gameplay and audio, with one-click access to Continue, Save/Load State, Report Bug, Reset, and Quit.
+- **Big-Screen Readable Scaling:** Menus and text automatically scale cleanly across 720p, 1080p, 1440p, and 4K displays so everything stays crisp and legible on handhelds, monitors, and TVs.
+- **Visual Save States & Live HUD:** Browse save slots with game thumbnails, toggle fast-forward pills and notifications, and manage local folders through native file pickers.
+- **Smart Controls & A-to-Z Mods:** Switch between Modern, Classic, MKB, and Custom controls with a live controller visualizer, and toggle mods in clean A-to-Z load order.
+- **One-Press Bug Reporting:** Press `F12` (or choose Report Bug in the Quick Menu) to capture a fresh gameplay screenshot and bundle diagnostics into a ready-to-share zip archive.
+- **Full Gamepad Navigation & Theme Studio:** Navigate every screen with keyboard or hotplugged controllers with zero double-trigger bounce, and preview or restyle themes anytime in the standalone `GolemOverlayPreview` sandbox (`F3`).
+
+---
+
 ## 1. Launching & Styling Outside of a Game
 
 Run the standalone preview sandbox directly — no retail ROM, ISO, or game build required:

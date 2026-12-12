@@ -27,7 +27,7 @@ Point-and-click menu controls, retro mouse cursor, and click-to-skip intros acro
 
 - **Point & Click Menus:** Hover over menu items with the mouse to highlight them, left-click to select, right-click to go back, and scroll the wheel to step through lists.
 - **Works With Any Control Style:** Menu mouse controls stay active whether you play with Retro N64, Twin Stick, Mouse & Keyboard, or a custom layout.
-- **Clean Retro Cursor:** Shows a crisp pixel cursor in menus and overlays, and automatically hides it after a second of stillness or when switching to keyboard/controller.
+- **Clean Retro Cursor:** Defaults every port to the canonical **N64 `12×19` retro pixel arrow** in menus and overlays (auto-hiding after 1 second of stillness or when switching to keyboard/controller), with a clean console-specific or game-specific image replacement slot for future custom cursors (currently only *King's Field IV* uses a custom cursor).
 - **Click Through Intros & Logos:** Left-click or press any key/button to breeze past opening logos, Press Start screens, and credits without breaking menus.
 - **Smart Mouse Lock:** Keeps the mouse free for menus and overlays, and cleanly locks it back into the game the moment gameplay starts.
 
@@ -146,3 +146,50 @@ When a game's menu hover/click "isn't applying", check these 11 exact failure mo
    - Ignore Function keys (`F1..F12` `58..69` and `F13..F24` `104..115`) so `F1`, `F5`, `F8`, `F9`, `F11`, `F12` hotkeys never accidentally skip splashes.
 2. **One Click = One Screen Segment:**
    Enforce a cooldown counter (`>= 6` ticks at 30 Hz or `>= 200 ms`) between accepted advances and advance via the native state machine (`duration_ticks = 0` or native prompt edge) so audio/FMV/heap cleanup always runs cleanly.
+
+---
+
+## 5. Standard Retro Cursor & Console/Game-Specific Overrides
+
+Every Golem PC port across all consoles (`N64`, `PS1`, `PS2`, `PC`) ships a crisp retro cursor in menus and `F1`/`F12` overlays instead of leaving the raw OS cursor or an unstyled ImGui triangle.
+
+### A. Universal Default Cursor (N64 `12×19` Retro Pixel Arrow)
+Until dedicated console or game-specific art is commissioned, **every port defaults to the canonical N64 `12×19` retro pixel arrow** (`#` = opaque black outline `0xFF000000`, `.` = opaque white fill `0xFFFFFFFF`, ` ` = transparent `0x00000000`, hotspot `(0, 0)`):
+
+```c
+constexpr int kCursorGridW = 12;
+constexpr int kCursorGridH = 19;
+constexpr const char *kCursorBitmap[kCursorGridH] = {
+    "#           ",
+    "##          ",
+    "#.#         ",
+    "#..#        ",
+    "#...#       ",
+    "#....#      ",
+    "#.....#     ",
+    "#......#    ",
+    "#.......#   ",
+    "#........#  ",
+    "#.........# ",
+    "#..........#",
+    "#......#####",
+    "#...#..#    ",
+    "#..# #..#   ",
+    "#.#  #..#   ",
+    "##    #..#  ",
+    "      #..#  ",
+    "       ##   ",
+};
+```
+
+1. **SDL Hardware Cursor Path (`port/cursor.cpp` — N64 / SDL ports):**
+   - Scale each grid cell by `block_px = (desktop_h > 1200) ? 3 : 2` (`24×38` at `<=1200p`, `36×57` at `>1200p`).
+   - Pad into a square power-of-two RGBA32 surface (`32×32` if `w <= 32 && h <= 32`, else `64×64`) and create via `SDL_CreateColorCursor(surf, 0, 0)` so Windows WDDM/DWM keeps the hardware cursor plane active over Vulkan/D3D12 fullscreen.
+   - Track pointer motion with an explicit `bool g_has_activity` flag + raw `SDL_GetTicks()` (auto-hiding after `1000 ms` of stillness).
+2. **ImGui Foreground Cursor Path (`port/overlay/cursor_tex.h` + `overlay.cpp` — PS2 / ImGui-overlay ports):**
+   - Embed the canonical N64 arrow (`36×57` crisp `3×` nearest-neighbor RGBA32, `CURSOR_HOTSPOT_NORM_X = 0.0f`, `CURSOR_HOTSPOT_NORM_Y = 0.0f`) in `port/overlay/cursor_tex.h` (`cursor_tex_rgba`).
+   - Upload into the ImGui font atlas custom rect (`ensure_custom_cursor_rect`), render via `draw_custom_cursor()` on `ImGui::GetForegroundDrawList()` while suppressing the OS cursor (`ImGui::SetMouseCursor(ImGuiMouseCursor_None)` + `SDL_ShowCursor(SDL_DISABLE)`), and auto-hide after `1000 ms` idle.
+
+### B. Console-Specific & Game-Specific Cursor Replacements
+- **Override Contract:** Future console themes (`PS1`, `PS2`, `PC`) or per-game custom cursors replace **only** `port/overlay/cursor_tex.h` (or the RGBA pixel table + hotspot in `port/cursor.cpp` / a mod override) with custom RGBA artwork and normalized hotspot `(CURSOR_HOTSPOT_NORM_X, CURSOR_HOTSPOT_NORM_Y)` while keeping all hit-testing, gameplay mouse capture, and 1-second idle-hide logic untouched.
+- **Current Fleet Rule:** **Only *King's Field IV* ships a custom game-specific cursor (`92×162`)**; every other port MUST use the standard N64 `12×19` retro pixel arrow until dedicated per-console or per-game art is added.
