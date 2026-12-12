@@ -14,6 +14,7 @@ public sealed class PublishedManifestMetadata
     public string RepoName { get; set; } = "";
     public string RepoUrl { get; set; } = "";
     public bool IsFork { get; set; }
+    public bool IsPlayable { get; set; }
     public string? UpstreamUrl { get; set; }
     public string LastSyncedUtc { get; set; } = "";
 }
@@ -107,6 +108,7 @@ public static class PublishedWorkspaceService
                 HasDecompFolder = hasDecomp,
                 HasPcPortFolder = hasPcPort,
                 IsFork = meta?.IsFork == true,
+                IsPlayable = meta?.IsPlayable == true,
                 UpstreamUrl = meta?.UpstreamUrl,
                 LastSyncedUtc = meta?.LastSyncedUtc ?? ""
             });
@@ -262,6 +264,7 @@ public static class PublishedWorkspaceService
                 File.Copy(rootLicense, pubLicense, overwrite: false);
             }
 
+            PublishedManifestMetadata? existingMeta = TryLoadManifest(pubDir);
             var meta = new PublishedManifestMetadata
             {
                 GameKey = game.GameKey,
@@ -271,6 +274,7 @@ public static class PublishedWorkspaceService
                 RepoName = safeRepoName,
                 RepoUrl = NormalizeGitHubWebUrl(repoUrl),
                 IsFork = isFork,
+                IsPlayable = existingMeta?.IsPlayable == true,
                 UpstreamUrl = string.IsNullOrWhiteSpace(upstreamUrl) ? null : upstreamUrl.Trim(),
                 LastSyncedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
             };

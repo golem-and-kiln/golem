@@ -170,6 +170,28 @@
                        VerticalAlignment="Center" />
           </StackPanel>
         </Button>
+
+        <Button x:Name="SortStatusBtn"
+                Classes="filterBtn"
+                Tag="status"
+                MinHeight="30"
+                Height="30"
+                Padding="10,4"
+                ToolTip.Tip="Sort by Working or Finished (Untouched always at bottom)"
+                Click="OnSortButtonClicked">
+          <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+            <TextBlock x:Name="SortStatusText"
+                       Text="Status"
+                       FontSize="11.5"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+            <TextBlock x:Name="SortStatusArrow"
+                       Text="↕"
+                       FontSize="11"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
       </StackPanel>
 
       <TextBlock x:Name="LibraryCountText"

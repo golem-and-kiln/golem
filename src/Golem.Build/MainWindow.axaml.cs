@@ -2479,6 +2479,47 @@ public partial class MainWindow : Window
             if (!LibraryHomeWorkspaceHost.IsSortAscending)
                 throw new InvalidOperationException("LibraryHomeWorkspaceHost PC port sort second click should reverse.");
 
+            // 5th sort button: Working -> Finished (with Untouched always at bottom in both modes)
+            LibraryHomeWorkspaceHost.ToggleSortMode("status");
+            UpdateLayout();
+            TextBlock? statusSortLabel = LibraryHomeWorkspaceHost.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(tb => string.Equals(tb.Name, "SortStatusText", StringComparison.Ordinal));
+            if (LibraryHomeWorkspaceHost.ActiveSortMode != "status" || !LibraryHomeWorkspaceHost.IsSortAscending || !string.Equals(statusSortLabel?.Text, "Working", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Status sort click 1 expected mode='status', Working top (label='{statusSortLabel?.Text}').");
+            var renderedWorkingFirst = LibraryHomeWorkspaceHost.GetRenderedTitles()
+                .Select(t => _unifiedGames.First(g => string.Equals(g.DisplayTitle, t, StringComparison.OrdinalIgnoreCase)).WorkStatus)
+                .ToList();
+            int sawFinishedOrUntouchedInWorking = 0;
+            bool sawUntouchedInWorking = false;
+            foreach (var st in renderedWorkingFirst)
+            {
+                if (st == Models.GameWorkStatus.Untouched) sawUntouchedInWorking = true;
+                else if (sawUntouchedInWorking) throw new InvalidOperationException("Untouched game appeared above Working/Finished in Working sort.");
+                if (st == Models.GameWorkStatus.Finished) sawFinishedOrUntouchedInWorking = Math.Max(sawFinishedOrUntouchedInWorking, 1);
+                else if (st == Models.GameWorkStatus.Untouched) sawFinishedOrUntouchedInWorking = 2;
+                else if (st == Models.GameWorkStatus.Working && sawFinishedOrUntouchedInWorking > 0)
+                    throw new InvalidOperationException("Working game appeared below Finished/Untouched in Working sort.");
+            }
+
+            LibraryHomeWorkspaceHost.ToggleSortMode("status");
+            UpdateLayout();
+            if (LibraryHomeWorkspaceHost.ActiveSortMode != "status" || LibraryHomeWorkspaceHost.IsSortAscending || !string.Equals(statusSortLabel?.Text, "Finished", StringComparison.Ordinal))
+                throw new InvalidOperationException($"Status sort click 2 expected Finished top (label='{statusSortLabel?.Text}').");
+            var renderedFinishedFirst = LibraryHomeWorkspaceHost.GetRenderedTitles()
+                .Select(t => _unifiedGames.First(g => string.Equals(g.DisplayTitle, t, StringComparison.OrdinalIgnoreCase)).WorkStatus)
+                .ToList();
+            int sawWorkingOrUntouchedInFinished = 0;
+            bool sawUntouchedInFinished = false;
+            foreach (var st in renderedFinishedFirst)
+            {
+                if (st == Models.GameWorkStatus.Untouched) sawUntouchedInFinished = true;
+                else if (sawUntouchedInFinished) throw new InvalidOperationException("Untouched game appeared above Finished/Working in Finished sort.");
+                if (st == Models.GameWorkStatus.Working) sawWorkingOrUntouchedInFinished = Math.Max(sawWorkingOrUntouchedInFinished, 1);
+                else if (st == Models.GameWorkStatus.Untouched) sawWorkingOrUntouchedInFinished = 2;
+                else if (st == Models.GameWorkStatus.Finished && sawWorkingOrUntouchedInFinished > 0)
+                    throw new InvalidOperationException("Finished game appeared below Working/Untouched in Finished sort.");
+            }
+            Console.WriteLine("[self-test] Working / Finished sort button (Untouched locked at bottom) (OK)");
+
             LibraryHomeWorkspaceHost.SetSortMode("title", ascending: true);
             UpdateLayout();
             if (search007Count < 1 || LibraryHomeWorkspaceHost.RenderedCardCount != allRendered)
@@ -2644,14 +2685,59 @@ public partial class MainWindow : Window
             }
             if (hasPublishedRepoDirs && publishedEntries.Count > 0)
             {
+                var cardButtons = LibraryHomeWorkspaceHost
+                    .GetVisualDescendants()
+                    .OfType<Button>()
+                    .Where(b => b.Classes.Contains("gameCoverCardBtn"))
+                    .ToList();
+
                 foreach (UnifiedGameEntry pubEntry in publishedEntries)
                 {
-                    List<string>? pubCard = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, pubEntry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                    if (pubCard is null || !pubCard.Contains("published on github", StringComparer.Ordinal))
+                    List<string>? pubCardTexts = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, pubEntry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
+                    if (pubCardTexts is not null && pubCardTexts.Contains("published on github", StringComparer.Ordinal))
                     {
-                        throw new InvalidOperationException($"Published game '{pubEntry.DisplayTitle}' missing 'published on github' label on Home card.");
+                        throw new InvalidOperationException($"Published game '{pubEntry.DisplayTitle}' should no longer show bottom 'published on github' text.");
+                    }
+
+                    Button? pubBtn = cardButtons.FirstOrDefault(b =>
+                        b.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, pubEntry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
+                    Grid? starBadge = pubBtn?.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => string.Equals(g.Name, "PublishedStarBadge", StringComparison.Ordinal));
+                    var starPath = starBadge?.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault(p => string.Equals(p.Name, "PublishedStarIcon", StringComparison.Ordinal));
+                    if (starBadge is null
+                        || starPath is null
+                        || starBadge.HorizontalAlignment != Avalonia.Layout.HorizontalAlignment.Left
+                        || starBadge.VerticalAlignment != Avalonia.Layout.VerticalAlignment.Top
+                        || !Equals(starBadge.Tag, pubEntry.IsPlayableOnGitHub ? "solid-gold-star" : "hollow-gold-star"))
+                    {
+                        throw new InvalidOperationException($"Published game '{pubEntry.DisplayTitle}' missing top-left gold star indicator.");
+                    }
+                    if (!pubEntry.IsPlayableOnGitHub && !ReferenceEquals(starPath.Fill, Brushes.Transparent))
+                    {
+                        throw new InvalidOperationException($"Non-playable published game '{pubEntry.DisplayTitle}' should render hollow gold star.");
                     }
                 }
+
+                // Verify solid gold star transitions cleanly when IsPlayable is enabled
+                bool prevPlayable = publishedEntries[0].PublishedRepo!.IsPlayable;
+                publishedEntries[0].PublishedRepo!.IsPlayable = true;
+                LibraryHomeWorkspaceHost.ForceRefreshCards();
+                UpdateLayout();
+                Button? toggledBtn = LibraryHomeWorkspaceHost
+                    .GetVisualDescendants()
+                    .OfType<Button>()
+                    .Where(b => b.Classes.Contains("gameCoverCardBtn"))
+                    .FirstOrDefault(b => b.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, publishedEntries[0].DisplayTitle, StringComparison.OrdinalIgnoreCase)));
+                Grid? solidBadge = toggledBtn?.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => string.Equals(g.Name, "PublishedStarBadge", StringComparison.Ordinal));
+                var solidPath = solidBadge?.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault(p => string.Equals(p.Name, "PublishedStarIcon", StringComparison.Ordinal));
+                if (solidBadge is null || solidPath is null || !Equals(solidBadge.Tag, "solid-gold-star") || ReferenceEquals(solidPath.Fill, Brushes.Transparent))
+                {
+                    publishedEntries[0].PublishedRepo!.IsPlayable = prevPlayable;
+                    throw new InvalidOperationException($"Playable published game '{publishedEntries[0].DisplayTitle}' did not render solid gold star.");
+                }
+                publishedEntries[0].PublishedRepo!.IsPlayable = prevPlayable;
+                LibraryHomeWorkspaceHost.ForceRefreshCards();
+                UpdateLayout();
+
                 OpenGameDetail(publishedEntries[0], Views.GameDetailWorkspaceView.TabInfo, pushHistory: false);
                 UpdateLayout();
                 if (!GameDetailWorkspaceHost.IsPublishedBadgeVisible)
@@ -2660,7 +2746,7 @@ public partial class MainWindow : Window
                 }
                 SelectWorkspaceView(ViewHome, persist: false);
                 UpdateLayout();
-                Console.WriteLine($"[self-test] Published on GitHub labels & unified Published/ workspace ({publishedEntries.Count} repo(s)) (OK)");
+                Console.WriteLine($"[self-test] Top-left hollow/solid gold stars & unified Published/ workspace ({publishedEntries.Count} repo(s)) (OK)");
             }
         }
 

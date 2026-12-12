@@ -139,6 +139,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
               .Append('|').Append(g.HasSourceLeakReference ? '1' : '0')
               .Append('|').Append(g.HasByteMatchReference ? '1' : '0')
               .Append('|').Append(g.IsPublishedOnGitHub ? '1' : '0')
+              .Append('|').Append(g.IsPlayableOnGitHub ? '1' : '0')
               .Append('|').Append(g.PublishedRepo?.RepoName ?? "")
               .Append('|').Append(g.ExternalPcPortName ?? "");
         }
@@ -173,12 +174,13 @@ public partial class LibraryHomeWorkspaceView : UserControl
             "console" or "platform" => "console",
             "decomp" or "completion" => "decomp",
             "port" or "pcport" or "pc_port" => "port",
+            "status" or "working" or "finished" or "progress" => "status",
             _ => "title"
         };
     }
 
     private static bool GetDefaultAscendingForMode(string norm)
-        => norm is "title" or "console";
+        => norm is "title" or "console" or "status";
 
     private void UpdateSortButtonVisuals()
     {
@@ -196,13 +198,21 @@ public partial class LibraryHomeWorkspaceView : UserControl
 
         string dirArrow = _sortAscending ? "↑" : "↓";
 
-        void ApplyButton(string mode, Button btn, TextBlock labelTb, TextBlock arrowTb)
+        void ApplyButton(string mode, Button btn, TextBlock labelTb, TextBlock arrowTb, string? activeLabelOverride = null, string? idleLabelOverride = null, string? activeArrowOverride = null)
         {
             bool active = string.Equals(_sortMode, mode, StringComparison.OrdinalIgnoreCase);
             btn.Background = active ? activeBg : idleBg;
             btn.BorderBrush = active ? activeBorder : idleBorder;
+            if (active && activeLabelOverride is not null)
+            {
+                labelTb.Text = activeLabelOverride;
+            }
+            else if (!active && idleLabelOverride is not null)
+            {
+                labelTb.Text = idleLabelOverride;
+            }
             labelTb.Foreground = active ? activeLabel : idleLabel;
-            arrowTb.Text = active ? dirArrow : "↕";
+            arrowTb.Text = active ? (activeArrowOverride ?? dirArrow) : "↕";
             arrowTb.Foreground = active ? activeArrow : idleArrow;
             arrowTb.FontWeight = active ? FontWeight.Bold : FontWeight.SemiBold;
         }
@@ -211,6 +221,17 @@ public partial class LibraryHomeWorkspaceView : UserControl
         ApplyButton("console", SortConsoleBtn, SortConsoleText, SortConsoleArrow);
         ApplyButton("decomp", SortDecompBtn, SortDecompText, SortDecompArrow);
         ApplyButton("port", SortPortBtn, SortPortText, SortPortArrow);
+        if (SortStatusBtn is not null && SortStatusText is not null && SortStatusArrow is not null)
+        {
+            ApplyButton(
+                "status",
+                SortStatusBtn,
+                SortStatusText,
+                SortStatusArrow,
+                activeLabelOverride: _sortAscending ? "Working" : "Finished",
+                idleLabelOverride: "Status",
+                activeArrowOverride: "↓");
+        }
     }
 
     private void RenderCards()
@@ -340,9 +361,22 @@ public partial class LibraryHomeWorkspaceView : UserControl
                     .ThenBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase)
                 : source.OrderByDescending(g => g.PcPortPercent)
                     .ThenBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase),
+            "status" => source
+                .OrderBy(g => GetStatusSortRank(g.WorkStatus, workingFirst: _sortAscending))
+                .ThenByDescending(g => g.DecompPercent + g.PcPortPercent)
+                .ThenBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase),
             _ => _sortAscending
                 ? source.OrderBy(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase)
                 : source.OrderByDescending(g => g.DisplayTitle, StringComparer.OrdinalIgnoreCase)
+        };
+
+    private static int GetStatusSortRank(GameWorkStatus status, bool workingFirst)
+        => status switch
+        {
+            GameWorkStatus.Untouched => 2,
+            GameWorkStatus.Working => workingFirst ? 0 : 1,
+            GameWorkStatus.Finished => workingFirst ? 1 : 0,
+            _ => 2
         };
 
     private Control BuildGameCard(UnifiedGameEntry entry)
@@ -462,28 +496,6 @@ public partial class LibraryHomeWorkspaceView : UserControl
                 pcPortSlot
             }
         };
-        if (entry.IsPublishedOnGitHub)
-        {
-            var publishedSlot = new Grid
-            {
-                Width = 150.0,
-                Height = 11.0,
-                HorizontalAlignment = HorizontalAlignment.Left
-            };
-            publishedSlot.Children.Add(new TextBlock
-            {
-                Text = "published on github",
-                FontSize = 8.5,
-                FontWeight = FontWeight.Light,
-                LetterSpacing = 0.7,
-                LineHeight = 11,
-                Foreground = ParseBrush("#34D399", "#34D399"),
-                VerticalAlignment = VerticalAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
-            ToolTip.SetTip(publishedSlot, $"GitHub: {entry.PublishedRepo!.RepoUrl}\nUnified Folder: Published/{entry.PublishedRepo.RepoName}");
-            barsPanel.Children.Add(publishedSlot);
-        }
 
         var footerChildren = new StackPanel
         {
@@ -510,6 +522,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
             ClipToBounds = true,
             Child = cardContent
         };
+
         if (entry.IsRomDisconnected)
         {
             surface.Classes.Add("disconnected");
@@ -639,6 +652,52 @@ public partial class LibraryHomeWorkspaceView : UserControl
                 container.Children.Add(asyncImg);
                 _pendingCoverDecodes.Add((entry.CoverImagePath, asyncImg, fallbackGrid));
             }
+        }
+
+        if (entry.IsPublishedOnGitHub)
+        {
+            bool playable = entry.IsPlayableOnGitHub;
+            var starPath = new Avalonia.Controls.Shapes.Path
+            {
+                Name = "PublishedStarIcon",
+                Width = 18,
+                Height = 18,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                StrokeJoin = PenLineJoin.Round,
+                Fill = playable ? ParseBrush("#FACC15", "#FACC15") : Brushes.Transparent,
+                Stroke = playable ? ParseBrush("#FEF08A", "#FEF08A") : ParseBrush("#FACC15", "#FACC15"),
+                StrokeThickness = playable ? 1.2 : 2.0,
+                Data = Geometry.Parse("M 12,2 L 15.09,8.26 L 22,9.27 L 17,14.14 L 18.18,21.02 L 12,17.77 L 5.82,21.02 L 7,14.14 L 2,9.27 L 8.91,8.26 Z"),
+                Effect = new DropShadowEffect
+                {
+                    BlurRadius = 5,
+                    Opacity = 0.9,
+                    Color = Colors.Black,
+                    OffsetX = 0,
+                    OffsetY = 1
+                }
+            };
+
+            var starBadge = new Grid
+            {
+                Name = "PublishedStarBadge",
+                Tag = playable ? "solid-gold-star" : "hollow-gold-star",
+                Width = 20,
+                Height = 20,
+                Margin = new Thickness(7, 7, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = Brushes.Transparent,
+                Children = { starPath }
+            };
+            ToolTip.SetTip(
+                starBadge,
+                playable
+                    ? $"Published on GitHub (Playable · Ready for Public)\n{entry.PublishedRepo!.RepoUrl}"
+                    : $"Published on GitHub (WIP · Private)\n{entry.PublishedRepo!.RepoUrl}");
+            container.Children.Add(starBadge);
         }
 
         if (entry.IsRomDisconnected)
@@ -802,7 +861,8 @@ public partial class LibraryHomeWorkspaceView : UserControl
         }
         if (entry.IsPublishedOnGitHub)
         {
-            parts.Add($"GitHub: sheeshfr-mods/{entry.PublishedRepo!.RepoName}");
+            string pubStatus = entry.IsPlayableOnGitHub ? "Playable · Ready for Public" : "WIP · Private";
+            parts.Add($"GitHub: sheeshfr-mods/{entry.PublishedRepo!.RepoName} ({pubStatus})");
             parts.Add($"Unified Folder: Published/{entry.PublishedRepo.RepoName}");
         }
         return string.Join("\n", parts);

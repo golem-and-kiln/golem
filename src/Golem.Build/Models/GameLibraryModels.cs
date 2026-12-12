@@ -4,6 +4,13 @@ using DecompObserver.Views;
 
 namespace DecompObserver.Models;
 
+public enum GameWorkStatus
+{
+    Working,
+    Finished,
+    Untouched
+}
+
 public sealed class GameMetadataRecord
 {
     public string GameKey { get; set; } = "";
@@ -58,6 +65,9 @@ public sealed class UnifiedGameEntry
 
     [JsonIgnore]
     public bool IsPublishedOnGitHub => PublishedRepo is not null && !string.IsNullOrWhiteSpace(PublishedRepo.RepoUrl);
+
+    [JsonIgnore]
+    public bool IsPlayableOnGitHub => IsPublishedOnGitHub && PublishedRepo?.IsPlayable == true;
 
     [JsonIgnore]
     public bool HasExternalPcPort => !string.IsNullOrWhiteSpace(ExternalPcPortName);
@@ -116,6 +126,30 @@ public sealed class UnifiedGameEntry
     public bool HasMods => Mods.Count > 0;
 
     [JsonIgnore]
+    public GameWorkStatus WorkStatus
+    {
+        get
+        {
+            bool isFinished = (IsNativePc && (DecompComplete || HasSourceLeakReference))
+                || (!IsNativePc && DecompComplete && PcPortComplete);
+            if (isFinished)
+            {
+                return GameWorkStatus.Finished;
+            }
+
+            bool isWorking = DecompPercent > 0.01
+                || PcPortPercent > 0.01
+                || HasByteMatchReference
+                || HasSourceLeakReference
+                || HasExternalPcPort
+                || CommunityPort is not null
+                || IsPublishedOnGitHub
+                || HasMods;
+            return isWorking ? GameWorkStatus.Working : GameWorkStatus.Untouched;
+        }
+    }
+
+    [JsonIgnore]
     public bool IsRomDisconnected => Snapshot?.IsRomDisconnected == true;
 
     [JsonIgnore]
@@ -145,6 +179,7 @@ public sealed class PublishedRepoInfo
     public bool HasDecompFolder { get; set; }
     public bool HasPcPortFolder { get; set; }
     public bool IsFork { get; set; }
+    public bool IsPlayable { get; set; }
     public string? UpstreamUrl { get; set; }
     public string LastSyncedUtc { get; set; } = "";
 }
