@@ -358,8 +358,8 @@
             <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Margin="24,52,24,18" Spacing="16">
               <Grid ColumnDefinitions="150,*">
                 <Border Grid.Column="0"
-                        Width="140"
-                        Height="210"
+                        Width="142"
+                        Height="212"
                         CornerRadius="8"
                         Background="#181C28"
                         BorderBrush="#2D3347"

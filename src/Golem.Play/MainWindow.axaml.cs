@@ -105,9 +105,10 @@ public partial class MainWindow : Window
     private readonly Stack<int> _pageHistory = new();
     private Vector _savedLibraryScrollOffset = Vector.Zero;
     private Vector _savedCatalogScrollOffset = Vector.Zero;
+    private const double CardBorderHorizontalPx = 3.0;
     private int _cardCols = 5;
     private double _cardWidth = 200;
-    private double _cardPosterHeight = 284;
+    private double _cardPosterHeight = 296;
     private double _cardGap = 16;
     private double _outerPad = 12;
     private readonly object _pendingReqLock = new();
@@ -878,7 +879,8 @@ public partial class MainWindow : Window
             cardW = Math.Floor((usableW - 4.0) / cols) - gap - 3.0;
         }
         cardW = Math.Clamp(cardW, minCardW, maxCardW);
-        double posterH = Math.Round(cardW * 1.5);
+        double posterW = Math.Max(1.0, cardW - CardBorderHorizontalPx);
+        double posterH = Math.Round(posterW * 1.5);
         return (cols, cardW, posterH, gap, outerPad);
     }
 
@@ -940,6 +942,7 @@ public partial class MainWindow : Window
             child.Margin = new Thickness(halfGap);
             if (child is ContentControl { Content: StackPanel root } && root.Children.Count > 0 && root.Children[0] is Border posterBox)
             {
+                posterBox.Width = Math.Max(1.0, _cardWidth - CardBorderHorizontalPx);
                 posterBox.Height = _cardPosterHeight;
             }
         }
@@ -1000,9 +1003,11 @@ public partial class MainWindow : Window
         // 2:3 Cover Poster Container
         var posterBox = new Border
         {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Width = Math.Max(1.0, _cardWidth - CardBorderHorizontalPx),
             Height = _cardPosterHeight,
+            HorizontalAlignment = HorizontalAlignment.Center,
             Background = Brush.Parse("#181C28"),
+            CornerRadius = new CornerRadius(8.5, 8.5, 0, 0),
             ClipToBounds = true
         };
 
@@ -2015,6 +2020,32 @@ public partial class MainWindow : Window
         return $"{plat}:{rawSlug}";
     }
 
+    private static GameMetadataPayload? MergeCatalogMetadata(GameMetadataPayload? primary, GameMetadataPayload? fallback)
+    {
+        if (primary is null && fallback is null) return null;
+        if (primary is null) return fallback;
+        if (fallback is null) return primary;
+
+        return new GameMetadataPayload
+        {
+            DisplayTitle = !string.IsNullOrWhiteSpace(primary.DisplayTitle) ? primary.DisplayTitle : fallback.DisplayTitle,
+            PlatformLabel = !string.IsNullOrWhiteSpace(primary.PlatformLabel) ? primary.PlatformLabel : fallback.PlatformLabel,
+            ReleaseDate = !string.IsNullOrWhiteSpace(primary.ReleaseDate) ? primary.ReleaseDate : fallback.ReleaseDate,
+            ReleaseYear = !string.IsNullOrWhiteSpace(primary.ReleaseYear) ? primary.ReleaseYear : fallback.ReleaseYear,
+            Developer = !string.IsNullOrWhiteSpace(primary.Developer) ? primary.Developer : fallback.Developer,
+            Publisher = !string.IsNullOrWhiteSpace(primary.Publisher) ? primary.Publisher : fallback.Publisher,
+            Genre = !string.IsNullOrWhiteSpace(primary.Genre) ? primary.Genre : fallback.Genre,
+            Summary = !string.IsNullOrWhiteSpace(primary.Summary) ? primary.Summary : fallback.Summary,
+            Notes = !string.IsNullOrWhiteSpace(primary.Notes) ? primary.Notes : fallback.Notes,
+            WikipediaUrl = !string.IsNullOrWhiteSpace(primary.WikipediaUrl) ? primary.WikipediaUrl : fallback.WikipediaUrl,
+            LibretroSystem = !string.IsNullOrWhiteSpace(primary.LibretroSystem) ? primary.LibretroSystem : fallback.LibretroSystem,
+            LibretroName = !string.IsNullOrWhiteSpace(primary.LibretroName) ? primary.LibretroName : fallback.LibretroName,
+            WikipediaSlug = !string.IsNullOrWhiteSpace(primary.WikipediaSlug) ? primary.WikipediaSlug : fallback.WikipediaSlug,
+            SteamGridDbGameId = primary.SteamGridDbGameId is int pId && pId > 0 ? pId : fallback.SteamGridDbGameId,
+            CoverUrl = !string.IsNullOrWhiteSpace(primary.CoverUrl) ? primary.CoverUrl : fallback.CoverUrl
+        };
+    }
+
     private static List<CatalogGameItem> MergeCatalogItems(
         IReadOnlyList<CatalogGameItem> gitHubItems,
         IReadOnlyList<CatalogGameItem>? lanItems)
@@ -2045,7 +2076,7 @@ public partial class MainWindow : Window
                         lan.GitHubRepoFullName ??= gh.GitHubRepoFullName;
                         lan.GitHubRepoUrl ??= gh.GitHubRepoUrl;
                         lan.IsPrivateRepo |= gh.IsPrivateRepo;
-                        lan.Metadata ??= gh.Metadata;
+                        lan.Metadata = MergeCatalogMetadata(lan.Metadata, gh.Metadata);
                         merged[idx] = lan;
                     }
                     else
@@ -2055,6 +2086,7 @@ public partial class MainWindow : Window
                         if (gh.RomSizeBytes <= 0) gh.RomSizeBytes = lan.RomSizeBytes;
                         gh.HasCoverArt |= lan.HasCoverArt;
                         gh.HasHeroArt |= lan.HasHeroArt;
+                        gh.Metadata = MergeCatalogMetadata(gh.Metadata, lan.Metadata);
                     }
                     continue;
                 }
@@ -2196,6 +2228,7 @@ public partial class MainWindow : Window
             RenderDetailSaves();
         }
         _catalogPushWaiter?.TrySetResult(true);
+        _ = AutoScrapeMissingCatalogCoversAsync(_catalog.ToList());
     }
 
     private void HandleTransferStatusUpdate(HandheldTransferStatusUpdate update)
@@ -2215,13 +2248,20 @@ public partial class MainWindow : Window
     {
         try
         {
-            var jobs = new List<(string GameId, string Kind)>();
+            var jobs = new List<(string GameId, string Kind, (bool Exists, bool IsNearTwoByThree, double Score) Existing)>();
             foreach (CatalogGameItem item in itemsSnapshot)
             {
-                if (item.HasCoverArt && _storage.GetArtworkPath(item.GameId, "cover") is null)
-                    jobs.Add((item.GameId, "cover"));
+                if (item.HasCoverArt)
+                {
+                    string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
+                    var coverInfo = InspectCachedCover(coverPath);
+                    if (!coverInfo.Exists || !coverInfo.IsNearTwoByThree)
+                    {
+                        jobs.Add((item.GameId, "cover", coverInfo));
+                    }
+                }
                 if (item.HasHeroArt && _storage.GetArtworkPath(item.GameId, "hero") is null)
-                    jobs.Add((item.GameId, "hero"));
+                    jobs.Add((item.GameId, "hero", (false, false, double.NegativeInfinity)));
             }
             if (jobs.Count == 0 || _shuttingDown) return;
 
@@ -2236,6 +2276,18 @@ public partial class MainWindow : Window
                     var art = await _client.DownloadArtworkAsync(target.Host, target.Port, job.GameId, job.Kind).ConfigureAwait(false);
                     if (art is not null)
                     {
+                        if (string.Equals(job.Kind, "cover", StringComparison.Ordinal) && job.Existing.Exists)
+                        {
+                            bool newNear = BoxArtScraperService.TryReadImageDimensions(art.Value.Bytes, out int nw, out int nh)
+                                && BoxArtScraperService.IsPortraitNearTwoByThree(nw, nh);
+                            double newScore = nw > 0 && nh > 0
+                                ? BoxArtScraperService.ScoreCoverCandidate(nw, nh)
+                                : 0.0;
+                            if (!newNear && newScore <= job.Existing.Score + 5.0)
+                            {
+                                return;
+                            }
+                        }
                         _storage.SaveArtwork(job.GameId, job.Kind, art.Value.Ext, art.Value.Bytes);
                         Interlocked.Increment(ref savedCount);
                     }
@@ -2381,9 +2433,11 @@ public partial class MainWindow : Window
 
             var posterBox = new Border
             {
-                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Width = Math.Max(1.0, _cardWidth - CardBorderHorizontalPx),
                 Height = _cardPosterHeight,
+                HorizontalAlignment = HorizontalAlignment.Center,
                 Background = Brush.Parse("#181C28"),
+                CornerRadius = new CornerRadius(8.5, 8.5, 0, 0),
                 ClipToBounds = true
             };
             var posterPanel = new Panel();
@@ -4200,19 +4254,15 @@ public partial class MainWindow : Window
 
     private static Control BuildCenteredCoverLayer(Bitmap coverBmp)
     {
-        var imgLayer = new Border
+        var img = new Image
         {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            Background = new ImageBrush(coverBmp)
-            {
-                Stretch = Stretch.UniformToFill,
-                AlignmentX = AlignmentX.Center,
-                AlignmentY = AlignmentY.Center
-            }
+            Source = coverBmp,
+            Stretch = Stretch.UniformToFill,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
         };
-        RenderOptions.SetBitmapInterpolationMode(imgLayer, BitmapInterpolationMode.HighQuality);
-        return imgLayer;
+        RenderOptions.SetBitmapInterpolationMode(img, BitmapInterpolationMode.HighQuality);
+        return img;
     }
 
     private static (bool Exists, bool IsNearTwoByThree, double Score) InspectCachedCover(string? path)
@@ -6357,6 +6407,26 @@ public partial class MainWindow : Window
                     && _storage.Settings.WiredLinkEnabled,
                     "Turning Developer Mode OFF must preserve saved Wireless and Wired settings");
 
+                // Verify 2:3 inner poster aspect ratio and rounded top clipping on card metrics & rendered cards
+                var (_, metricCardW, metricPosterH, _, _) = ComputeResponsiveCardMetrics(1280);
+                double innerPosterRatio = (metricCardW - CardBorderHorizontalPx) / metricPosterH;
+                Assert(Math.Abs(innerPosterRatio - (2.0 / 3.0)) < 0.015,
+                    $"Inner poster ratio must match 2:3 (got {innerPosterRatio:0.0000} from {metricCardW - CardBorderHorizontalPx}x{metricPosterH})");
+                foreach (Control cardChild in LibraryCardsWrap.Children.Concat(DownloadsCardsWrap.Children))
+                {
+                    if (cardChild is ContentControl { Content: StackPanel cardStack }
+                        && cardStack.Children.Count > 0
+                        && cardStack.Children[0] is Border pb)
+                    {
+                        Assert(pb.ClipToBounds
+                            && pb.CornerRadius.TopLeft >= 8.0
+                            && pb.CornerRadius.TopRight >= 8.0
+                            && pb.CornerRadius.BottomLeft == 0
+                            && pb.CornerRadius.BottomRight == 0,
+                            $"Card posterBox must clip with rounded top corners >= 8px (got {pb.CornerRadius}, ClipToBounds={pb.ClipToBounds})");
+                    }
+                }
+
                 // MergeCatalogItems deduplication between GitHub org repo and LAN build item
                 var ghDupTest = new List<CatalogGameItem>
                 {
@@ -6368,7 +6438,14 @@ public partial class MainWindow : Window
                         DisplayTitle = "Evergrace",
                         Platform = "ps2",
                         PortVersion = "Repo",
-                        SourceKind = "GitHub"
+                        SourceKind = "GitHub",
+                        Metadata = new GameMetadataPayload
+                        {
+                            DisplayTitle = "Evergrace",
+                            LibretroName = "Evergrace (USA)",
+                            SteamGridDbGameId = 99999,
+                            CoverUrl = "https://example.invalid/evergrace-2x3.jpg"
+                        }
                     }
                 };
                 var lanDupTest = new List<CatalogGameItem>
@@ -6381,12 +6458,22 @@ public partial class MainWindow : Window
                         DisplayTitle = "Evergrace",
                         Platform = "ps2",
                         PortVersion = "1.0.0",
-                        SourceKind = "LAN"
+                        SourceKind = "LAN",
+                        Metadata = new GameMetadataPayload
+                        {
+                            DisplayTitle = "Evergrace",
+                            Summary = "LAN summary"
+                        }
                     }
                 };
                 List<CatalogGameItem> deduped = MergeCatalogItems(ghDupTest, lanDupTest);
                 Assert(deduped.Count == 1 && string.Equals(deduped[0].SourceKind, "LAN", StringComparison.OrdinalIgnoreCase),
                     $"MergeCatalogItems must deduplicate GitHub + LAN entries for same game into 1 item (got {deduped.Count})");
+                Assert(string.Equals(deduped[0].Metadata?.Summary, "LAN summary", StringComparison.Ordinal)
+                    && string.Equals(deduped[0].Metadata?.CoverUrl, "https://example.invalid/evergrace-2x3.jpg", StringComparison.Ordinal)
+                    && deduped[0].Metadata?.SteamGridDbGameId == 99999
+                    && string.Equals(deduped[0].Metadata?.LibretroName, "Evergrace (USA)", StringComparison.Ordinal),
+                    "MergeCatalogItems must preserve GitHub cover metadata fields when merging with LAN metadata");
 
                 // Verify GitHub org catalog exclusion & parsing (strictly sheeshfr-mods + *-golem)
                 Assert(GitHubCatalogService.IsExcludedRepo("FarCry-Sheesh-Mod")
