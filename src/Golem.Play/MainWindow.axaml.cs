@@ -28,8 +28,6 @@ public partial class MainWindow : Window
 
     private const string SettingsSecDeveloper = "developer";
     private const string SettingsSecGeneral = "general";
-    private const string SettingsSecDevice = "device";
-    private const string SettingsSecProton = "proton";
     private const string SettingsSecUpdates = "updates";
 
     private enum PendingUpdatePromptKind
@@ -61,7 +59,8 @@ public partial class MainWindow : Window
     private PendingUpdatePromptKind _activePromptKind;
     private PendingUpdatePromptKind _bannerUpdateKind;
     private CatalogGameItem? _selectedGameCatalogUpdate;
-    private List<ProtonReleaseOption> _availableProtonReleases = [];
+    private ProtonReleaseOption? _pendingProtonUpdate;
+    private bool _checkingProtonUpdate;
     private ProtonReleaseOption? _pendingProtonPromptOption;
     private (InstalledGameState Game, bool ForceProton)? _pendingLaunchAfterProtonPrompt;
     private (InstalledGameState Game, bool ForceProton)? _relaunchGameAfterCompleteOk;
@@ -396,7 +395,6 @@ public partial class MainWindow : Window
             _catalogNeedsLink = false;
             _catalogStatusError = null;
             LinkPinOverlay.IsVisible = false;
-            DeviceAliasBox.Text = _storage.Settings.DeviceAlias;
             PairStatusText.Foreground = Brush.Parse("#6EE7B7");
             PairStatusText.Text = $"Linked to {buildAlias} ({buildHost}:{buildPort}).";
             PairStatusText.IsVisible = true;
@@ -2620,10 +2618,6 @@ public partial class MainWindow : Window
         UpdatePeersUi();
         SwitchPage(PageSettings);
         SelectSettingsSection(_activeSettingsSection);
-        if (_availableProtonReleases.Count == 0 && !_headlessRender)
-        {
-            OnRefreshProtonListClicked(sender, e);
-        }
     }
 
     private void OnSettingsTocClicked(object? sender, RoutedEventArgs e)
@@ -2638,10 +2632,9 @@ public partial class MainWindow : Window
     {
         string norm = (sectionId ?? "").Trim().ToLowerInvariant() switch
         {
-            "about" or SettingsSecGeneral => SettingsSecGeneral,
+            "about" or "device" or SettingsSecGeneral => SettingsSecGeneral,
             "connection" or SettingsSecDeveloper => SettingsSecDeveloper,
-            SettingsSecDevice => SettingsSecDevice,
-            SettingsSecProton => SettingsSecProton,
+            "proton" => SettingsSecUpdates,
             _ => SettingsSecUpdates
         };
 
@@ -2650,8 +2643,6 @@ public partial class MainWindow : Window
         {
             SettingsSecGeneral => GeneralSection,
             SettingsSecDeveloper => DeveloperSection,
-            SettingsSecDevice => DeviceSection,
-            SettingsSecProton => ProtonSection,
             _ => UpdatesSection
         };
         if (target is null || SettingsScrollViewer is null || SettingsContentStack is null) return;
@@ -2672,8 +2663,6 @@ public partial class MainWindow : Window
         _activeSettingsSection = sectionId;
         UpdateSettingsTocButton(TocUpdatesBtn, TocUpdatesIcon, sectionId == SettingsSecUpdates);
         UpdateSettingsTocButton(TocGeneralBtn, TocGeneralIcon, sectionId == SettingsSecGeneral);
-        UpdateSettingsTocButton(TocDeviceBtn, TocDeviceIcon, sectionId == SettingsSecDevice);
-        UpdateSettingsTocButton(TocProtonBtn, TocProtonIcon, sectionId == SettingsSecProton);
         UpdateSettingsTocButton(TocDeveloperBtn, TocDeveloperIcon, sectionId == SettingsSecDeveloper);
     }
 
@@ -2709,8 +2698,6 @@ public partial class MainWindow : Window
                  {
                      (SettingsSecUpdates, UpdatesSection),
                      (SettingsSecGeneral, GeneralSection),
-                     (SettingsSecDevice, DeviceSection),
-                     (SettingsSecProton, ProtonSection),
                      (SettingsSecDeveloper, DeveloperSection)
                  })
         {
@@ -2863,19 +2850,17 @@ public partial class MainWindow : Window
         SetStatus("Proton runtime required. Checking available GE-Proton versions...");
         try
         {
-            List<ProtonReleaseOption> versions = await _protonManager.FetchAvailableVersionsAsync();
-            if (versions.Count == 0)
+            ProtonReleaseOption? latest = await _protonManager.FetchLatestVersionAsync();
+            if (latest is null)
             {
                 ShowPopupModal(
                     "PROTON UNAVAILABLE",
                     "Proton Download Unavailable",
-                    "Could not fetch GE-Proton releases from GitHub. Check your internet connection or set a Custom Proton script path in Settings.",
+                    "Could not fetch GE-Proton releases from GitHub. Check your internet connection.",
                     isError: true);
                 return;
             }
 
-            ProtonReleaseOption latest = versions[0];
-            _availableProtonReleases = versions;
             _pendingProtonPromptOption = latest;
             _pendingLaunchAfterProtonPrompt = (game, forceProton);
             _activePromptKind = PendingUpdatePromptKind.Proton;
@@ -3139,11 +3124,8 @@ public partial class MainWindow : Window
     {
         _loadingUi = true;
         DevModeToggle.IsChecked = _storage.Settings.DeveloperMode;
-        DeviceAliasBox.Text = _storage.Settings.DeviceAlias;
-        HttpPortBox.Text = _storage.Settings.HttpPort.ToString();
         ManualBuildHostBox.Text = _storage.Settings.ManualBuildHost;
         ManualBuildPortBox.Text = _storage.Settings.ManualBuildPort.ToString();
-        CustomProtonBox.Text = _storage.Settings.CustomProtonPath;
         AutoUpdateToggle.IsChecked = _storage.Settings.AutoUpdateOnLaunch;
         _loadingUi = false;
 
@@ -3167,98 +3149,86 @@ public partial class MainWindow : Window
 
     private void LoadProtonSettingsUi()
     {
-        _loadingUi = true;
+        string? installedTag = ProtonManagerService.GetInstalledManagedTag(_storage);
+        ProtonVersionText.Text = !string.IsNullOrWhiteSpace(installedTag)
+            ? $"Installed Version: {installedTag}"
+            : OperatingSystem.IsLinux()
+                ? "Installed Version: Not downloaded yet (auto-downloads latest on first Windows port launch)"
+                : "Installed Version: None (Windows uses native executables)";
+
+        bool hasNewerPending = _pendingProtonUpdate is not null
+            && !string.Equals(_pendingProtonUpdate.TagName, installedTag, StringComparison.OrdinalIgnoreCase);
+        InstallProtonUpdateBtn.IsVisible = hasNewerPending;
+        if (!hasNewerPending)
+        {
+            ProtonUpdateStatusText.Text = !string.IsNullOrWhiteSpace(installedTag)
+                ? "Keeps a single latest GE-Proton runtime — downloads new, deletes old, and locks in the latest."
+                : "Checks GloriousEggroll GE-Proton releases and installs only the latest runtime.";
+        }
+    }
+
+    private async void OnCheckProtonUpdateClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_checkingProtonUpdate || _downloadingProton || _shuttingDown) return;
+        _checkingProtonUpdate = true;
+        CheckProtonUpdateBtn.IsEnabled = false;
+        CheckProtonUpdateBtn.Content = "Checking...";
+        ProtonUpdateStatusText.Text = "Checking GloriousEggroll GE-Proton releases for latest version...";
+
         try
         {
-            var items = new List<ProtonSelectChoice>
+            ProtonReleaseOption? latest = await _protonManager.FetchLatestVersionAsync();
+            if (latest is null)
             {
-                new("proton-latest", string.IsNullOrWhiteSpace(_storage.Settings.InstalledProtonLatestTag)
-                    ? "proton-latest (Auto — downloads on first Windows port launch)"
-                    : $"proton-latest ({_storage.Settings.InstalledProtonLatestTag}) [Installed]")
-            };
-
-            List<InstalledProtonRuntime> installed = ProtonManagerService.ListInstalledRuntimes(_storage);
-            foreach (InstalledProtonRuntime rt in installed)
-            {
-                items.Add(new ProtonSelectChoice(rt.Id, rt.DisplayName));
+                InstallProtonUpdateBtn.IsVisible = false;
+                ProtonUpdateStatusText.Text = "No x86_64 GE-Proton releases returned by GitHub.";
+                return;
             }
 
-            ActiveProtonCombo.ItemsSource = items;
-            string currentSel = _storage.Settings.SelectedProtonVersion;
-            ProtonSelectChoice? match = items.FirstOrDefault(i => string.Equals(i.Id, currentSel, StringComparison.OrdinalIgnoreCase))
-                ?? items[0];
-            ActiveProtonCombo.SelectedItem = match;
-
-            string? resolved = ProtonManagerService.ResolveProtonForLaunch(_storage);
-            ProtonDetectedText.Text = resolved is not null
-                ? $"Active Proton script: {resolved}"
-                : OperatingSystem.IsLinux()
-                    ? "Active Proton: proton-latest (will download automatically on first launch, or pick one above)."
-                    : "Running on Windows (native win-x64). Proton manager ready for pre-downloading Linux/SteamOS runtimes.";
-        }
-        finally
-        {
-            _loadingUi = false;
-        }
-    }
-
-    private sealed record ProtonSelectChoice(string Id, string Label)
-    {
-        public override string ToString() => Label;
-    }
-
-    private void OnActiveProtonChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_loadingUi) return;
-        if (ActiveProtonCombo.SelectedItem is ProtonSelectChoice choice)
-        {
-            _storage.Settings.SelectedProtonVersion = choice.Id;
-            _storage.SaveSettings(_storage.Settings);
-            string? resolved = ProtonManagerService.ResolveProtonForLaunch(_storage);
-            ProtonDetectedText.Text = resolved is not null
-                ? $"Active Proton script: {resolved}"
-                : $"Active Proton: {choice.Id} (not downloaded yet).";
-            SetStatus($"Proton runtime set to {choice.Id}.");
-        }
-    }
-
-    private async void OnRefreshProtonListClicked(object? sender, RoutedEventArgs e)
-    {
-        RefreshProtonBtn.IsEnabled = false;
-        ProtonDownloadStatusText.Text = "Fetching available GE-Proton releases from GitHub...";
-        try
-        {
-            _availableProtonReleases = await _protonManager.FetchAvailableVersionsAsync();
-            AvailableProtonCombo.ItemsSource = _availableProtonReleases;
-            if (_availableProtonReleases.Count > 0)
+            string? installedTag = ProtonManagerService.GetInstalledManagedTag(_storage);
+            if (!string.IsNullOrWhiteSpace(installedTag)
+                && string.Equals(installedTag, latest.TagName, StringComparison.OrdinalIgnoreCase))
             {
-                AvailableProtonCombo.SelectedIndex = 0;
-                ProtonDownloadStatusText.Text = $"Found {_availableProtonReleases.Count} GE-Proton x86_64 release(s).";
+                _pendingProtonUpdate = null;
+                InstallProtonUpdateBtn.IsVisible = false;
+                ProtonUpdateStatusText.Text = $"Up to date ({latest.TagName}).";
+                SetStatus($"Proton is up to date ({latest.TagName}).");
+                return;
             }
-            else
-            {
-                ProtonDownloadStatusText.Text = "No x86_64 GE-Proton releases returned by GitHub.";
-            }
+
+            _pendingProtonUpdate = latest;
+            InstallProtonUpdateBtn.Content = string.IsNullOrWhiteSpace(installedTag)
+                ? "Download Latest"
+                : "Update Proton";
+            InstallProtonUpdateBtn.IsVisible = true;
+            ProtonUpdateStatusText.Text = string.IsNullOrWhiteSpace(installedTag)
+                ? $"Latest available: {latest.TagName} ({SyncPathHelper.FormatBytes(latest.SizeBytes)})."
+                : $"Update available: {installedTag} → {latest.TagName} ({SyncPathHelper.FormatBytes(latest.SizeBytes)}). Old runtime will be deleted.";
+            SetStatus($"GE-Proton {latest.TagName} available.");
         }
         catch (Exception ex)
         {
-            ProtonDownloadStatusText.Text = $"Failed to fetch Proton list: {ex.Message}";
+            InstallProtonUpdateBtn.IsVisible = false;
+            ProtonUpdateStatusText.Text = $"Proton update check failed: {ex.Message}";
+            SetStatus($"Proton check failed: {ex.Message}");
         }
         finally
         {
-            RefreshProtonBtn.IsEnabled = true;
+            _checkingProtonUpdate = false;
+            CheckProtonUpdateBtn.Content = "Check for Latest";
+            CheckProtonUpdateBtn.IsEnabled = true;
         }
     }
 
-    private async void OnDownloadProtonClicked(object? sender, RoutedEventArgs e)
+    private async void OnInstallProtonUpdateClicked(object? sender, RoutedEventArgs e)
     {
         if (_downloadingProton) return;
-        if (AvailableProtonCombo.SelectedItem is not ProtonReleaseOption opt)
+        if (_pendingProtonUpdate is null)
         {
-            OnRefreshProtonListClicked(sender, e);
+            OnCheckProtonUpdateClicked(sender, e);
             return;
         }
-        await InstallProtonReleaseAsync(opt, launchAfter: null);
+        await InstallProtonReleaseAsync(_pendingProtonUpdate, launchAfter: null);
     }
 
     private async Task InstallProtonReleaseAsync(
@@ -3267,12 +3237,12 @@ public partial class MainWindow : Window
     {
         if (_downloadingProton || _shuttingDown) return;
         _downloadingProton = true;
-        DownloadProtonBtn.IsEnabled = false;
-        RefreshProtonBtn.IsEnabled = false;
+        CheckProtonUpdateBtn.IsEnabled = false;
+        InstallProtonUpdateBtn.IsEnabled = false;
 
         ShowProgressOverlay(
-            $"Downloading {option.TagName}",
-            $"Starting download of {option.AssetName}...",
+            $"Installing {option.TagName}",
+            $"Downloading {option.AssetName}...",
             0);
 
         try
@@ -3293,40 +3263,41 @@ public partial class MainWindow : Window
                 msg => Dispatcher.UIThread.Post(() =>
                 {
                     UpdateProgressOverlayState(msg, UpdateModalProgressBar.Value);
-                    ProtonDownloadStatusText.Text = msg;
+                    ProtonUpdateStatusText.Text = msg;
                     SetStatus(msg);
                 }));
 
+            _pendingProtonUpdate = null;
             LoadProtonSettingsUi();
             HideProgressOverlay();
-            ProtonDownloadStatusText.Text = $"Installed {installed.DisplayName}.";
+            ProtonUpdateStatusText.Text = $"Locked in latest runtime: {installed.Id}. Previous Proton versions removed.";
 
             if (launchAfter is not null)
             {
                 _relaunchGameAfterCompleteOk = launchAfter;
                 ShowUpdateCompletePopup(
                     "Proton Installed",
-                    $"• Downloaded & verified {option.TagName}\n• Ready to launch {launchAfter.Value.Game.GameTitle}\n\nClick Okay to start the game.");
+                    $"• Downloaded & verified {option.TagName}\n• Previous Proton versions cleared; locked in {installed.Id}\n• Ready to launch {launchAfter.Value.Game.GameTitle}\n\nClick Okay to start the game.");
             }
             else
             {
                 ShowUpdateCompletePopup(
-                    "Proton Download Complete",
-                    $"• Installed {installed.DisplayName}\n• Path: {installed.ProtonScriptPath}\n• Active Proton runtime updated.");
+                    "Proton Updated",
+                    $"• Installed & locked in {installed.Id}\n• Older Proton versions removed\n• Path: {installed.ProtonScriptPath}");
             }
         }
         catch (Exception ex)
         {
             HideProgressOverlay();
-            ProtonDownloadStatusText.Text = $"Proton download failed: {ex.Message}";
-            ShowPopupModal("PROTON FAILED", "Proton Download Failed", ex.Message, isError: true);
+            ProtonUpdateStatusText.Text = $"Proton update failed: {ex.Message}";
+            ShowPopupModal("PROTON FAILED", "Proton Update Failed", ex.Message, isError: true);
         }
         finally
         {
             TransferProgressBar.IsVisible = false;
             _downloadingProton = false;
-            DownloadProtonBtn.IsEnabled = true;
-            RefreshProtonBtn.IsEnabled = true;
+            CheckProtonUpdateBtn.IsEnabled = true;
+            InstallProtonUpdateBtn.IsEnabled = true;
         }
     }
 
@@ -3796,12 +3767,10 @@ public partial class MainWindow : Window
         _catalogStatusError = null;
         _pendingGameUpdates.Clear();
         _pendingSaveSyncs.Clear();
-        InstallGameUpdatesBtn.IsVisible = false;
 
         PairStatusText.Foreground = Brush.Parse("#CBD5E1");
         PairStatusText.Text = "Unlinked from previous Golem Build PC.";
         PairStatusText.IsVisible = true;
-        GameUpdateStatusText.Text = "Requires Golem open and linked on your PC to check installed ports & saves.";
         SetStatus("Unlinked from Golem Build PC.");
 
         UpdatePeersUi();
@@ -3855,13 +3824,9 @@ public partial class MainWindow : Window
     private void OnSaveSettingsClicked(object? sender, RoutedEventArgs e)
     {
         _storage.Settings.DeveloperMode = DevModeToggle.IsChecked == true;
-        _storage.Settings.DeviceAlias = string.IsNullOrWhiteSpace(DeviceAliasBox.Text) ? Environment.MachineName : DeviceAliasBox.Text.Trim();
-        if (int.TryParse(HttpPortBox.Text, out int hp) && hp > 0 && hp <= 65535)
-            _storage.Settings.HttpPort = hp;
         _storage.Settings.ManualBuildHost = (ManualBuildHostBox.Text ?? "").Trim();
         if (int.TryParse(ManualBuildPortBox.Text, out int bp) && bp > 0 && bp <= 65535)
             _storage.Settings.ManualBuildPort = bp;
-        _storage.Settings.CustomProtonPath = (CustomProtonBox.Text ?? "").Trim();
         _storage.Settings.AutoUpdateOnLaunch = AutoUpdateToggle.IsChecked == true;
 
         _storage.SaveSettings(_storage.Settings);
@@ -3893,19 +3858,6 @@ public partial class MainWindow : Window
             if (_pendingAppUpdate is null) return;
         }
         await ExecuteAppUpdateAsync();
-    }
-
-    private async void OnCheckGameUpdatesClicked(object? sender, RoutedEventArgs e)
-        => await RunGameUpdateCheckAsync(isStartupAuto: false);
-
-    private async void OnInstallGameUpdatesClicked(object? sender, RoutedEventArgs e)
-    {
-        if (_pendingGameUpdates.Count == 0 && _pendingSaveSyncs.Count == 0)
-        {
-            await RunGameUpdateCheckAsync(isStartupAuto: false);
-            if (_pendingGameUpdates.Count == 0 && _pendingSaveSyncs.Count == 0) return;
-        }
-        await ExecuteGameUpdatesAsync();
     }
 
     private async void OnInstallUpdateClicked(object? sender, RoutedEventArgs e)
@@ -4165,10 +4117,7 @@ public partial class MainWindow : Window
     {
         if (_checkingGameUpdates || _installingUpdate || _shuttingDown || _headlessRender) return;
         _checkingGameUpdates = true;
-        CheckGameUpdatesBtn.IsEnabled = false;
-        CheckGameUpdatesBtn.Content = "Checking...";
-        GameUpdateStatusText.Text = "Checking connected Golem Build PC for game & save updates...";
-        SetStatus("Checking for game & save updates...");
+        SetStatus("Checking wirelessly linked Golem Build PC for game & save updates...");
 
         try
         {
@@ -4177,11 +4126,6 @@ public partial class MainWindow : Window
             {
                 _pendingGameUpdates.Clear();
                 _pendingSaveSyncs.Clear();
-                InstallGameUpdatesBtn.IsVisible = false;
-                GameUpdateStatusText.Text = !IsLatchedToBuild
-                    ? "Linking required — click Link Catalog Now in Downloads (or Settings → Connection) first."
-                    : "Golem Build PC is not connected. Open Golem on your PC to check for game updates.";
-                if (!isStartupAuto) SetStatus(GameUpdateStatusText.Text);
                 return;
             }
 
@@ -4192,9 +4136,6 @@ public partial class MainWindow : Window
             {
                 _pendingGameUpdates.Clear();
                 _pendingSaveSyncs.Clear();
-                InstallGameUpdatesBtn.IsVisible = false;
-                GameUpdateStatusText.Text = "Could not reach Golem Build PC. Open Golem on your PC to check for game updates.";
-                if (!isStartupAuto) SetStatus(GameUpdateStatusText.Text);
                 return;
             }
 
@@ -4224,11 +4165,9 @@ public partial class MainWindow : Window
             _pendingGameUpdates = gameUpdates;
             _pendingSaveSyncs = saveSyncs;
             bool anyGameUpdates = gameUpdates.Count > 0 || saveSyncs.Count > 0;
-            InstallGameUpdatesBtn.IsVisible = anyGameUpdates;
 
             if (!anyGameUpdates)
             {
-                GameUpdateStatusText.Text = "All installed games & saves are up to date with Golem Build.";
                 if (!isStartupAuto) SetStatus("All installed games & saves are up to date.");
                 return;
             }
@@ -4249,29 +4188,31 @@ public partial class MainWindow : Window
                 summaryLines.Add($"• {g.GameTitle} (Saves): {dirLabel}");
             }
 
-            GameUpdateStatusText.Text = $"{summaryLines.Count} game/save update(s) available.";
             SetStatus($"{summaryLines.Count} game/save update(s) available.");
 
-            ShowUpdatePromptModal(
-                PendingUpdatePromptKind.GameUpdates,
-                "Game Updates Available",
-                "Updates from your connected Golem Build PC are ready. Would you like to download and install them?",
-                "Install Game Updates",
-                summaryLines);
+            if (isStartupAuto)
+            {
+                await ExecuteGameUpdatesAsync();
+            }
+            else
+            {
+                ShowUpdatePromptModal(
+                    PendingUpdatePromptKind.GameUpdates,
+                    "Game Updates Available",
+                    "Updates from your connected Golem Build PC are ready. Would you like to download and install them?",
+                    "Install Game Updates",
+                    summaryLines);
+            }
         }
         catch (Exception ex)
         {
             _pendingGameUpdates.Clear();
             _pendingSaveSyncs.Clear();
-            InstallGameUpdatesBtn.IsVisible = false;
-            GameUpdateStatusText.Text = $"Game update check error: {ex.Message}";
             SetStatus($"Game update check failed: {ex.Message}");
         }
         finally
         {
             _checkingGameUpdates = false;
-            CheckGameUpdatesBtn.Content = "Check Game Updates";
-            CheckGameUpdatesBtn.IsEnabled = true;
         }
     }
 
@@ -4391,8 +4332,6 @@ public partial class MainWindow : Window
     {
         if (_installingUpdate || _shuttingDown) return;
         _installingUpdate = true;
-        CheckGameUpdatesBtn.IsEnabled = false;
-        InstallGameUpdatesBtn.IsEnabled = false;
         BannerInstallUpdateBtn.IsVisible = false;
         UpdatePromptOverlay.IsVisible = false;
 
@@ -4403,8 +4342,6 @@ public partial class MainWindow : Window
         if (totalSteps == 0)
         {
             _installingUpdate = false;
-            CheckGameUpdatesBtn.IsEnabled = true;
-            InstallGameUpdatesBtn.IsEnabled = true;
             return;
         }
 
@@ -4464,7 +4401,6 @@ public partial class MainWindow : Window
 
             _pendingGameUpdates.Clear();
             _pendingSaveSyncs.Clear();
-            InstallGameUpdatesBtn.IsVisible = false;
             UpdateBanner.IsVisible = false;
             UpdateProgressOverlayState("Finished!", 100);
             HideProgressOverlay();
@@ -4479,7 +4415,6 @@ public partial class MainWindow : Window
 
             string title = lines.Count > 1 ? "Game Updates Complete" : "Game Update Complete";
             ShowUpdateCompletePopup(title, string.Join("\n", lines));
-            GameUpdateStatusText.Text = $"{completed.Count} game/save update(s) completed.";
             SetStatus($"{completed.Count} game/save update(s) completed.");
             RefreshLibrary();
         }
@@ -4494,15 +4429,12 @@ public partial class MainWindow : Window
             UpdateBanner.Background = Brush.Parse("#3B1219");
             UpdateBanner.BorderBrush = Brush.Parse("#EF4444");
             UpdateBannerText.Text = $"Game update failed: {ex.Message}";
-            GameUpdateStatusText.Text = $"Game update failed: {ex.Message}";
             SetStatus($"Game update failed: {ex.Message}");
         }
         finally
         {
             TransferProgressBar.IsVisible = false;
             _installingUpdate = false;
-            CheckGameUpdatesBtn.IsEnabled = true;
-            InstallGameUpdatesBtn.IsEnabled = true;
         }
     }
 
@@ -4940,13 +4872,35 @@ public partial class MainWindow : Window
 
                 Assert(!DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel (and gated Connection controls) must stay hidden when Developer Mode is OFF");
                 Assert(TocGeneralBtn.IsVisible && GeneralSection.IsVisible, "Settings General TOC & section must be visible");
+                Assert(CheckProtonUpdateBtn.IsVisible, "Proton Updates Check for Latest button must be visible");
                 int idxUpdates = SettingsContentStack.Children.IndexOf(UpdatesSection);
                 int idxGeneral = SettingsContentStack.Children.IndexOf(GeneralSection);
-                int idxDevice = SettingsContentStack.Children.IndexOf(DeviceSection);
-                int idxProton = SettingsContentStack.Children.IndexOf(ProtonSection);
                 int idxDev = SettingsContentStack.Children.IndexOf(DeveloperSection);
-                Assert(idxUpdates >= 0 && idxGeneral == idxUpdates + 1 && idxGeneral < idxDevice && idxDevice < idxProton && idxProton < idxDev,
-                    $"Settings stack must be Updates -> General -> Device -> Proton -> Developer (got {idxUpdates},{idxGeneral},{idxDevice},{idxProton},{idxDev})");
+                Assert(idxUpdates >= 0 && idxGeneral == idxUpdates + 1 && idxDev == idxGeneral + 1,
+                    $"Settings stack must be strictly Updates -> General -> Developer (got {idxUpdates},{idxGeneral},{idxDev})");
+                Assert(ConnectionSection is StackPanel, "Developer ConnectionSection must be a flat StackPanel (no nested card bubble)");
+
+                // Verify strict single-version Proton prune deletes old version and keeps latest only
+                Directory.CreateDirectory(_storage.ProtonRuntimesDir);
+                string fakeOldProton = Path.Combine(_storage.ProtonRuntimesDir, "GE-Proton9-99-selftest");
+                string fakeNewProton = Path.Combine(_storage.ProtonRuntimesDir, "GE-Proton10-99-selftest");
+                Directory.CreateDirectory(fakeOldProton);
+                Directory.CreateDirectory(fakeNewProton);
+                File.WriteAllText(Path.Combine(fakeOldProton, "proton"), "#!/bin/sh\n");
+                File.WriteAllText(Path.Combine(fakeNewProton, "proton"), "#!/bin/sh\n");
+                try
+                {
+                    int pruned = ProtonManagerService.PruneOlderManagedRuntimes(_storage, "GE-Proton10-99-selftest");
+                    Assert(pruned >= 1 && !Directory.Exists(fakeOldProton) && Directory.Exists(fakeNewProton),
+                        $"PruneOlderManagedRuntimes must delete older GE-Proton9-99-selftest and keep only GE-Proton10-99-selftest (pruned={pruned})");
+                    Assert(string.Equals(ProtonManagerService.GetInstalledManagedTag(_storage), "GE-Proton10-99-selftest", StringComparison.Ordinal),
+                        "GetInstalledManagedTag must return the locked-in single runtime");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(fakeOldProton)) Directory.Delete(fakeOldProton, true); } catch { }
+                    try { if (Directory.Exists(fakeNewProton)) Directory.Delete(fakeNewProton, true); } catch { }
+                }
 
                 if (!string.IsNullOrWhiteSpace(previewBasePath))
                 {

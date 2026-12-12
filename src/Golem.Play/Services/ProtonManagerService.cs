@@ -215,40 +215,63 @@ public sealed class ProtonManagerService : IDisposable
         return list;
     }
 
+    public async Task<ProtonReleaseOption?> FetchLatestVersionAsync(CancellationToken ct = default)
+    {
+        List<ProtonReleaseOption> versions = await FetchAvailableVersionsAsync(ct).ConfigureAwait(false);
+        return versions.FirstOrDefault();
+    }
+
+    public static string? GetInstalledManagedTag(HandheldStorageManager storage)
+    {
+        if (!Directory.Exists(storage.ProtonRuntimesDir)) return null;
+        string tracked = (storage.Settings.InstalledProtonLatestTag ?? "").Trim();
+        List<string> validDirs = Directory.EnumerateDirectories(storage.ProtonRuntimesDir)
+            .Select(Path.GetFileName)
+            .Where(name => !string.IsNullOrWhiteSpace(name)
+                           && !name.StartsWith('.')
+                           && File.Exists(Path.Combine(storage.ProtonRuntimesDir, name, "proton")))
+            .OrderByDescending(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList()!;
+        if (validDirs.Count == 0) return null;
+        if (!string.IsNullOrEmpty(tracked))
+        {
+            string? match = validDirs.FirstOrDefault(d => string.Equals(d, tracked, StringComparison.OrdinalIgnoreCase));
+            if (match is not null) return match;
+        }
+        return validDirs[0];
+    }
+
+    public static int PruneOlderManagedRuntimes(HandheldStorageManager storage, string keepFolderName)
+    {
+        if (!Directory.Exists(storage.ProtonRuntimesDir)) return 0;
+        int removed = 0;
+        foreach (string dir in Directory.EnumerateDirectories(storage.ProtonRuntimesDir))
+        {
+            string name = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(name) || name.StartsWith('.')) continue;
+            if (string.Equals(name, keepFolderName, StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+                removed++;
+            }
+            catch
+            {
+            }
+        }
+        return removed;
+    }
+
     /// <summary>
-    /// Resolves the Proton script to use on launch.
-    /// When SelectedProtonVersion is "proton-latest" (the default), requires a managed GE-Proton download
-    /// under ~/GolemPlay/proton/ rather than silently falling back to an old system runtime.
+    /// Resolves the single managed GE-Proton runtime under ~/GolemPlay/proton/.
+    /// Always enforces one latest managed runtime rather than allowing multi-version switching.
     /// </summary>
     public static string? ResolveProtonForLaunch(HandheldStorageManager storage)
     {
-        if (!string.IsNullOrWhiteSpace(storage.Settings.CustomProtonPath)
-            && File.Exists(storage.Settings.CustomProtonPath.Trim()))
-        {
-            return storage.Settings.CustomProtonPath.Trim();
-        }
-
-        List<InstalledProtonRuntime> installed = ListInstalledRuntimes(storage);
-        string selected = (storage.Settings.SelectedProtonVersion ?? "proton-latest").Trim();
-
-        if (string.IsNullOrEmpty(selected) || string.Equals(selected, "proton-latest", StringComparison.OrdinalIgnoreCase))
-        {
-            var managed = installed.Where(r => r.IsManaged).ToList();
-            if (managed.Count == 0) return null;
-
-            if (!string.IsNullOrWhiteSpace(storage.Settings.InstalledProtonLatestTag))
-            {
-                InstalledProtonRuntime? tagged = managed.FirstOrDefault(r =>
-                    string.Equals(r.Id, storage.Settings.InstalledProtonLatestTag, StringComparison.OrdinalIgnoreCase));
-                if (tagged is not null) return tagged.ProtonScriptPath;
-            }
-            return managed[0].ProtonScriptPath;
-        }
-
-        InstalledProtonRuntime? match = installed.FirstOrDefault(r =>
-            string.Equals(r.Id, selected, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(Path.GetFileName(Path.GetDirectoryName(r.ProtonScriptPath)), selected, StringComparison.OrdinalIgnoreCase));
-        return match?.ProtonScriptPath;
+        string? tag = GetInstalledManagedTag(storage);
+        if (string.IsNullOrWhiteSpace(tag)) return null;
+        string script = Path.Combine(storage.ProtonRuntimesDir, tag, "proton");
+        return File.Exists(script) ? script : null;
     }
 
     public static string? DiscoverSteamLinuxRuntimeSniper()
@@ -382,11 +405,8 @@ public sealed class ProtonManagerService : IDisposable
             }
 
             onStatus?.Invoke($"Extracting {option.TagName} (this can take a moment)...");
-            HashSet<string> beforeDirs = Directory.EnumerateDirectories(storage.ProtonRuntimesDir)
-                .Select(Path.GetFileName)
-                .Where(n => n != null)
-                .Cast<string>()
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            string extractRoot = Path.Combine(stageDir, "extract");
+            Directory.CreateDirectory(extractRoot);
 
             var tarPsi = new ProcessStartInfo
             {
@@ -399,7 +419,7 @@ public sealed class ProtonManagerService : IDisposable
             tarPsi.ArgumentList.Add("-xzf");
             tarPsi.ArgumentList.Add(archivePath);
             tarPsi.ArgumentList.Add("-C");
-            tarPsi.ArgumentList.Add(storage.ProtonRuntimesDir);
+            tarPsi.ArgumentList.Add(extractRoot);
 
             using var tarProc = Process.Start(tarPsi) ?? throw new InvalidOperationException("Failed to start tar for Proton extraction.");
             string tarErr = await tarProc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
@@ -409,24 +429,23 @@ public sealed class ProtonManagerService : IDisposable
                 throw new InvalidOperationException($"Failed to extract {safeName} (tar exit {tarProc.ExitCode}): {tarErr}");
             }
 
-            string? installedDir = Directory.EnumerateDirectories(storage.ProtonRuntimesDir)
-                .FirstOrDefault(d =>
-                {
-                    string name = Path.GetFileName(d);
-                    return !beforeDirs.Contains(name) && File.Exists(Path.Combine(d, "proton"));
-                });
+            string? extractedDir = Directory.EnumerateDirectories(extractRoot)
+                .FirstOrDefault(d => File.Exists(Path.Combine(d, "proton")));
 
-            installedDir ??= Directory.EnumerateDirectories(storage.ProtonRuntimesDir)
-                .FirstOrDefault(d => Path.GetFileName(d).Contains(option.TagName, StringComparison.OrdinalIgnoreCase)
-                                     && File.Exists(Path.Combine(d, "proton")));
-
-            if (string.IsNullOrWhiteSpace(installedDir))
+            if (string.IsNullOrWhiteSpace(extractedDir))
             {
-                throw new InvalidDataException($"Extracted {safeName}, but could not find a 'proton' entry script inside {storage.ProtonRuntimesDir}.");
+                throw new InvalidDataException($"Extracted {safeName}, but could not find a 'proton' entry script inside {extractRoot}.");
             }
 
-            string folderName = Path.GetFileName(installedDir);
-            string protonScript = Path.Combine(installedDir, "proton");
+            string folderName = Path.GetFileName(extractedDir);
+            string destDir = Path.Combine(storage.ProtonRuntimesDir, folderName);
+            if (Directory.Exists(destDir))
+            {
+                Directory.Delete(destDir, recursive: true);
+            }
+            Directory.Move(extractedDir, destDir);
+
+            string protonScript = Path.Combine(destDir, "proton");
             if (OperatingSystem.IsLinux())
             {
                 try
@@ -441,20 +460,19 @@ public sealed class ProtonManagerService : IDisposable
                 }
             }
 
-            if (option.IsLatest)
-            {
-                storage.Settings.InstalledProtonLatestTag = folderName;
-            }
-            if (setAsActive)
-            {
-                storage.Settings.SelectedProtonVersion = option.IsLatest ? "proton-latest" : folderName;
-            }
+            // Enforce single Proton runtime: delete old version(s) after new version is safely in place, then lock in the new tag.
+            onStatus?.Invoke($"Removing previous Proton versions and locking in {folderName}...");
+            PruneOlderManagedRuntimes(storage, folderName);
+
+            storage.Settings.InstalledProtonLatestTag = folderName;
+            storage.Settings.SelectedProtonVersion = "proton-latest";
+            storage.Settings.CustomProtonPath = "";
             storage.SaveSettings(storage.Settings);
 
             return new InstalledProtonRuntime
             {
                 Id = folderName,
-                DisplayName = option.IsLatest ? $"proton-latest ({folderName}) [Managed]" : $"{folderName} [Managed]",
+                DisplayName = $"{folderName} (Latest)",
                 ProtonScriptPath = protonScript,
                 IsManaged = true
             };

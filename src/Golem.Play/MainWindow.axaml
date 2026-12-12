@@ -664,34 +664,6 @@
               </StackPanel>
             </Button>
 
-            <Button x:Name="TocDeviceBtn"
-                    Classes="settingsTocBtn"
-                    Tag="device"
-                    Click="OnSettingsTocClicked">
-              <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-                <PathIcon x:Name="TocDeviceIcon"
-                          Width="14"
-                          Height="14"
-                          Foreground="#71717A"
-                          Data="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4-3c-.83 0-1.5-.67-1.5-1.5S18.67 9 19.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" />
-                <TextBlock Text="Device" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-
-            <Button x:Name="TocProtonBtn"
-                    Classes="settingsTocBtn"
-                    Tag="proton"
-                    Click="OnSettingsTocClicked">
-              <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
-                <PathIcon x:Name="TocProtonIcon"
-                          Width="14"
-                          Height="14"
-                          Foreground="#71717A"
-                          Data="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z" />
-                <TextBlock Text="Proton" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-
             <Button x:Name="TocDeveloperBtn"
                     Classes="settingsTocBtn"
                     Tag="developer"
@@ -747,7 +719,7 @@
                                  FontSize="13.5"
                                  FontWeight="SemiBold"
                                  Foreground="#F4F4F5" />
-                      <TextBlock Text="Checks Golem Play app updates on startup (and PC port / save updates when paired &amp; connected) and asks before downloading."
+                      <TextBlock Text="Checks Golem Play app updates on startup and automatically syncs game &amp; save updates when wirelessly connected."
                                  FontSize="11.5"
                                  Foreground="#94A3B8"
                                  LineHeight="17"
@@ -799,32 +771,37 @@
 
                   <Border Height="1" Background="#222634" />
 
-                  <!-- Row 3: Installed Games & Saves Updates (Requires Connected Build PC) -->
+                  <!-- Row 3: Proton Updates (Single latest GE-Proton runtime; replace old in-place) -->
                   <Grid ColumnDefinitions="*,Auto" Margin="0,14">
                     <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,16,0" VerticalAlignment="Center">
-                      <TextBlock Text="Installed Games &amp; Save Sync Updates"
+                      <TextBlock Text="Proton Updates"
                                  FontSize="13.5"
                                  FontWeight="SemiBold"
                                  Foreground="#F4F4F5" />
-                      <TextBlock x:Name="GameUpdateStatusText"
-                                 Text="Requires Golem open and paired on your PC to check installed ports &amp; saves."
+                      <TextBlock x:Name="ProtonVersionText"
+                                 Text="Installed Version: ..."
+                                 FontSize="11.5"
+                                 Foreground="#CBD5E1"
+                                 TextWrapping="Wrap" />
+                      <TextBlock x:Name="ProtonUpdateStatusText"
+                                 Text="Keeps a single latest GE-Proton runtime — downloads new, deletes old, and locks in the latest."
                                  FontSize="11.5"
                                  Foreground="#94A3B8"
                                  LineHeight="17"
                                  TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                      <Button x:Name="CheckGameUpdatesBtn"
+                      <Button x:Name="CheckProtonUpdateBtn"
                               Classes="secondaryPillBtn"
-                              Content="Check Game Updates"
-                              Click="OnCheckGameUpdatesClicked" />
-                      <Button x:Name="InstallGameUpdatesBtn"
+                              Content="Check for Latest"
+                              Click="OnCheckProtonUpdateClicked" />
+                      <Button x:Name="InstallProtonUpdateBtn"
                               Classes="primaryPillBtn"
                               Background="#0E7490"
                               BorderBrush="#06B6D4"
-                              Content="Install Game Updates"
+                              Content="Update Proton"
                               IsVisible="False"
-                              Click="OnInstallGameUpdatesClicked" />
+                              Click="OnInstallProtonUpdateClicked" />
                     </StackPanel>
                   </Grid>
                 </StackPanel>
@@ -863,68 +840,13 @@
                                Foreground="#94A3B8"
                                TextWrapping="Wrap" />
                   </StackPanel>
-                </StackPanel>
-              </Border>
-            </StackPanel>
 
-            <!-- Section 3: Device -->
-            <StackPanel x:Name="DeviceSection" Spacing="10">
-              <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
-                <PathIcon Width="17"
-                          Height="17"
-                          Foreground="#3B82F6"
-                          Data="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4-3c-.83 0-1.5-.67-1.5-1.5S18.67 9 19.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" />
-                <TextBlock Text="Device"
-                           FontSize="15.5"
-                           FontWeight="Bold"
-                           Foreground="#F8FAFC"
-                           VerticalAlignment="Center" />
-              </StackPanel>
-
-              <Border Background="#13151D"
-                      BorderBrush="#252834"
-                      BorderThickness="1"
-                      CornerRadius="12"
-                      Padding="20,4">
-                <StackPanel>
-                  <!-- Row 1: Device Alias & Port -->
-                  <StackPanel Margin="0,14" Spacing="10">
-                    <StackPanel Spacing="3">
-                      <TextBlock Text="Device Identity &amp; Listener Port"
-                                 FontSize="13.5"
-                                 FontWeight="SemiBold"
-                                 Foreground="#F4F4F5" />
-                      <TextBlock Text="Name shown on your PC in Golem Handheld Sync, plus local HTTP port."
-                                 FontSize="11.5"
-                                 Foreground="#94A3B8"
-                                 TextWrapping="Wrap" />
-                    </StackPanel>
-                    <Grid ColumnDefinitions="*,120,Auto">
-                      <TextBox x:Name="DeviceAliasBox"
-                               Grid.Column="0"
-                               Classes="playInput"
-                               Watermark="Device Alias"
-                               Margin="0,0,8,0" />
-                      <TextBox x:Name="HttpPortBox"
-                               Grid.Column="1"
-                               Classes="playInput"
-                               Watermark="53318"
-                               Margin="0,0,8,0" />
-                      <Button Grid.Column="2"
-                              Classes="secondaryPillBtn"
-                              MinHeight="34"
-                              Padding="14,5"
-                              Content="Save"
-                              Click="OnSaveSettingsClicked" />
-                    </Grid>
-                  </StackPanel>
-
-                  <!-- Row 3 (Linux only): Steam / Desktop App Shortcut -->
+                  <!-- Steam App Shortcut (Linux / SteamOS) -->
                   <StackPanel x:Name="LinuxDesktopRegPanel" IsVisible="False">
                     <Border Height="1" Background="#222634" />
                     <Grid ColumnDefinitions="*,Auto" Margin="0,14">
                       <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
-                        <TextBlock Text="Linux / Steam App Shortcut"
+                        <TextBlock Text="Steam App Shortcut"
                                    FontSize="13.5"
                                    FontWeight="SemiBold"
                                    Foreground="#F4F4F5" />
@@ -947,105 +869,7 @@
               </Border>
             </StackPanel>
 
-            <!-- Section 3: Proton -->
-            <StackPanel x:Name="ProtonSection" Spacing="10">
-              <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
-                <PathIcon Width="17"
-                          Height="17"
-                          Foreground="#3B82F6"
-                          Data="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z" />
-                <TextBlock Text="Proton"
-                           FontSize="15.5"
-                           FontWeight="Bold"
-                           Foreground="#F8FAFC"
-                           VerticalAlignment="Center" />
-              </StackPanel>
-
-              <Border Background="#13151D"
-                      BorderBrush="#252834"
-                      BorderThickness="1"
-                      CornerRadius="12"
-                      Padding="20,4">
-                <StackPanel>
-                  <!-- Row 1: Active Proton Version -->
-                  <StackPanel Margin="0,14" Spacing="8">
-                    <TextBlock Text="Active Proton Version (Linux / SteamOS Windows builds)"
-                               FontSize="13.5"
-                               FontWeight="SemiBold"
-                               Foreground="#F4F4F5" />
-                    <Grid ColumnDefinitions="*,100">
-                      <ComboBox x:Name="ActiveProtonCombo"
-                                Grid.Column="0"
-                                HorizontalAlignment="Stretch"
-                                Margin="0,0,8,0"
-                                SelectionChanged="OnActiveProtonChanged" />
-                      <Button x:Name="RefreshProtonBtn"
-                              Grid.Column="1"
-                              Classes="secondaryPillBtn"
-                              HorizontalAlignment="Stretch"
-                              Content="Refresh"
-                              Click="OnRefreshProtonListClicked" />
-                    </Grid>
-                    <TextBlock x:Name="ProtonDetectedText"
-                               Text="Proton: checking..."
-                               FontSize="11.5"
-                               Foreground="#94A3B8"
-                               TextWrapping="Wrap" />
-                  </StackPanel>
-
-                  <Border Height="1" Background="#222634" />
-
-                  <!-- Row 2: Download GE-Proton -->
-                  <StackPanel Margin="0,14" Spacing="8">
-                    <TextBlock Text="Download GE-Proton Runtime"
-                               FontSize="13.5"
-                               FontWeight="SemiBold"
-                               Foreground="#F4F4F5" />
-                    <Grid ColumnDefinitions="*,Auto">
-                      <ComboBox x:Name="AvailableProtonCombo"
-                                Grid.Column="0"
-                                HorizontalAlignment="Stretch"
-                                Margin="0,0,8,0" />
-                      <Button x:Name="DownloadProtonBtn"
-                              Grid.Column="1"
-                              Classes="primaryPillBtn"
-                              Content="Download &amp; Use"
-                              Click="OnDownloadProtonClicked" />
-                    </Grid>
-                    <TextBlock x:Name="ProtonDownloadStatusText"
-                               Text="Default: proton-latest (required on first Windows port launch)."
-                               FontSize="11.5"
-                               Foreground="#94A3B8"
-                               TextWrapping="Wrap" />
-                  </StackPanel>
-
-                  <Border Height="1" Background="#222634" />
-
-                  <!-- Row 3: Custom Proton Script Override -->
-                  <StackPanel Margin="0,14" Spacing="8">
-                    <TextBlock Text="Custom Proton Script Override (optional, Linux only)"
-                               FontSize="13.5"
-                               FontWeight="SemiBold"
-                               Foreground="#F4F4F5" />
-                    <Grid ColumnDefinitions="*,Auto">
-                      <TextBox x:Name="CustomProtonBox"
-                               Grid.Column="0"
-                               Classes="playInput"
-                               Watermark="Auto-detected if left blank"
-                               Margin="0,0,8,0" />
-                      <Button Grid.Column="1"
-                              Classes="secondaryPillBtn"
-                              MinHeight="34"
-                              Padding="14,5"
-                              Content="Save"
-                              Click="OnSaveSettingsClicked" />
-                    </Grid>
-                  </StackPanel>
-                </StackPanel>
-              </Border>
-            </StackPanel>
-
-            <!-- Section 4: Developer (Right above About; Connections live inside Developer Mode) -->
+            <!-- Section 3: Developer (Flat rows under Developer Mode — no nested bubbles) -->
             <StackPanel x:Name="DeveloperSection" Spacing="10">
               <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
                 <PathIcon Width="17"
@@ -1085,278 +909,274 @@
                                   IsCheckedChanged="OnDevModeToggled" />
                   </Grid>
 
-                  <StackPanel x:Name="DevGitHubKeyPanel" IsVisible="False" Spacing="12" Margin="0,0,0,14">
-                    <!-- API Keys -->
-                    <Border Background="#0D1119"
-                            BorderBrush="#252C3D"
-                            BorderThickness="1"
-                            CornerRadius="9"
-                            Padding="14,12">
-                      <StackPanel Spacing="9">
-                        <Grid ColumnDefinitions="*,Auto">
-                          <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock Text="GitHub API Key (OS Environment)"
-                                       FontSize="13"
-                                       FontWeight="SemiBold"
-                                       Foreground="#F4F4F5" />
-                            <TextBlock x:Name="DevGitHubKeySourceText"
-                                       Text="Passed straight to OS user environment (GOLEM_GITHUB_TOKEN) — never written to Golem settings."
-                                       FontSize="11"
-                                       Foreground="#94A3B8"
-                                       TextWrapping="Wrap" />
-                          </StackPanel>
-                          <Border x:Name="DevGitHubKeyBadge"
-                                  Grid.Column="1"
-                                  Background="#1E293B"
-                                  BorderBrush="#334155"
-                                  BorderThickness="1"
-                                  CornerRadius="999"
-                                  Padding="9,3"
-                                  VerticalAlignment="Center"
-                                  Margin="12,0,0,0">
-                            <TextBlock x:Name="DevGitHubKeyBadgeText"
-                                       Text="NOT SET"
-                                       FontFamily="Cascadia Mono, Consolas, monospace"
-                                       FontSize="10.5"
-                                       FontWeight="Bold"
-                                       Foreground="#94A3B8" />
-                          </Border>
-                        </Grid>
+                  <StackPanel x:Name="DevGitHubKeyPanel" IsVisible="False">
+                    <Border Height="1" Background="#222634" />
 
-                        <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-                          <TextBox x:Name="DevGitHubTokenBox"
-                                   Grid.Column="0"
-                                   Classes="playInput"
-                                   PasswordChar="•"
-                                   Watermark="Paste GitHub PAT (ghp_... or github_pat_...)"
-                                   Margin="0,0,8,0" />
-                          <Button x:Name="DevSaveGitHubKeyBtn"
-                                  Grid.Column="1"
-                                  Classes="primaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="14,5"
-                                  Margin="0,0,8,0"
-                                  Content="Save to OS Env"
-                                  Click="OnSaveDevGitHubKeyClicked" />
-                          <Button x:Name="DevVerifyGitHubKeyBtn"
-                                  Grid.Column="2"
-                                  Classes="secondaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="12,5"
-                                  Content="Verify"
-                                  Click="OnVerifyDevGitHubKeyClicked" />
-                          <Button x:Name="DevClearGitHubKeyBtn"
-                                  Grid.Column="3"
-                                  Classes="secondaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="12,5"
-                                  Margin="8,0,0,0"
-                                  IsVisible="False"
-                                  Content="Clear Key"
-                                  Click="OnClearDevGitHubKeyClicked" />
-                        </Grid>
-
-                        <TextBlock x:Name="DevGitHubKeyFeedbackText"
-                                   IsVisible="False"
-                                   FontSize="11"
-                                   Foreground="#94A3B8"
-                                   TextWrapping="Wrap" />
-
-                        <Border Height="1" Background="#1D2230" Margin="0,4" />
-
-                        <Grid ColumnDefinitions="*,Auto">
-                          <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                            <TextBlock Text="SteamGridDB API Key (Optional 2:3 Covers)"
-                                       FontSize="12.5"
-                                       FontWeight="SemiBold"
-                                       Foreground="#F4F4F5" />
-                            <TextBlock x:Name="DevSgdbKeySourceText"
-                                       Text="Covers auto-fetch via keyless Libretro Thumbnails + Wikipedia by default. Add an optional SteamGridDB key for exact-ID 2:3 vertical grids."
-                                       FontSize="11"
-                                       Foreground="#94A3B8"
-                                       TextWrapping="Wrap" />
-                          </StackPanel>
-                          <Border x:Name="DevSgdbKeyBadge"
-                                  Grid.Column="1"
-                                  Background="#172033"
-                                  BorderBrush="#334155"
-                                  BorderThickness="1"
-                                  CornerRadius="999"
-                                  Padding="9,3"
-                                  VerticalAlignment="Center"
-                                  Margin="12,0,0,0">
-                            <TextBlock x:Name="DevSgdbKeyBadgeText"
-                                       Text="KEYLESS DEFAULT"
-                                       FontFamily="Cascadia Mono, Consolas, monospace"
-                                       FontSize="10"
-                                       FontWeight="Bold"
-                                       Foreground="#94A3B8" />
-                          </Border>
-                        </Grid>
-
-                        <Grid ColumnDefinitions="*,Auto,Auto">
-                          <TextBox x:Name="DevSgdbTokenBox"
-                                   Grid.Column="0"
-                                   Classes="playInput"
-                                   PasswordChar="•"
-                                   Watermark="Optional SteamGridDB API Key (GOLEM_STEAMGRIDDB_KEY)"
-                                   Margin="0,0,8,0" />
-                          <Button x:Name="DevSaveSgdbKeyBtn"
-                                  Grid.Column="1"
-                                  Classes="secondaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="14,5"
-                                  Margin="0,0,8,0"
-                                  Content="Save Key"
-                                  Click="OnSaveDevSgdbKeyClicked" />
-                          <Button x:Name="DevClearSgdbKeyBtn"
-                                  Grid.Column="2"
-                                  Classes="secondaryPillBtn"
-                                  MinHeight="34"
-                                  Padding="12,5"
-                                  IsVisible="False"
-                                  Content="Clear"
-                                  Click="OnClearDevSgdbKeyClicked" />
-                        </Grid>
-                      </StackPanel>
-                    </Border>
-
-                    <!-- Connection (Shown only when Developer Mode is ON) -->
-                    <Border x:Name="ConnectionSection"
-                            Background="#0D1119"
-                            BorderBrush="#252C3D"
-                            BorderThickness="1"
-                            CornerRadius="9"
-                            Padding="14,12">
-                      <StackPanel Spacing="12">
-                        <Grid ColumnDefinitions="*,Auto">
-                          <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <TextBlock Text="Connection"
-                                       FontSize="13"
-                                       FontWeight="SemiBold"
-                                       Foreground="#F4F4F5"
-                                       VerticalAlignment="Center" />
-                            <Border x:Name="LanStatusBadge"
-                                    Background="#1E1B24"
-                                    BorderBrush="#475569"
-                                    BorderThickness="1"
-                                    CornerRadius="999"
-                                    Padding="10,3">
-                              <TextBlock x:Name="LanStatusBadgeText"
-                                         Text="LAN Starting..."
-                                         FontSize="11"
-                                         FontWeight="SemiBold"
-                                         Foreground="#CBD5E1" />
-                            </Border>
-                            <Border x:Name="PcPeerBadge"
-                                    Background="#1E1B24"
-                                    BorderBrush="#475569"
-                                    BorderThickness="1"
-                                    CornerRadius="999"
-                                    Padding="10,3">
-                              <TextBlock x:Name="PcPeerBadgeText"
-                                         Text="PC: Searching LAN..."
-                                         FontSize="11"
-                                         FontWeight="SemiBold"
-                                         Foreground="#CBD5E1" />
-                            </Border>
-                            <Border x:Name="DevModeBadge"
-                                    Background="#422006"
-                                    BorderBrush="#F59E0B"
-                                    BorderThickness="1"
-                                    CornerRadius="5"
-                                    Padding="7,3"
-                                    IsVisible="False">
-                              <TextBlock Text="DEV MODE"
-                                         FontSize="10"
-                                         FontWeight="Bold"
-                                         Foreground="#FCD34D" />
-                            </Border>
-                          </StackPanel>
-                          <Button x:Name="RetryListenerBtn"
-                                  Grid.Column="1"
-                                  Classes="secondaryPillBtn"
-                                  MinHeight="28"
-                                  Padding="11,4"
-                                  FontSize="11.5"
-                                  Content="Reconnect"
-                                  Click="OnRetryLanClicked" />
-                        </Grid>
-
-                        <ProgressBar x:Name="TransferProgressBar"
-                                     Height="6"
-                                     Minimum="0"
-                                     Maximum="100"
-                                     IsVisible="False"
-                                     Foreground="#3B82F6"
-                                     Background="#232734" />
-
-                        <Border Height="1" Background="#1D2230" />
-
-                        <StackPanel Spacing="8">
-                          <Grid ColumnDefinitions="*,Auto">
-                            <TextBlock Grid.Column="0"
-                                       Text="Link to Golem Build"
-                                       FontSize="13"
-                                       FontWeight="SemiBold"
-                                       Foreground="#F4F4F5"
-                                       VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                              <Button x:Name="SettingsLinkCatalogBtn"
-                                      Classes="primaryPillBtn"
-                                      MinHeight="32"
-                                      Padding="14,6"
-                                      FontSize="12"
-                                      Content="Wireless (PIN)"
-                                      Click="OnLinkCatalogNowClicked" />
-                              <Button x:Name="UnpairPcBtn"
-                                      Classes="secondaryPillBtn"
-                                      BorderBrush="#7F1D1D"
-                                      Foreground="#FCA5A5"
-                                      Content="Unlink"
-                                      MinHeight="32"
-                                      Padding="12,5"
-                                      FontSize="11.5"
-                                      IsVisible="False"
-                                      Click="OnUnpairPcClicked" />
-                            </StackPanel>
-                          </Grid>
-                          <TextBlock x:Name="PairStatusText"
-                                     Text=""
-                                     FontSize="11"
-                                     Foreground="#94A3B8"
-                                     TextWrapping="Wrap"
-                                     IsVisible="False" />
-                        </StackPanel>
-
-                        <Border Height="1" Background="#1D2230" />
-
-                        <StackPanel Spacing="8">
-                          <TextBlock Text="Manual PC IP Fallback"
+                    <!-- GitHub API Key -->
+                    <StackPanel Margin="0,14" Spacing="9">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                          <TextBlock Text="GitHub API Key (OS Environment)"
                                      FontSize="13"
                                      FontWeight="SemiBold"
                                      Foreground="#F4F4F5" />
-                          <Grid ColumnDefinitions="*,110,Auto">
-                            <TextBox x:Name="ManualBuildHostBox"
-                                     Grid.Column="0"
-                                     Classes="playInput"
-                                     Watermark="e.g. 192.168.1.42"
-                                     Margin="0,0,8,0" />
-                            <TextBox x:Name="ManualBuildPortBox"
-                                     Grid.Column="1"
-                                     Classes="playInput"
-                                     Text="53319"
-                                     Margin="0,0,8,0" />
-                            <Button Grid.Column="2"
-                                    Classes="secondaryPillBtn"
-                                    MinHeight="34"
-                                    Padding="12,5"
-                                    Content="Test PC Link"
-                                    Click="OnTestPcLinkClicked" />
-                          </Grid>
+                          <TextBlock x:Name="DevGitHubKeySourceText"
+                                     Text="Passed straight to OS user environment (GOLEM_GITHUB_TOKEN) — never written to Golem settings."
+                                     FontSize="11"
+                                     Foreground="#94A3B8"
+                                     TextWrapping="Wrap" />
                         </StackPanel>
-                      </StackPanel>
-                    </Border>
+                        <Border x:Name="DevGitHubKeyBadge"
+                                Grid.Column="1"
+                                Background="#1E293B"
+                                BorderBrush="#334155"
+                                BorderThickness="1"
+                                CornerRadius="999"
+                                Padding="9,3"
+                                VerticalAlignment="Center"
+                                Margin="12,0,0,0">
+                          <TextBlock x:Name="DevGitHubKeyBadgeText"
+                                     Text="NOT SET"
+                                     FontFamily="Cascadia Mono, Consolas, monospace"
+                                     FontSize="10.5"
+                                     FontWeight="Bold"
+                                     Foreground="#94A3B8" />
+                        </Border>
+                      </Grid>
+
+                      <Grid ColumnDefinitions="*,Auto,Auto,Auto">
+                        <TextBox x:Name="DevGitHubTokenBox"
+                                 Grid.Column="0"
+                                 Classes="playInput"
+                                 PasswordChar="•"
+                                 Watermark="Paste GitHub PAT (ghp_... or github_pat_...)"
+                                 Margin="0,0,8,0" />
+                        <Button x:Name="DevSaveGitHubKeyBtn"
+                                Grid.Column="1"
+                                Classes="primaryPillBtn"
+                                MinHeight="34"
+                                Padding="14,5"
+                                Margin="0,0,8,0"
+                                Content="Save to OS Env"
+                                Click="OnSaveDevGitHubKeyClicked" />
+                        <Button x:Name="DevVerifyGitHubKeyBtn"
+                                Grid.Column="2"
+                                Classes="secondaryPillBtn"
+                                MinHeight="34"
+                                Padding="12,5"
+                                Content="Verify"
+                                Click="OnVerifyDevGitHubKeyClicked" />
+                        <Button x:Name="DevClearGitHubKeyBtn"
+                                Grid.Column="3"
+                                Classes="secondaryPillBtn"
+                                MinHeight="34"
+                                Padding="12,5"
+                                Margin="8,0,0,0"
+                                IsVisible="False"
+                                Content="Clear Key"
+                                Click="OnClearDevGitHubKeyClicked" />
+                      </Grid>
+
+                      <TextBlock x:Name="DevGitHubKeyFeedbackText"
+                                 IsVisible="False"
+                                 FontSize="11"
+                                 Foreground="#94A3B8"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <Border Height="1" Background="#222634" />
+
+                    <!-- SteamGridDB API Key -->
+                    <StackPanel Margin="0,14" Spacing="9">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
+                          <TextBlock Text="SteamGridDB API Key (Optional 2:3 Covers)"
+                                     FontSize="12.5"
+                                     FontWeight="SemiBold"
+                                     Foreground="#F4F4F5" />
+                          <TextBlock x:Name="DevSgdbKeySourceText"
+                                     Text="Covers auto-fetch via keyless Libretro Thumbnails + Wikipedia by default. Add an optional SteamGridDB key for exact-ID 2:3 vertical grids."
+                                     FontSize="11"
+                                     Foreground="#94A3B8"
+                                     TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border x:Name="DevSgdbKeyBadge"
+                                Grid.Column="1"
+                                Background="#172033"
+                                BorderBrush="#334155"
+                                BorderThickness="1"
+                                CornerRadius="999"
+                                Padding="9,3"
+                                VerticalAlignment="Center"
+                                Margin="12,0,0,0">
+                          <TextBlock x:Name="DevSgdbKeyBadgeText"
+                                     Text="KEYLESS DEFAULT"
+                                     FontFamily="Cascadia Mono, Consolas, monospace"
+                                     FontSize="10"
+                                     FontWeight="Bold"
+                                     Foreground="#94A3B8" />
+                        </Border>
+                      </Grid>
+
+                      <Grid ColumnDefinitions="*,Auto,Auto">
+                        <TextBox x:Name="DevSgdbTokenBox"
+                                 Grid.Column="0"
+                                 Classes="playInput"
+                                 PasswordChar="•"
+                                 Watermark="Optional SteamGridDB API Key (GOLEM_STEAMGRIDDB_KEY)"
+                                 Margin="0,0,8,0" />
+                        <Button x:Name="DevSaveSgdbKeyBtn"
+                                Grid.Column="1"
+                                Classes="secondaryPillBtn"
+                                MinHeight="34"
+                                Padding="14,5"
+                                Margin="0,0,8,0"
+                                Content="Save Key"
+                                Click="OnSaveDevSgdbKeyClicked" />
+                        <Button x:Name="DevClearSgdbKeyBtn"
+                                Grid.Column="2"
+                                Classes="secondaryPillBtn"
+                                MinHeight="34"
+                                Padding="12,5"
+                                IsVisible="False"
+                                Content="Clear"
+                                Click="OnClearDevSgdbKeyClicked" />
+                      </Grid>
+                    </StackPanel>
+
+                    <Border Height="1" Background="#222634" />
+
+                    <!-- Connection Status -->
+                    <StackPanel x:Name="ConnectionSection" Margin="0,14" Spacing="10">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                          <TextBlock Text="Connection"
+                                     FontSize="13"
+                                     FontWeight="SemiBold"
+                                     Foreground="#F4F4F5"
+                                     VerticalAlignment="Center" />
+                          <Border x:Name="LanStatusBadge"
+                                  Background="#1E1B24"
+                                  BorderBrush="#475569"
+                                  BorderThickness="1"
+                                  CornerRadius="999"
+                                  Padding="10,3">
+                            <TextBlock x:Name="LanStatusBadgeText"
+                                       Text="LAN Starting..."
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="#CBD5E1" />
+                          </Border>
+                          <Border x:Name="PcPeerBadge"
+                                  Background="#1E1B24"
+                                  BorderBrush="#475569"
+                                  BorderThickness="1"
+                                  CornerRadius="999"
+                                  Padding="10,3">
+                            <TextBlock x:Name="PcPeerBadgeText"
+                                       Text="PC: Searching LAN..."
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       Foreground="#CBD5E1" />
+                          </Border>
+                          <Border x:Name="DevModeBadge"
+                                  Background="#422006"
+                                  BorderBrush="#F59E0B"
+                                  BorderThickness="1"
+                                  CornerRadius="5"
+                                  Padding="7,3"
+                                  IsVisible="False">
+                            <TextBlock Text="DEV MODE"
+                                       FontSize="10"
+                                       FontWeight="Bold"
+                                       Foreground="#FCD34D" />
+                          </Border>
+                        </StackPanel>
+                        <Button x:Name="RetryListenerBtn"
+                                Grid.Column="1"
+                                Classes="secondaryPillBtn"
+                                MinHeight="28"
+                                Padding="11,4"
+                                FontSize="11.5"
+                                Content="Reconnect"
+                                Click="OnRetryLanClicked" />
+                      </Grid>
+
+                      <ProgressBar x:Name="TransferProgressBar"
+                                   Height="6"
+                                   Minimum="0"
+                                   Maximum="100"
+                                   IsVisible="False"
+                                   Foreground="#3B82F6"
+                                   Background="#232734" />
+                    </StackPanel>
+
+                    <Border Height="1" Background="#222634" />
+
+                    <!-- Link to Golem Build -->
+                    <StackPanel Margin="0,14" Spacing="8">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Grid.Column="0"
+                                   Text="Link to Golem Build"
+                                   FontSize="13"
+                                   FontWeight="SemiBold"
+                                   Foreground="#F4F4F5"
+                                   VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                          <Button x:Name="SettingsLinkCatalogBtn"
+                                  Classes="primaryPillBtn"
+                                  MinHeight="32"
+                                  Padding="14,6"
+                                  FontSize="12"
+                                  Content="Wireless (PIN)"
+                                  Click="OnLinkCatalogNowClicked" />
+                          <Button x:Name="UnpairPcBtn"
+                                  Classes="secondaryPillBtn"
+                                  BorderBrush="#7F1D1D"
+                                  Foreground="#FCA5A5"
+                                  Content="Unlink"
+                                  MinHeight="32"
+                                  Padding="12,5"
+                                  FontSize="11.5"
+                                  IsVisible="False"
+                                  Click="OnUnpairPcClicked" />
+                        </StackPanel>
+                      </Grid>
+                      <TextBlock x:Name="PairStatusText"
+                                 Text=""
+                                 FontSize="11"
+                                 Foreground="#94A3B8"
+                                 TextWrapping="Wrap"
+                                 IsVisible="False" />
+                    </StackPanel>
+
+                    <Border Height="1" Background="#222634" />
+
+                    <!-- Manual PC IP Fallback -->
+                    <StackPanel Margin="0,14" Spacing="8">
+                      <TextBlock Text="Manual PC IP Fallback"
+                                 FontSize="13"
+                                 FontWeight="SemiBold"
+                                 Foreground="#F4F4F5" />
+                      <Grid ColumnDefinitions="*,110,Auto">
+                        <TextBox x:Name="ManualBuildHostBox"
+                                 Grid.Column="0"
+                                 Classes="playInput"
+                                 Watermark="e.g. 192.168.1.42"
+                                 Margin="0,0,8,0" />
+                        <TextBox x:Name="ManualBuildPortBox"
+                                 Grid.Column="1"
+                                 Classes="playInput"
+                                 Text="53319"
+                                 Margin="0,0,8,0" />
+                        <Button Grid.Column="2"
+                                Classes="secondaryPillBtn"
+                                MinHeight="34"
+                                Padding="12,5"
+                                Content="Test PC Link"
+                                Click="OnTestPcLinkClicked" />
+                      </Grid>
+                    </StackPanel>
                   </StackPanel>
                 </StackPanel>
               </Border>
