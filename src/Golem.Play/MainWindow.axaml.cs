@@ -26,7 +26,6 @@ public partial class MainWindow : Window
 
     private static bool IsBrowsePage(int page) => page is PageLibrary or PageCatalog;
 
-    private const string SettingsSecConnection = "connection";
     private const string SettingsSecDeveloper = "developer";
     private const string SettingsSecDevice = "device";
     private const string SettingsSecProton = "proton";
@@ -117,11 +116,9 @@ public partial class MainWindow : Window
     private TaskCompletionSource<bool>? _catalogPushWaiter;
     private Action<HandheldTransferStatusUpdate>? _activeTransferProgressCallback;
     private readonly CancellationTokenSource _wiredMonitorCts = new();
-    private bool _enablingWiredLink;
+    private string _lastStatusMessage = "Ready.";
     private bool _runningSelfTest;
     private bool _shuttingDown;
-
-    private bool IsWiredLinkConfigured => _storage.Settings.WiredLinkEnabled;
 
     public MainWindow() : this(null, null, false) { }
 
@@ -433,7 +430,6 @@ public partial class MainWindow : Window
             LanStatusBadge.BorderBrush = Brush.Parse("#16A34A");
             LanStatusBadgeText.Foreground = Brush.Parse("#86EFAC");
             LanStatusBadgeText.Text = $"LAN Ready (port {_storage.Settings.HttpPort})";
-            ConnectionDetailText.Text = $"Listener: active on port {_storage.Settings.HttpPort} · Mode: Headless Preview";
             SetStatus($"HTTP listener active (port {_storage.Settings.HttpPort}).");
             return;
         }
@@ -441,17 +437,6 @@ public partial class MainWindow : Window
         if (OperatingSystem.IsLinux())
         {
             _ = Task.Run(() => LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false));
-            if (!_storage.Settings.WiredLinkEnabled)
-            {
-                _ = Task.Run(() =>
-                {
-                    if (WiredLinkSetupService.IsHelperInstalledOnLinux())
-                    {
-                        Dispatcher.UIThread.Post(() =>
-                            ApplyWiredLinkEnabled("USB-C Direct-Link helper detected.", showPopup: false, triggerDiscovery: false));
-                    }
-                });
-            }
         }
 
         if (_server is not null)
@@ -1318,7 +1303,7 @@ public partial class MainWindow : Window
         {
             _controlsConfig.Customized = true;
             _storage.SaveControls(_controlsConfig);
-            StatusFooterText.Text = $"Saved {entry.DisplayName} ({(isController ? "Controller" : "KB/Mouse")} → {boundValue}) into settings.json.";
+            SetStatus($"Saved {entry.DisplayName} ({(isController ? "Controller" : "KB/Mouse")} → {boundValue}) into settings.json.");
         }
 
         StopCaptureOnly();
@@ -1555,7 +1540,7 @@ public partial class MainWindow : Window
         {
             _storage.ScanAndMarkLocalPlaySaves(gameId);
         }
-        StatusFooterText.Text = $"Resolved save conflict ({res}).";
+        SetStatus($"Resolved save conflict ({res}).");
         RefreshLibrary();
     }
 
@@ -1926,55 +1911,54 @@ public partial class MainWindow : Window
         if (_catalog.Count == 0)
         {
             DownloadsEmptyState.IsVisible = true;
-            bool isWired = IsWiredConnected;
-            bool needsLink = !isWired && (_catalogNeedsLink || !IsLatchedToBuild);
+            bool devMode = _storage.Settings.DeveloperMode;
+            bool needsLink = devMode && (_catalogNeedsLink || !IsLatchedToBuild);
             bool hasGhKey = !string.IsNullOrWhiteSpace(DeveloperEnvTokenService.GetGitHubTokenInfo().Token);
             LinkCatalogNowBtn.IsVisible = needsLink;
-            EnableWiredCatalogBtn.IsVisible = needsLink && !IsWiredLinkConfigured;
-            DownloadsRetryBtn.IsVisible = !needsLink && !string.IsNullOrWhiteSpace(_catalogStatusError);
-            OpenDevModeCatalogBtn.IsVisible = !hasGhKey && !_runningSelfTest;
-            if (isWired)
+            OpenDevModeCatalogBtn.IsVisible = devMode && !hasGhKey && !_runningSelfTest;
+
+            if (needsLink)
             {
-                string wiredName = GetActiveWiredBuildPeer()?.Alias ?? "Golem Build PC";
-                DownloadsEmptyTitleText.Text = $"Plugged into {wiredName} (Wired)";
-                DownloadsEmptyHintText.Text = "Connected directly via cable — loading catalog from Golem Build...";
-                DownloadsEmptyHintText.IsVisible = true;
-                EnqueuePendingRequest("refresh_catalog");
-            }
-            else if (needsLink)
-            {
+                DownloadsRetryBtn.IsVisible = false;
                 DownloadsEmptyTitleText.Text = "Link Your Catalog";
                 DownloadsEmptyHintText.IsVisible = false;
             }
             else if (!string.IsNullOrWhiteSpace(_catalogStatusError))
             {
-                DownloadsEmptyTitleText.Text = "Could not load Golem Build catalog";
-                DownloadsEmptyHintText.Text = $"{_catalogStatusError} [build {_currentBuild.BuildId}] — Your installed Library games still work normally.";
+                DownloadsRetryBtn.IsVisible = true;
+                DownloadsEmptyTitleText.Text = devMode ? "Could not load Golem Build catalog" : "Could not load catalog";
+                DownloadsEmptyHintText.Text = devMode
+                    ? $"{_catalogStatusError} [build {_currentBuild.BuildId}] — Your installed Library games still work normally."
+                    : "Check your internet connection and tap Retry Catalog.";
                 DownloadsEmptyHintText.IsVisible = true;
             }
-            else if (ResolveBuildTarget() is null)
+            else if (devMode && ResolveBuildTarget() is null && !hasGhKey)
             {
+                DownloadsRetryBtn.IsVisible = true;
                 DownloadsEmptyTitleText.Text = "No Golem Build PC Connected";
-                DownloadsEmptyHintText.Text = "Open Golem on your Windows PC, or configure it in Settings.";
+                DownloadsEmptyHintText.Text = "Open Golem on your Windows PC, or configure Developer settings.";
                 DownloadsEmptyHintText.IsVisible = true;
             }
             else if (!_catalogLoadedOnce || _activeCatalogTask is { IsCompleted: false })
             {
-                DownloadsEmptyTitleText.Text = "Searching for Golem Build...";
-                DownloadsEmptyHintText.Text = "Looking for Golem on your local network...";
+                DownloadsRetryBtn.IsVisible = false;
+                DownloadsEmptyTitleText.Text = devMode ? "Searching for Golem Build..." : "Loading Golem Catalog...";
+                DownloadsEmptyHintText.Text = devMode ? "Looking for Golem on GitHub / local network..." : "Checking released projects...";
                 DownloadsEmptyHintText.IsVisible = true;
             }
             else
             {
-                DownloadsEmptyTitleText.Text = "No finished PC ports found on Golem Build";
-                DownloadsEmptyHintText.Text = "Build a PC port (or connect a native PC game) in Golem on your PC and it will appear here.";
+                DownloadsRetryBtn.IsVisible = true;
+                DownloadsEmptyTitleText.Text = "No catalog games available";
+                DownloadsEmptyHintText.Text = devMode
+                    ? "Build a PC port (or connect a native PC game) in Golem on your PC and it will appear here."
+                    : "Released games from Golem will appear here automatically.";
                 DownloadsEmptyHintText.IsVisible = true;
             }
             return;
         }
 
         LinkCatalogNowBtn.IsVisible = false;
-        EnableWiredCatalogBtn.IsVisible = false;
         DownloadsRetryBtn.IsVisible = false;
         OpenDevModeCatalogBtn.IsVisible = false;
         if (filtered.Count == 0)
@@ -2601,12 +2585,6 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (UsbSudoPasswordOverlay.IsVisible)
-            {
-                OnCancelUsbSudoClicked(this, new RoutedEventArgs());
-                e.Handled = true;
-                return;
-            }
             if (UpdatePromptOverlay.IsVisible)
             {
                 OnPromptCancelClicked(this, new RoutedEventArgs());
@@ -2638,7 +2616,6 @@ public partial class MainWindow : Window
     {
         UpdateLanStatusBadge();
         UpdatePeersUi();
-        RefreshWiredLinkUi();
         SwitchPage(PageSettings);
         SelectSettingsSection(_activeSettingsSection);
         if (_availableProtonReleases.Count == 0 && !_headlessRender)
@@ -2659,8 +2636,7 @@ public partial class MainWindow : Window
     {
         string norm = (sectionId ?? "").Trim().ToLowerInvariant() switch
         {
-            SettingsSecDeveloper => SettingsSecDeveloper,
-            SettingsSecConnection => SettingsSecConnection,
+            "connection" or SettingsSecDeveloper => SettingsSecDeveloper,
             SettingsSecDevice => SettingsSecDevice,
             SettingsSecProton => SettingsSecProton,
             SettingsSecAbout => SettingsSecAbout,
@@ -2671,7 +2647,6 @@ public partial class MainWindow : Window
         Control? target = norm switch
         {
             SettingsSecDeveloper => DeveloperSection,
-            SettingsSecConnection => ConnectionSection,
             SettingsSecDevice => DeviceSection,
             SettingsSecProton => ProtonSection,
             SettingsSecAbout => AboutSection,
@@ -2694,10 +2669,9 @@ public partial class MainWindow : Window
     {
         _activeSettingsSection = sectionId;
         UpdateSettingsTocButton(TocUpdatesBtn, TocUpdatesIcon, sectionId == SettingsSecUpdates);
-        UpdateSettingsTocButton(TocDeveloperBtn, TocDeveloperIcon, sectionId == SettingsSecDeveloper);
-        UpdateSettingsTocButton(TocConnectionBtn, TocConnectionIcon, sectionId == SettingsSecConnection);
         UpdateSettingsTocButton(TocDeviceBtn, TocDeviceIcon, sectionId == SettingsSecDevice);
         UpdateSettingsTocButton(TocProtonBtn, TocProtonIcon, sectionId == SettingsSecProton);
+        UpdateSettingsTocButton(TocDeveloperBtn, TocDeveloperIcon, sectionId == SettingsSecDeveloper);
         UpdateSettingsTocButton(TocAboutBtn, TocAboutIcon, sectionId == SettingsSecAbout);
     }
 
@@ -2732,10 +2706,9 @@ public partial class MainWindow : Window
         foreach ((string id, Control? sec) in new (string, Control?)[]
                  {
                      (SettingsSecUpdates, UpdatesSection),
-                     (SettingsSecDeveloper, DeveloperSection),
-                     (SettingsSecConnection, ConnectionSection),
                      (SettingsSecDevice, DeviceSection),
                      (SettingsSecProton, ProtonSection),
+                     (SettingsSecDeveloper, DeveloperSection),
                      (SettingsSecAbout, AboutSection)
                  })
         {
@@ -2805,7 +2778,7 @@ public partial class MainWindow : Window
         fresh.GameId = _selectedGame.GameId;
         _storage.SaveControls(fresh);
         RenderDetailControls();
-        StatusFooterText.Text = $"Reset controls for {_selectedGame.GameTitle} to defaults.";
+        SetStatus($"Reset controls for {_selectedGame.GameTitle} to defaults.");
     }
 
     private async void OnPlayPrimaryClicked(object? sender, RoutedEventArgs e)
@@ -2885,7 +2858,7 @@ public partial class MainWindow : Window
 
     private async Task PromptFirstLaunchProtonAsync(InstalledGameState game, bool forceProton)
     {
-        StatusFooterText.Text = "Proton runtime required. Checking available GE-Proton versions...";
+        SetStatus("Proton runtime required. Checking available GE-Proton versions...");
         try
         {
             List<ProtonReleaseOption> versions = await _protonManager.FetchAvailableVersionsAsync();
@@ -2929,7 +2902,7 @@ public partial class MainWindow : Window
         (string Host, int Port)? target = ResolveBuildTarget();
         if (target is null)
         {
-            StatusFooterText.Text = "No Golem Build PC found on LAN. Enter PC IP in Settings.";
+            SetStatus("No Golem Build PC found on LAN. Enter PC IP in Settings.");
             return;
         }
 
@@ -2949,19 +2922,19 @@ public partial class MainWindow : Window
         {
             if (_catalogViaReversePush)
             {
-                StatusFooterText.Text = $"Requesting PC to pull saves for {game.GameTitle}...";
+                SetStatus($"Requesting PC to pull saves for {game.GameTitle}...");
                 var res = await SendReverseRequestAndWaitAsync("push_saves", game.GameId, null, TimeSpan.FromSeconds(60));
                 if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException(res.Message);
                 }
-                StatusFooterText.Text = $"PC Save Sync: {res.Message}";
+                SetStatus($"PC Save Sync: {res.Message}");
                 RefreshLibrary();
                 return true;
             }
 
             SaveRevisionState rev = _storage.RefreshSaveRevision(game.GameId, "Golem Play");
-            StatusFooterText.Text = $"Packing & pushing saves (r{rev.Revision}) for {game.GameTitle}...";
+            SetStatus($"Packing & pushing saves (r{rev.Revision}) for {game.GameTitle}...");
             await SaveStagingManager.CreateSaveZipAsync(
                 memcardDir,
                 game.GameId,
@@ -2977,7 +2950,7 @@ public partial class MainWindow : Window
             {
                 _storage.RecordSyncedSaveRevision(game.GameId, Math.Max(1, rev.Revision), "Golem Play");
             }
-            StatusFooterText.Text = resp is null ? "Saves pushed." : $"PC Save Sync: {resp.Status} — {resp.Message}";
+            SetStatus(resp is null ? "Saves pushed." : $"PC Save Sync: {resp.Status} — {resp.Message}");
             RefreshLibrary();
             return resp is not null && resp.Status == SaveSyncStatus.AutoPromoted;
         }
@@ -2988,28 +2961,28 @@ public partial class MainWindow : Window
                 try
                 {
                     _catalogViaReversePush = true;
-                    StatusFooterText.Text = $"Requesting PC to pull saves for {game.GameTitle}...";
+                    SetStatus($"Requesting PC to pull saves for {game.GameTitle}...");
                     var res = await SendReverseRequestAndWaitAsync("push_saves", game.GameId, null, TimeSpan.FromSeconds(60));
                     if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException(res.Message);
                     }
-                    StatusFooterText.Text = $"PC Save Sync: {res.Message}";
+                    SetStatus($"PC Save Sync: {res.Message}");
                     RefreshLibrary();
                     return true;
                 }
                 catch (Exception revEx)
                 {
-                    StatusFooterText.Text = $"Push saves failed: {revEx.Message}";
+                    SetStatus($"Push saves failed: {revEx.Message}");
                     return false;
                 }
             }
-            StatusFooterText.Text = $"Push saves failed: {ex.Message}";
+            SetStatus($"Push saves failed: {ex.Message}");
             return false;
         }
         catch (Exception ex)
         {
-            StatusFooterText.Text = $"Push saves failed: {ex.Message}";
+            SetStatus($"Push saves failed: {ex.Message}");
             return false;
         }
         finally
@@ -3024,7 +2997,7 @@ public partial class MainWindow : Window
         (string Host, int Port)? target = ResolveBuildTarget();
         if (target is null)
         {
-            StatusFooterText.Text = "No Golem Build PC found on LAN. Enter PC IP in Settings.";
+            SetStatus("No Golem Build PC found on LAN. Enter PC IP in Settings.");
             return;
         }
 
@@ -3038,18 +3011,18 @@ public partial class MainWindow : Window
         {
             if (_catalogViaReversePush)
             {
-                StatusFooterText.Text = $"Requesting PC to push saves for {game.GameTitle}...";
+                SetStatus($"Requesting PC to push saves for {game.GameTitle}...");
                 var res = await SendReverseRequestAndWaitAsync("pull_saves", game.GameId, null, TimeSpan.FromSeconds(60));
                 if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidOperationException(res.Message);
                 }
-                StatusFooterText.Text = $"Save Pull: {res.Message}";
+                SetStatus($"Save Pull: {res.Message}");
                 RefreshLibrary();
                 return true;
             }
 
-            StatusFooterText.Text = $"Pulling saves for {game.GameTitle} from Golem Build...";
+            SetStatus($"Pulling saves for {game.GameTitle} from Golem Build...");
             await _client.PullSavesAsync(target.Host, target.Port, game.GameId, tmpZip);
 
             SaveRevisionState localRev = _storage.RefreshSaveRevision(game.GameId, "Golem Play");
@@ -3069,7 +3042,7 @@ public partial class MainWindow : Window
             {
                 _storage.MarkAllCurrentSavesOrigin(game.GameId, "Golem");
             }
-            StatusFooterText.Text = $"Save Pull: {resp.Status} — {resp.Message}";
+            SetStatus($"Save Pull: {resp.Status} — {resp.Message}");
             RefreshLibrary();
             return resp.Status == SaveSyncStatus.AutoPromoted;
         }
@@ -3080,28 +3053,28 @@ public partial class MainWindow : Window
                 try
                 {
                     _catalogViaReversePush = true;
-                    StatusFooterText.Text = $"Requesting PC to push saves for {game.GameTitle}...";
+                    SetStatus($"Requesting PC to push saves for {game.GameTitle}...");
                     var res = await SendReverseRequestAndWaitAsync("pull_saves", game.GameId, null, TimeSpan.FromSeconds(60));
                     if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
                     {
                         throw new InvalidOperationException(res.Message);
                     }
-                    StatusFooterText.Text = $"Save Pull: {res.Message}";
+                    SetStatus($"Save Pull: {res.Message}");
                     RefreshLibrary();
                     return true;
                 }
                 catch (Exception revEx)
                 {
-                    StatusFooterText.Text = $"Pull saves failed: {revEx.Message}";
+                    SetStatus($"Pull saves failed: {revEx.Message}");
                     return false;
                 }
             }
-            StatusFooterText.Text = $"Pull saves failed: {ex.Message}";
+            SetStatus($"Pull saves failed: {ex.Message}");
             return false;
         }
         catch (Exception ex)
         {
-            StatusFooterText.Text = $"Pull saves failed: {ex.Message}";
+            SetStatus($"Pull saves failed: {ex.Message}");
             return false;
         }
         finally
@@ -3116,14 +3089,14 @@ public partial class MainWindow : Window
         (string Host, int Port)? target = ResolveBuildTarget();
         if (target is null)
         {
-            StatusFooterText.Text = "No Golem Build PC found on LAN. Enter PC IP in Settings.";
+            SetStatus("No Golem Build PC found on LAN. Enter PC IP in Settings.");
             return;
         }
 
         SendBugBundleBtn.IsEnabled = false;
         try
         {
-            StatusFooterText.Text = $"Packaging bug bundle for {_selectedGame.GameTitle}...";
+            SetStatus($"Packaging bug bundle for {_selectedGame.GameTitle}...");
             string bundlePath = await BugBundlePacker.CreateHandheldBugBundleAsync(
                 _storage,
                 _selectedGame,
@@ -3147,12 +3120,12 @@ public partial class MainWindow : Window
                     inGameZip);
             }
 
-            StatusFooterText.Text = res?.Message ?? "Bug bundle uploaded to PC.";
+            SetStatus(res?.Message ?? "Bug bundle uploaded to PC.");
             DevNoteBox.Text = "";
         }
         catch (Exception ex)
         {
-            StatusFooterText.Text = $"Bug bundle upload failed: {ex.Message}";
+            SetStatus($"Bug bundle upload failed: {ex.Message}");
         }
         finally
         {
@@ -3180,7 +3153,6 @@ public partial class MainWindow : Window
         AboutBuildIdText.Text = $"Handheld & SteamOS companion launcher for Golem PC ports (build {_currentBuild.BuildId}).";
         SettingsVersionFooterText.Text = $"Golem Play v{_currentBuild.Version} · build {_currentBuild.BuildId}";
         RefreshPairingUi();
-        RefreshWiredLinkUi();
         UpdateDevModeUi();
     }
 
@@ -3246,7 +3218,7 @@ public partial class MainWindow : Window
             ProtonDetectedText.Text = resolved is not null
                 ? $"Active Proton script: {resolved}"
                 : $"Active Proton: {choice.Id} (not downloaded yet).";
-            StatusFooterText.Text = $"Proton runtime set to {choice.Id}.";
+            SetStatus($"Proton runtime set to {choice.Id}.");
         }
     }
 
@@ -3310,7 +3282,7 @@ public partial class MainWindow : Window
                 UpdateProgressOverlayState($"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)", p.Percentage);
                 TransferProgressBar.IsVisible = true;
                 TransferProgressBar.Value = p.Percentage;
-                StatusFooterText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
+                SetStatus($"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)");
             });
 
             InstalledProtonRuntime installed = await _protonManager.DownloadAndInstallAsync(
@@ -3322,7 +3294,7 @@ public partial class MainWindow : Window
                 {
                     UpdateProgressOverlayState(msg, UpdateModalProgressBar.Value);
                     ProtonDownloadStatusText.Text = msg;
-                    StatusFooterText.Text = msg;
+                    SetStatus(msg);
                 }));
 
             LoadProtonSettingsUi();
@@ -3573,8 +3545,7 @@ public partial class MainWindow : Window
 
     private void SetStatus(string message)
     {
-        StatusFooterText.Text = message;
-        ToolTip.SetTip(StatusFooterText, message);
+        _lastStatusMessage = string.IsNullOrWhiteSpace(message) ? "Ready." : message;
     }
 
     private void UpdateLanStatusBadge()
@@ -3585,16 +3556,6 @@ public partial class MainWindow : Window
         LanStatusBadge.BorderBrush = Brush.Parse(ok ? "#16A34A" : "#EF4444");
         LanStatusBadgeText.Foreground = Brush.Parse(ok ? "#86EFAC" : "#FCA5A5");
         LanStatusBadgeText.Text = ok ? $"LAN Ready (port {port})" : "LAN Offline";
-
-        string localIp = LanDiscoveryService.GetPrimaryLocalIp();
-        string transport = IsWiredConnected
-            ? "Wired Direct Link"
-            : (_catalogViaReversePush
-                ? "Reverse Push (PC -> Handheld)"
-                : (_catalog.Count > 0 ? "Direct LAN" : "Waiting for PC"));
-        ConnectionDetailText.Text = ok
-            ? $"Handheld IP: {localIp}:{port} · Catalog Transport: {transport} · Build: {_currentBuild.BuildId}"
-            : $"Listener failed on port {_storage.Settings.HttpPort}: {_server?.LastError ?? "unknown error"} · Tap Reconnect / Retry LAN";
     }
 
     private void RefreshPairingUi()
@@ -3602,250 +3563,6 @@ public partial class MainWindow : Window
         bool latched = IsLatchedToBuild;
         UnpairPcBtn.IsVisible = latched;
         SettingsLinkCatalogBtn.Content = latched ? "Re-Link Wireless (PIN)" : "Wireless (PIN)";
-        if (latched)
-        {
-            string alias = string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildAlias) ? "Build PC" : _storage.Settings.PairedBuildAlias;
-            string endpoint = !string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildHost)
-                ? $" ({_storage.Settings.PairedBuildHost}:{_storage.Settings.PairedBuildPort})"
-                : "";
-            PairedStatusText.Text = $"Linked to {alias}{endpoint}. Only this Golem Build PC can sync with this device.";
-            PairedStatusText.Foreground = Brush.Parse("#6EE7B7");
-        }
-        else
-        {
-            PairedStatusText.Text = "Not linked wirelessly yet — click Wireless (PIN) to show a 6-digit PIN, then click Add New Device in Golem on your PC.";
-            PairedStatusText.Foreground = Brush.Parse(_catalogNeedsLink ? "#FCD34D" : "#94A3B8");
-        }
-        RefreshWiredLinkUi();
-    }
-
-    private void RefreshWiredLinkUi()
-    {
-        if (WiredEnabledBadge is null || WiredLinkStatusText is null) return;
-        bool configured = IsWiredLinkConfigured;
-        bool active = IsWiredConnected;
-
-        WiredEnabledBadge.IsVisible = configured;
-        EnableWiredSettingsBtn.IsVisible = !configured;
-        ReapplyWiredSettingsBtn.IsVisible = configured;
-        if (DisableWiredSettingsBtn is not null)
-        {
-            DisableWiredSettingsBtn.IsVisible = OperatingSystem.IsLinux() && configured;
-        }
-
-        if (active && GetActiveWiredBuildPeer() is { } w)
-        {
-            WiredLinkStatusText.Text = $"Connected directly to {w.Alias} ({w.Host}:{w.Port}) via USB-C — no PIN or work network needed.";
-            WiredLinkStatusText.Foreground = Brush.Parse("#67E8F9");
-        }
-        else if (configured)
-        {
-            WiredLinkStatusText.Text = "Enabled — connect directly to your Windows PC with a USB-A to USB-C data cable.";
-            WiredLinkStatusText.Foreground = Brush.Parse("#6EE7B7");
-        }
-        else
-        {
-            WiredLinkStatusText.Text = "Connect directly to your Windows PC with a USB-A to USB-C data cable — no Ethernet adapter or work Wi-Fi needed.";
-            WiredLinkStatusText.Foreground = Brush.Parse("#94A3B8");
-        }
-    }
-
-    private void ApplyWiredLinkEnabled(string summary, bool showPopup = false, bool triggerDiscovery = true, string? details = null)
-    {
-        if (!_storage.Settings.WiredLinkEnabled)
-        {
-            _storage.Settings.WiredLinkEnabled = true;
-            _storage.SaveSettings(_storage.Settings);
-        }
-
-        RefreshWiredLinkUi();
-        RenderDownloadsCards();
-        UpdateLanStatusBadge();
-        UpdatePeersUi();
-        SetStatus(summary);
-
-        if (triggerDiscovery)
-        {
-            _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
-            _ = LoadCatalogAsync(forceRefresh: true);
-        }
-
-        if (showPopup && !_headlessRender && !_runningSelfTest)
-        {
-            string body = string.IsNullOrWhiteSpace(details) ? summary : $"{summary}\n\n{details}";
-            ShowUpdateCompletePopup("USB-C Direct-Link Enabled", body);
-        }
-    }
-
-    private void ShowWiredSetupFailure(WiredLinkSetupResult result)
-    {
-        string errText = string.IsNullOrWhiteSpace(result.Details) ? result.Summary : $"{result.Summary} {result.Details}";
-        WiredLinkStatusText.Text = errText;
-        WiredLinkStatusText.Foreground = Brush.Parse("#FCD34D");
-        SetStatus(result.Summary);
-        if (DownloadsEmptyState.IsVisible && _catalog.Count == 0)
-        {
-            DownloadsEmptyHintText.Text = errText;
-            DownloadsEmptyHintText.IsVisible = true;
-        }
-    }
-
-    private async void OnEnableWiredConnectionClicked(object? sender, RoutedEventArgs e)
-    {
-        if (_enablingWiredLink) return;
-        _enablingWiredLink = true;
-        SetWiredActionButtonsEnabled(false);
-        SetStatus("Configuring USB-C Direct-Link (CDC-NCM 169.254.77.2)...");
-
-        try
-        {
-            WiredLinkSetupResult result = await WiredLinkSetupService.EnableWiredLinkAsync();
-            if (result.Status == WiredLinkSetupStatus.NeedsPassword)
-            {
-                OpenUsbSudoPasswordModal();
-                SetStatus("Enter your SteamOS password once to install the USB-C Direct-Link helper.");
-            }
-            else if (result.Success)
-            {
-                ApplyWiredLinkEnabled(result.Summary, showPopup: true, triggerDiscovery: true, details: result.Details);
-            }
-            else
-            {
-                ShowWiredSetupFailure(result);
-            }
-        }
-        catch (Exception ex)
-        {
-            SetStatus($"USB link setup error: {ex.Message}");
-        }
-        finally
-        {
-            _enablingWiredLink = false;
-            SetWiredActionButtonsEnabled(true);
-        }
-    }
-
-    private async void OnDisableWiredConnectionClicked(object? sender, RoutedEventArgs e)
-    {
-        if (_enablingWiredLink) return;
-        _enablingWiredLink = true;
-        SetWiredActionButtonsEnabled(false);
-        SetStatus("Returning USB-C port to normal Host mode...");
-
-        try
-        {
-            WiredLinkSetupResult result = await WiredLinkSetupService.DisableWiredLinkAsync();
-            SetStatus(result.Summary);
-            if (result.Success)
-            {
-                WiredLinkStatusText.Text = $"{result.Summary} Click Activate USB Link to reconnect via USB-A-to-C.";
-                WiredLinkStatusText.Foreground = Brush.Parse("#CBD5E1");
-            }
-            else
-            {
-                ShowWiredSetupFailure(result);
-            }
-        }
-        catch (Exception ex)
-        {
-            SetStatus($"Disable USB link failed: {ex.Message}");
-        }
-        finally
-        {
-            _enablingWiredLink = false;
-            SetWiredActionButtonsEnabled(true);
-        }
-    }
-
-    private void SetWiredActionButtonsEnabled(bool enabled)
-    {
-        EnableWiredCatalogBtn.IsEnabled = enabled;
-        EnableWiredSettingsBtn.IsEnabled = enabled;
-        ReapplyWiredSettingsBtn.IsEnabled = enabled;
-        if (DisableWiredSettingsBtn is not null)
-        {
-            DisableWiredSettingsBtn.IsEnabled = enabled;
-        }
-    }
-
-    private void OpenUsbSudoPasswordModal()
-    {
-        UsbSudoPasswordBox.Text = "";
-        UsbSudoErrorText.Text = "";
-        UsbSudoErrorText.IsVisible = false;
-        CancelUsbSudoBtn.IsEnabled = true;
-        ConfirmUsbSudoBtn.IsEnabled = true;
-        UsbSudoPasswordOverlay.IsVisible = true;
-        Dispatcher.UIThread.Post(() => UsbSudoPasswordBox.Focus(), DispatcherPriority.Loaded);
-    }
-
-    private void OnCancelUsbSudoClicked(object? sender, RoutedEventArgs e)
-    {
-        UsbSudoPasswordBox.Text = "";
-        UsbSudoErrorText.Text = "";
-        UsbSudoErrorText.IsVisible = false;
-        UsbSudoPasswordOverlay.IsVisible = false;
-    }
-
-    private void OnUsbSudoPasswordKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter)
-        {
-            e.Handled = true;
-            OnConfirmUsbSudoClicked(sender, new RoutedEventArgs());
-        }
-        else if (e.Key == Key.Escape)
-        {
-            e.Handled = true;
-            OnCancelUsbSudoClicked(sender, new RoutedEventArgs());
-        }
-    }
-
-    private async void OnConfirmUsbSudoClicked(object? sender, RoutedEventArgs e)
-    {
-        if (_enablingWiredLink) return;
-        string password = UsbSudoPasswordBox.Text ?? "";
-        UsbSudoPasswordBox.Text = "";
-        UsbSudoErrorText.IsVisible = false;
-
-        _enablingWiredLink = true;
-        CancelUsbSudoBtn.IsEnabled = false;
-        ConfirmUsbSudoBtn.IsEnabled = false;
-        SetWiredActionButtonsEnabled(false);
-
-        try
-        {
-            WiredLinkSetupResult result = await WiredLinkSetupService.EnableWiredLinkAsync(password);
-            if (result.Success)
-            {
-                UsbSudoPasswordOverlay.IsVisible = false;
-                ApplyWiredLinkEnabled(result.Summary, showPopup: true, triggerDiscovery: true, details: result.Details);
-            }
-            else
-            {
-                UsbSudoErrorText.Text = string.IsNullOrWhiteSpace(result.Details)
-                    ? result.Summary
-                    : $"{result.Summary}\n{result.Details}";
-                UsbSudoErrorText.IsVisible = true;
-                ShowWiredSetupFailure(result);
-                if (result.Status == WiredLinkSetupStatus.WrongPassword)
-                {
-                    Dispatcher.UIThread.Post(() => UsbSudoPasswordBox.Focus(), DispatcherPriority.Loaded);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            UsbSudoErrorText.Text = $"USB link setup error: {ex.Message}";
-            UsbSudoErrorText.IsVisible = true;
-        }
-        finally
-        {
-            _enablingWiredLink = false;
-            CancelUsbSudoBtn.IsEnabled = true;
-            ConfirmUsbSudoBtn.IsEnabled = true;
-            SetWiredActionButtonsEnabled(true);
-        }
     }
 
     private void UpdatePeersUi()
@@ -3853,17 +3570,6 @@ public partial class MainWindow : Window
         List<PeerAnnouncement> buildPeers = _discovery?.GetPeers()
             .Where(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase))
             .ToList() ?? [];
-
-        if (GetActiveWiredBuildPeer() is { } wired)
-        {
-            PcPeerBadge.Background = Brush.Parse("#0E4F5C");
-            PcPeerBadge.BorderBrush = Brush.Parse("#22D3EE");
-            PcPeerBadgeText.Foreground = Brush.Parse("#A5F3FC");
-            PcPeerBadgeText.Text = $"WIRED: {wired.Alias}";
-            DiscoveredPcsText.Text = $"Wired link active: {wired.Alias} ({wired.Host}:{wired.Port}) — no PIN or work network needed.";
-            RefreshPairingUi();
-            return;
-        }
 
         if (IsLatchedToBuild)
         {
@@ -3887,9 +3593,6 @@ public partial class MainWindow : Window
                 PcPeerBadgeText.Foreground = Brush.Parse("#93C5FD");
                 PcPeerBadgeText.Text = $"PC: {latchedAlias} (Offline)";
             }
-            DiscoveredPcsText.Text = buildPeers.Count > 0
-                ? "Discovered PCs: " + string.Join(", ", buildPeers.Select(b => string.IsNullOrWhiteSpace(b.Alias) ? "Build PC" : b.Alias.Trim()))
-                : $"Paired PC: {latchedAlias} ({_storage.Settings.PairedBuildHost}:{_storage.Settings.PairedBuildPort}) — waiting on LAN.";
         }
         else if (buildPeers.Count > 0)
         {
@@ -3900,7 +3603,6 @@ public partial class MainWindow : Window
             PcPeerBadge.BorderBrush = Brush.Parse(needsPin ? "#F59E0B" : "#16A34A");
             PcPeerBadgeText.Foreground = Brush.Parse(needsPin ? "#FCD34D" : "#86EFAC");
             PcPeerBadgeText.Text = needsPin ? $"PC: {alias} (PIN Needed)" : $"PC: {alias}";
-            DiscoveredPcsText.Text = "Discovered PCs: " + string.Join(", ", buildPeers.Select(b => string.IsNullOrWhiteSpace(b.Alias) ? "Build PC" : b.Alias.Trim()));
         }
         else if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
         {
@@ -3919,9 +3621,6 @@ public partial class MainWindow : Window
             PcPeerBadgeText.Text = _manualPeerRequiresPin
                 ? $"PC: {_manualPeerAlias ?? "Manual PC"} (PIN Needed)"
                 : $"PC: {_manualPeerAlias ?? "Connected"}";
-            DiscoveredPcsText.Text = _manualPeerAlias is not null
-                ? $"Discovered PCs: {_manualPeerAlias} (manual fallback)"
-                : "Discovered PCs: connected via manual fallback.";
         }
         else
         {
@@ -3929,7 +3628,6 @@ public partial class MainWindow : Window
             PcPeerBadge.BorderBrush = Brush.Parse("#475569");
             PcPeerBadgeText.Foreground = Brush.Parse("#CBD5E1");
             PcPeerBadgeText.Text = "PC: Searching LAN...";
-            DiscoveredPcsText.Text = "Discovered PCs: none on LAN yet.";
         }
 
         RefreshPairingUi();
@@ -4150,6 +3848,7 @@ public partial class MainWindow : Window
         _storage.Settings.DeveloperMode = DevModeToggle.IsChecked == true;
         _storage.SaveSettings(_storage.Settings);
         UpdateDevModeUi();
+        RenderDownloadsCards();
         _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: false);
     }
 
@@ -4170,7 +3869,7 @@ public partial class MainWindow : Window
         UpdatePeersUi();
         LoadSettingsUi();
         _ = LoadCatalogAsync();
-        StatusFooterText.Text = "Settings saved.";
+        SetStatus("Settings saved.");
     }
 
     private void OnAutoUpdateToggled(object? sender, RoutedEventArgs e)
@@ -4260,18 +3959,18 @@ public partial class MainWindow : Window
         {
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
-            StatusFooterText.Text = "Proton download cancelled. Download proton-latest in Settings or try again.";
+            SetStatus("Proton download cancelled. Download proton-latest in Settings or try again.");
             return;
         }
-        StatusFooterText.Text = kind == PendingUpdatePromptKind.AppUpdate
+        SetStatus(kind == PendingUpdatePromptKind.AppUpdate
             ? "App update postponed. Click Install App Update anytime in Settings → Updates."
-            : "Game updates postponed. Click Install Game Updates anytime in Settings → Updates.";
+            : "Game updates postponed. Click Install Game Updates anytime in Settings → Updates.");
     }
 
     private async void OnUpdateCompleteOkClicked(object? sender, RoutedEventArgs e)
     {
         UpdateCompleteOverlay.IsVisible = false;
-        StatusFooterText.Text = "Ready.";
+        SetStatus("Ready.");
         if (_relaunchGameAfterCompleteOk is not null)
         {
             var pending = _relaunchGameAfterCompleteOk.Value;
@@ -4794,7 +4493,7 @@ public partial class MainWindow : Window
         int port = int.TryParse(ManualBuildPortBox.Text, out int p) && p > 0 ? p : GolemSyncDefaults.DefaultBuildPort;
         if (string.IsNullOrWhiteSpace(host))
         {
-            StatusFooterText.Text = "Enter a PC IP address or hostname first.";
+            SetStatus("Enter a PC IP address or hostname first.");
             return;
         }
 
@@ -4855,15 +4554,6 @@ public partial class MainWindow : Window
             if (action == GamepadNavAction.Back)
             {
                 OnCancelLinkPinClicked(this, new RoutedEventArgs());
-            }
-            return;
-        }
-
-        if (UsbSudoPasswordOverlay.IsVisible)
-        {
-            if (action == GamepadNavAction.Back)
-            {
-                OnCancelUsbSudoClicked(this, new RoutedEventArgs());
             }
             return;
         }
@@ -5163,75 +4853,51 @@ public partial class MainWindow : Window
                 $"Catalog scroll not restored after Back: got {BrowseScrollViewer.Offset.Y}, expected {appliedScroll}");
             Console.WriteLine($"[self-test] Catalog->Detail->Back navigation + scroll restoration ({appliedScroll:F0}px) (OK)");
 
-            // 4. Wired setup button lifecycle: Catalog (Wireless + Wired, no subtext) -> Enable -> Wired removed, Settings Connection ENABLED
+            // 4. Developer-gated Link Catalog & Settings stack order (Updates -> Device -> Proton -> Developer -> About)
             string savedPairedPeer = _storage.Settings.PairedBuildPeerId;
-            bool savedWiredEnabled = _storage.Settings.WiredLinkEnabled;
-            _catalog.Clear();
-            _storage.Settings.PairedBuildPeerId = "";
-            _storage.Settings.WiredLinkEnabled = false;
-            _catalogNeedsLink = true;
-            SwitchPage(PageCatalog);
-            RenderDownloadsCards();
-            RefreshWiredLinkUi();
-            UpdateLayout();
-
-            Assert(DownloadsEmptyState.IsVisible, "DownloadsEmptyState must be visible when catalog is empty");
-            Assert(Equals(DownloadsEmptyTitleText.Text, "Link Your Catalog"), $"Expected 'Link Your Catalog', got '{DownloadsEmptyTitleText.Text}'");
-            Assert(!DownloadsEmptyHintText.IsVisible, "Subtext under Link Your Catalog must be hidden");
-            Assert(LinkCatalogNowBtn.IsVisible && Equals(LinkCatalogNowBtn.Content?.ToString(), "Wireless"),
-                $"Expected visible 'Wireless' button, got IsVisible={LinkCatalogNowBtn.IsVisible}, Content={LinkCatalogNowBtn.Content}");
-            Assert(EnableWiredCatalogBtn.IsVisible && Equals(EnableWiredCatalogBtn.Content?.ToString(), "Wired"),
-                $"Expected visible 'Wired' button, got IsVisible={EnableWiredCatalogBtn.IsVisible}, Content={EnableWiredCatalogBtn.Content}");
-            Assert(EnableWiredSettingsBtn.IsVisible && !WiredEnabledBadge.IsVisible && !ReapplyWiredSettingsBtn.IsVisible,
-                "Settings Wired controls must show pre-enabled state");
-            Assert(UsbSudoPasswordOverlay is not null && !UsbSudoPasswordOverlay.IsVisible,
-                "UsbSudoPasswordOverlay must exist and start hidden");
-
-            if (!string.IsNullOrWhiteSpace(previewBasePath))
-            {
-                string linkPng = Path.GetFullPath(previewBasePath + "_link_catalog.png");
-                Directory.CreateDirectory(Path.GetDirectoryName(linkPng)!);
-                using var rtbLink = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
-                rtbLink.Render(this);
-                rtbLink.Save(linkPng);
-            }
-
-            _storage.Settings.WiredLinkEnabled = true;
-            RefreshWiredLinkUi();
-            RenderDownloadsCards();
-            UpdateLayout();
-
-            Assert(!EnableWiredCatalogBtn.IsVisible, "Wired button must disappear from Catalog once enabled");
-            Assert(LinkCatalogNowBtn.IsVisible, "Wireless button must remain visible when not wirelessly linked");
-            Assert(WiredEnabledBadge.IsVisible && !EnableWiredSettingsBtn.IsVisible && ReapplyWiredSettingsBtn.IsVisible,
-                "Settings Connection section must show Wired Direct-Link ENABLED badge + Re-apply");
-
-            if (!string.IsNullOrWhiteSpace(previewBasePath))
-            {
-                SwitchPage(PageSettings);
-                UpdateLayout();
-                SelectSettingsSection(SettingsSecConnection);
-                UpdateLayout();
-                string settingsPng = Path.GetFullPath(previewBasePath + "_settings_wired.png");
-                Directory.CreateDirectory(Path.GetDirectoryName(settingsPng)!);
-                using var rtbSet = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
-                rtbSet.Render(this);
-                rtbSet.Save(settingsPng);
-            }
-
-            _storage.Settings.PairedBuildPeerId = savedPairedPeer;
-            _storage.Settings.WiredLinkEnabled = savedWiredEnabled;
-            Console.WriteLine("[self-test] Wired setup button lifecycle (Catalog Wireless+Wired -> remove Wired -> Settings Connection ENABLED) (OK)");
-
             bool savedDevMode = _storage.Settings.DeveloperMode;
             string? savedProcToken = Environment.GetEnvironmentVariable(DeveloperEnvTokenService.PrimaryEnvVarName, EnvironmentVariableTarget.Process);
             try
             {
                 DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(null);
+                _catalog.Clear();
+                _storage.Settings.PairedBuildPeerId = "";
+                _catalogNeedsLink = true;
+                _loadingUi = true;
+                DevModeToggle.IsChecked = false;
+                _loadingUi = false;
                 _storage.Settings.DeveloperMode = false;
                 UpdateDevModeUi();
+                SwitchPage(PageCatalog);
+                RenderDownloadsCards();
                 UpdateLayout();
-                Assert(!DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel must stay hidden when Developer Mode is OFF");
+
+                Assert(DownloadsEmptyState.IsVisible, "DownloadsEmptyState must be visible when catalog is empty");
+                Assert(!LinkCatalogNowBtn.IsVisible, "LinkCatalogNowBtn must remain hidden on blank Catalog when Developer Mode is OFF");
+                Assert(!OpenDevModeCatalogBtn.IsVisible, "OpenDevModeCatalogBtn must remain hidden when Developer Mode is OFF");
+
+                SwitchPage(PageSettings);
+                UpdateLayout();
+                SelectSettingsSection(SettingsSecDeveloper);
+                UpdateLayout();
+
+                Assert(!DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel (and gated Connection controls) must stay hidden when Developer Mode is OFF");
+                int idxUpdates = SettingsContentStack.Children.IndexOf(UpdatesSection);
+                int idxDevice = SettingsContentStack.Children.IndexOf(DeviceSection);
+                int idxProton = SettingsContentStack.Children.IndexOf(ProtonSection);
+                int idxDev = SettingsContentStack.Children.IndexOf(DeveloperSection);
+                int idxAbout = SettingsContentStack.Children.IndexOf(AboutSection);
+                Assert(idxUpdates >= 0 && idxUpdates < idxDevice && idxDevice < idxProton && idxProton < idxDev && idxAbout == idxDev + 1,
+                    $"Settings stack must be Updates -> Device -> Proton -> Developer -> About (got {idxUpdates},{idxDevice},{idxProton},{idxDev},{idxAbout})");
+
+                if (!string.IsNullOrWhiteSpace(previewBasePath))
+                {
+                    string devOffPng = Path.GetFullPath(previewBasePath + "_settings_dev_off.png");
+                    Directory.CreateDirectory(Path.GetDirectoryName(devOffPng)!);
+                    using var rtbOff = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+                    rtbOff.Render(this);
+                    rtbOff.Save(devOffPng);
+                }
 
                 const string syntheticToken = "ghp_selftest_ephemeral_token_000000";
                 _loadingUi = true;
@@ -5239,6 +4905,25 @@ public partial class MainWindow : Window
                 _loadingUi = false;
                 _storage.Settings.DeveloperMode = true;
                 DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(syntheticToken);
+                UpdateDevModeUi();
+                SwitchPage(PageCatalog);
+                RenderDownloadsCards();
+                UpdateLayout();
+
+                Assert(DownloadsEmptyState.IsVisible && Equals(DownloadsEmptyTitleText.Text, "Link Your Catalog"),
+                    $"Expected 'Link Your Catalog' when Dev Mode ON, got '{DownloadsEmptyTitleText.Text}'");
+                Assert(LinkCatalogNowBtn.IsVisible && Equals(LinkCatalogNowBtn.Content?.ToString(), "Wireless"),
+                    $"Expected visible 'Wireless' button when Dev Mode ON, got IsVisible={LinkCatalogNowBtn.IsVisible}, Content={LinkCatalogNowBtn.Content}");
+
+                if (!string.IsNullOrWhiteSpace(previewBasePath))
+                {
+                    string linkPng = Path.GetFullPath(previewBasePath + "_link_catalog.png");
+                    Directory.CreateDirectory(Path.GetDirectoryName(linkPng)!);
+                    using var rtbLink = new RenderTargetBitmap(new PixelSize(width, height), new Vector(96, 96));
+                    rtbLink.Render(this);
+                    rtbLink.Save(linkPng);
+                }
+
                 SwitchPage(PageSettings);
                 UpdateDevModeUi();
                 UpdateLayout();
@@ -5246,7 +4931,7 @@ public partial class MainWindow : Window
                 UpdateLayout();
 
                 Assert(TocDeveloperBtn.IsVisible && DeveloperSection.IsVisible, "Settings Developer TOC & section must be visible");
-                Assert(DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel must be visible when Developer Mode is ON");
+                Assert(DevGitHubKeyPanel.IsVisible && ConnectionSection.IsVisible, "DevGitHubKeyPanel and ConnectionSection must be visible when Developer Mode is ON");
                 Assert(DevGitHubTokenBox.PasswordChar == '•', "DevGitHubTokenBox must mask input with PasswordChar");
                 Assert(DevSaveGitHubKeyBtn.IsVisible, "DevSaveGitHubKeyBtn must be visible");
                 Assert(Equals(DevGitHubKeyBadgeText.Text, "ENV SET"), $"Expected 'ENV SET', got '{DevGitHubKeyBadgeText.Text}'");
@@ -5316,11 +5001,12 @@ public partial class MainWindow : Window
                     rtbDev.Save(devPng);
                 }
 
-                Console.WriteLine("[self-test] Developer Mode section + OS env handoff + sheeshfr-mods GitHub catalog parser (9 repos, exclusions OK) (OK)");
+                Console.WriteLine("[self-test] Dev-gated blank Catalog + Settings order + OS env handoff + sheeshfr-mods parser (OK)");
             }
             finally
             {
                 DeveloperEnvTokenService.SetProcessOnlyTokenForSelfTest(savedProcToken);
+                _storage.Settings.PairedBuildPeerId = savedPairedPeer;
                 _loadingUi = true;
                 DevModeToggle.IsChecked = savedDevMode;
                 _loadingUi = false;
