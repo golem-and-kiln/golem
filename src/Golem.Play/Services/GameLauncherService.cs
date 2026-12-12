@@ -104,7 +104,8 @@ public sealed class GameLauncherService
         bool forceProton,
         bool developerMode,
         Action<string>? onStatus,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool enableBugReporting = false)
     {
         ReleaseManifest? manifest = game.Manifest;
         if (manifest is null)
@@ -178,11 +179,11 @@ public sealed class GameLauncherService
         string targetExe = useLinuxNative ? linuxExe! : winExe!;
         string exeDir = Path.GetDirectoryName(targetExe) ?? game.ActiveReleaseDir;
 
-        HashSet<string> beforeReports = Directory.Exists(inGameReportsDir)
+        HashSet<string> beforeReports = enableBugReporting && Directory.Exists(inGameReportsDir)
             ? Directory.EnumerateFiles(inGameReportsDir, "*.zip").Select(Path.GetFileName).Where(n => n != null).Cast<string>().ToHashSet(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        bool copiedSaves = BindSacredUserdataFolders(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile, developerMode);
+        bool copiedSaves = BindSacredUserdataFolders(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile, enableBugReporting);
 
         string launchMode = useLinuxNative ? "linux-x64" : useProton ? "win-x64 (Proton)" : "win-x64";
         onStatus?.Invoke($"Launching {game.GameTitle} ({game.ActiveVersion}) via {launchMode}...");
@@ -258,6 +259,22 @@ public sealed class GameLauncherService
             }
             psi.Environment["PROTON_LOG"] = developerMode ? "1" : "0";
             psi.Environment["WINEDEBUG"] = developerMode ? "" : "err+all";
+
+            if (!psi.Environment.ContainsKey("DXVK_CONFIG_FILE"))
+            {
+                string[] confCandidates =
+                [
+                    Path.Combine(exeDir, "dxvk.conf"),
+                    Path.Combine(Directory.GetParent(exeDir)?.FullName ?? exeDir, "dxvk.conf"),
+                    Path.Combine(game.ActiveReleaseDir, "win-x64", "dxvk.conf"),
+                    Path.Combine(game.ActiveReleaseDir, "dxvk.conf")
+                ];
+                string? dxvkConf = confCandidates.FirstOrDefault(File.Exists);
+                if (!string.IsNullOrWhiteSpace(dxvkConf))
+                {
+                    psi.Environment["DXVK_CONFIG_FILE"] = dxvkConf;
+                }
+            }
         }
         else
         {
@@ -267,10 +284,20 @@ public sealed class GameLauncherService
 
         psi.Environment["SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"] = "1";
         psi.Environment["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0";
+        psi.Environment["GOLEM_NO_CRASH_DIALOG"] = "1";
+        psi.Environment["GOLEM_BUG_REPORT_ENABLED"] = enableBugReporting ? "1" : "0";
 
         string logPath = _storage.GetGameLogPath(game.GameId);
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
         AppendLogLine(logPath, $"[Launch] WorkDir={exeDir} | ExeExists={File.Exists(targetExe)} | ProtonScript={protonScript ?? "<none>"} | Runner={psi.FileName}");
+        if (useProton)
+        {
+            DisableBundledWindowsDxvkForProton(exeDir, line => AppendLogLine(logPath, line));
+            if (psi.Environment.TryGetValue("DXVK_CONFIG_FILE", out string? cfgPath))
+            {
+                AppendLogLine(logPath, $"[Proton] DXVK_CONFIG_FILE={cfgPath}");
+            }
+        }
         string? envSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
         string? envSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
         string? envCompatAppId = psi.Environment.TryGetValue("STEAM_COMPAT_APP_ID", out var cid)
@@ -285,6 +312,20 @@ public sealed class GameLauncherService
         int exitCode = -1;
         DateTime sessionStartUtc = DateTime.UtcNow;
         bool processAttempted = true;
+        if (enableBugReporting)
+        {
+            BugBundlePacker.WriteActiveLaunchSession(_storage, new ActiveLaunchSessionRecord
+            {
+                GameId = game.GameId,
+                GameTitle = game.GameTitle,
+                Platform = game.Platform,
+                ActiveVersion = game.ActiveVersion,
+                LaunchMode = launchMode,
+                ReleaseDir = game.ActiveReleaseDir,
+                ExeDir = exeDir,
+                StartedUtc = sessionStartUtc.ToString("O")
+            });
+        }
         var outputTail = new List<string>(16);
         try
         {
@@ -350,20 +391,29 @@ public sealed class GameLauncherService
             await Task.Delay(400, CancellationToken.None).ConfigureAwait(false);
             _gamepad.Resume();
 
+            if (useProton)
+            {
+                RestoreDisabledWindowsDxvk(exeDir);
+            }
+
             // Sync back if Windows copied instead of symlinked
             if (copiedSaves)
             {
-                SyncUserdataBack(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile);
+                SyncUserdataBack(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile, enableBugReporting);
             }
 
             // Stamp any newly created or modified saves with origin "Golem Play"
             _storage.ScanAndMarkLocalPlaySaves(game.GameId);
+            if (enableBugReporting)
+            {
+                BugBundlePacker.ClearActiveLaunchSession(_storage);
+            }
         }
 
         _storage.RecordLaunchOutcome(game.GameId, launchMode, exitCode);
 
         var newReports = new List<string>();
-        if (Directory.Exists(inGameReportsDir))
+        if (enableBugReporting && Directory.Exists(inGameReportsDir))
         {
             foreach (string file in Directory.EnumerateFiles(inGameReportsDir, "*.zip"))
             {
@@ -383,7 +433,7 @@ public sealed class GameLauncherService
             LaunchMode = launchMode,
             ExitCode = exitCode,
             NewInGameReports = newReports,
-            ExtraCrashLogPaths = exitCode == 0 ? [] : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
+            ExtraCrashLogPaths = (!enableBugReporting || exitCode == 0) ? [] : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
             Message = exitCode == 0
                 ? $"Exited cleanly ({launchMode})."
                 : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}"
@@ -439,7 +489,8 @@ public sealed class GameLauncherService
         string exeDir,
         string sacredMemcardDir,
         string sacredReportsDir,
-        string sacredSettingsFile)
+        string sacredSettingsFile,
+        bool enableBugReporting)
     {
         string[] userdataDirs = [Path.Combine(exeDir, "userdata"), Path.Combine(releaseDir, "userdata")];
         foreach (string ud in userdataDirs.Distinct(StringComparer.OrdinalIgnoreCase))
@@ -450,10 +501,13 @@ public sealed class GameLauncherService
                 CopyDirectoryIfNewer(localMem, sacredMemcardDir);
             }
 
-            string localRep = Path.Combine(ud, "reports");
-            if (Directory.Exists(localRep) && !IsSymlink(localRep))
+            if (enableBugReporting)
             {
-                CopyDirectoryIfNewer(localRep, sacredReportsDir);
+                string localRep = Path.Combine(ud, "reports");
+                if (Directory.Exists(localRep) && !IsSymlink(localRep))
+                {
+                    CopyDirectoryIfNewer(localRep, sacredReportsDir);
+                }
             }
 
             string localSettings = Path.Combine(ud, "settings.json");
@@ -566,7 +620,7 @@ public sealed class GameLauncherService
         }
     }
 
-    private static List<string> CollectSessionCrashLogs(string releaseDir, string exeDir, DateTime sessionStartUtc)
+    internal static List<string> CollectSessionCrashLogs(string releaseDir, string exeDir, DateTime sessionStartUtc)
     {
         var results = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -648,6 +702,70 @@ public sealed class GameLauncherService
         }
         catch
         {
+        }
+    }
+
+    private const string DisabledWinDxvkSuffix = ".win_dxvk_disabled";
+    private static readonly string[] BundledDxvkDllNames = ["d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"];
+
+    internal static void DisableBundledWindowsDxvkForProton(string exeDir, Action<string>? log = null)
+    {
+        if (string.IsNullOrWhiteSpace(exeDir) || !Directory.Exists(exeDir)) return;
+        foreach (string dllName in BundledDxvkDllNames)
+        {
+            string dllPath = Path.Combine(exeDir, dllName);
+            string disabledPath = dllPath + DisabledWinDxvkSuffix;
+            if (!File.Exists(dllPath) || File.Exists(disabledPath)) continue;
+            try
+            {
+                if (!ContainsAsciiMarker(dllPath, "DXVK"u8) && !ContainsAsciiMarker(dllPath, "dxvk.conf"u8))
+                {
+                    continue;
+                }
+                File.Move(dllPath, disabledPath);
+                log?.Invoke($"[Proton] Temporarily disabled bundled Windows DXVK '{dllName}' so Proton uses its native DXVK.");
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke($"[Proton] Warning: failed to disable bundled Windows DXVK '{dllName}': {ex.Message}");
+            }
+        }
+    }
+
+    internal static void RestoreDisabledWindowsDxvk(string exeDir)
+    {
+        if (string.IsNullOrWhiteSpace(exeDir) || !Directory.Exists(exeDir)) return;
+        foreach (string dllName in BundledDxvkDllNames)
+        {
+            string dllPath = Path.Combine(exeDir, dllName);
+            string disabledPath = dllPath + DisabledWinDxvkSuffix;
+            if (!File.Exists(disabledPath) || File.Exists(dllPath)) continue;
+            try
+            {
+                File.Move(disabledPath, dllPath);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static bool ContainsAsciiMarker(string filePath, ReadOnlySpan<byte> marker)
+    {
+        if (marker.Length == 0) return false;
+        byte[] buffer = new byte[1024 * 1024];
+        int overlap = marker.Length - 1;
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        int carry = 0;
+        while (true)
+        {
+            int read = fs.Read(buffer, carry, buffer.Length - carry);
+            int total = carry + read;
+            if (total < marker.Length) return false;
+            if (buffer.AsSpan(0, total).IndexOf(marker) >= 0) return true;
+            if (read == 0) return false;
+            Buffer.BlockCopy(buffer, total - overlap, buffer, 0, overlap);
+            carry = overlap;
         }
     }
 }

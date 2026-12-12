@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -93,7 +94,8 @@ public sealed class GolemBuildSyncService : IDisposable
             ResolvePlayUpdateManifest,
             ResolvePlayUpdatePackage,
             ValidateIncomingAuth,
-            HandlePairConfirm);
+            HandlePairConfirm,
+            buildRcDeltaZipProvider: (gameId, baseIdx, ct) => BuildRcZipForDownloadAsync(gameId, packProgress: null, ct, baseIdx));
 
         _discovery = new LanDiscoveryService(BuildAnnouncement, buildPeerId);
 
@@ -690,7 +692,14 @@ public sealed class GolemBuildSyncService : IDisposable
         return kind.Equals("hero", StringComparison.OrdinalIgnoreCase) ? hero : cover;
     }
 
-    private async Task<string?> BuildRcZipForDownloadAsync(string gameId, CancellationToken ct)
+    private Task<string?> BuildRcZipForDownloadAsync(string gameId, CancellationToken ct)
+        => BuildRcZipForDownloadAsync(gameId, packProgress: null, ct, baseFileIndex: null);
+
+    private async Task<string?> BuildRcZipForDownloadAsync(
+        string gameId,
+        IProgress<TransferProgress>? packProgress,
+        CancellationToken ct,
+        ReleaseFileIndex? baseFileIndex = null)
     {
         UnifiedGameEntry? entry = FindUnifiedByIdOrTitle(gameId);
         ResolvedProjectRecord? proj = entry?.Project ?? FindProjectByIdOrTitle(gameId);
@@ -725,21 +734,90 @@ public sealed class GolemBuildSyncService : IDisposable
             portVersion: portVer.Version,
             versionNotes: portVer.Notes,
             ct: ct,
-            nativeGameRoot: targets.NativeGameRoot).ConfigureAwait(false);
+            nativeGameRoot: targets.NativeGameRoot,
+            packProgress: packProgress,
+            baseFileIndex: baseFileIndex).ConfigureAwait(false);
 
         return tmpZip;
     }
 
-    private (string Path, string FileName, string Platform, string Sha256)? ResolveRomForDownload(string gameId)
+    private async Task<(string DisplayTitle, long BundleBytes, int FileCount, int TotalFileCount, int DeletedCount, bool IsDelta)>
+        EstimateRcBundleForDownloadAsync(
+            string gameId,
+            ReleaseFileIndex? baseFileIndex,
+            CancellationToken ct)
     {
         UnifiedGameEntry? entry = FindUnifiedByIdOrTitle(gameId);
         ResolvedProjectRecord? proj = entry?.Project ?? FindProjectByIdOrTitle(gameId);
+        if (proj is null && entry is null)
+        {
+            return (gameId, 0, 0, 0, 0, false);
+        }
+
+        string title = proj?.Snapshot.Title ?? entry!.RawTitle;
+        string cleanTitle = GameLibraryService.CleanDisplayTitle(title);
+        string platform = proj?.Snapshot.PlatformId ?? entry!.Platform;
+        string? portDir = proj?.Snapshot.PcPortDir ?? entry?.Snapshot?.PcPortDir;
+        PortTargetDiscovery targets = DiscoverEffectivePortTargets(proj, entry, portDir, platform);
+        (string? cover, string? hero) = ResolveArtworkPaths(entry, proj);
+        (long bytesToPack, int filesToPack, int totalFiles, int deletedFiles, bool isDelta) =
+            await ReleaseBundlePacker.EstimateDeltaBundleAsync(
+                targets,
+                portDir,
+                includeMods: true,
+                coverImagePath: cover,
+                heroImagePath: hero,
+                baseFileIndex: baseFileIndex,
+                ct: ct).ConfigureAwait(false);
+        return (cleanTitle, bytesToPack, filesToPack, totalFiles, deletedFiles, isDelta);
+    }
+
+    private (string DisplayTitle, long BundleBytes, int FileCount) EstimateRcBundleForDownload(string gameId)
+    {
+        UnifiedGameEntry? entry = FindUnifiedByIdOrTitle(gameId);
+        ResolvedProjectRecord? proj = entry?.Project ?? FindProjectByIdOrTitle(gameId);
+        if (proj is null && entry is null)
+        {
+            return (gameId, 0, 0);
+        }
+
+        string title = proj?.Snapshot.Title ?? entry!.RawTitle;
+        string cleanTitle = GameLibraryService.CleanDisplayTitle(title);
+        string platform = proj?.Snapshot.PlatformId ?? entry!.Platform;
+        string? portDir = proj?.Snapshot.PcPortDir ?? entry?.Snapshot?.PcPortDir;
+        PortTargetDiscovery targets = DiscoverEffectivePortTargets(proj, entry, portDir, platform);
+        (string? cover, string? hero) = ResolveArtworkPaths(entry, proj);
+        (long totalBytes, int fileCount) = ReleaseBundlePacker.EstimateBundleBytes(
+            targets,
+            portDir,
+            includeMods: true,
+            coverImagePath: cover,
+            heroImagePath: hero);
+        return (cleanTitle, totalBytes, fileCount);
+    }
+
+    private (string Path, string FileName, string Platform, long SizeBytes)? ResolveRomPathForDownload(string gameId)
+    {
+        UnifiedGameEntry? entry = FindUnifiedByIdOrTitle(gameId);
+        ResolvedProjectRecord? proj = entry?.Project ?? FindProjectByIdOrTitle(gameId);
+        string platform = proj?.Snapshot.PlatformId ?? entry?.Platform ?? "other";
+        bool isNativePc = entry?.IsNativePc == true
+            || string.Equals(platform, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
+        if (isNativePc) return null;
+
         string? romPath = proj?.RomFilePath ?? entry?.Snapshot?.RomFilePath;
         if (string.IsNullOrWhiteSpace(romPath) || !File.Exists(romPath)) return null;
 
-        string platform = proj?.Snapshot.PlatformId ?? entry?.Platform ?? "other";
-        string sha = SyncPathHelper.ComputeSha256(romPath);
-        return (romPath, Path.GetFileName(romPath), platform, sha);
+        return (romPath, Path.GetFileName(romPath), platform, new FileInfo(romPath).Length);
+    }
+
+    private (string Path, string FileName, string Platform, string Sha256)? ResolveRomForDownload(string gameId)
+    {
+        var info = ResolveRomPathForDownload(gameId);
+        if (info is null) return null;
+
+        string sha = SyncPathHelper.ComputeSha256(info.Value.Path);
+        return (info.Value.Path, info.Value.FileName, info.Value.Platform, sha);
     }
 
     internal static PortTargetDiscovery DiscoverEffectivePortTargets(
@@ -1295,90 +1373,198 @@ public sealed class GolemBuildSyncService : IDisposable
         if (kind == "install_game")
         {
             string? zipPath = null;
+            using var statusSendLock = new SemaphoreSlim(1, 1);
+            double lastSentPct = -1.0;
+            long lastSentTicks = 0;
+
+            async Task SendStatusAsync(string phase, string message, double pct, bool force = false)
+            {
+                double clamped = Math.Clamp(pct, 0.0, 100.0);
+                await statusSendLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    long nowTicks = Environment.TickCount64;
+                    if (!force
+                        && Math.Abs(clamped - lastSentPct) < 1.0
+                        && (nowTicks - lastSentTicks) < 300)
+                    {
+                        return;
+                    }
+                    lastSentPct = clamped;
+                    lastSentTicks = nowTicks;
+                    await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                    {
+                        RequestId = req.RequestId,
+                        GameId = req.GameId,
+                        Phase = phase,
+                        Message = message,
+                        Percentage = clamped
+                    }, ct, peerToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    statusSendLock.Release();
+                }
+            }
+
+            void PostStatusThrottled(string message, double pct, bool force = false)
+            {
+                _ = SendStatusAsync("working", message, pct, force);
+            }
+
             try
             {
-                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
-                {
-                    RequestId = req.RequestId,
-                    GameId = req.GameId,
-                    Phase = "working",
-                    Message = "Preparing download on PC...",
-                    Percentage = 5
-                }, ct, peerToken).ConfigureAwait(false);
+                await SendStatusAsync("working", $"Checking installed files on handheld...", 0.5, force: true).ConfigureAwait(false);
+                (ReleaseFileIndex? remoteIndex, string indexReason) = await _client.GetRemoteGameFileIndexDetailedAsync(
+                    peer.HostIp,
+                    peer.HttpPort,
+                    req.GameId,
+                    ct,
+                    peerToken).ConfigureAwait(false);
 
-                var rom = ResolveRomForDownload(req.GameId);
-                double rcStart = 5.0;
-                double rcSpan = 90.0;
-                if (rom is not null && File.Exists(rom.Value.Path))
+                (string displayTitle, long bundleBytes, int fileCount, int totalFileCount, int deletedCount, bool isDelta) =
+                    await EstimateRcBundleForDownloadAsync(req.GameId, remoteIndex, ct).ConfigureAwait(false);
+                if (!isDelta)
                 {
-                    rcStart = 45.0;
-                    rcSpan = 50.0;
-                    int lastReported = -1;
-                    var romProg = new Progress<TransferProgress>(p =>
+                    ActivityLog?.Invoke($"Full transfer for {displayTitle} (delta index unavailable: {indexReason})");
+                }
+                await SendStatusAsync("working", $"Sizing {displayTitle} on PC...", 1.0, force: true).ConfigureAwait(false);
+
+                var romInfo = ResolveRomPathForDownload(req.GameId);
+                long romBytesToSend = 0;
+                string? precomputedRomSha = null;
+                if (romInfo is not null)
+                {
+                    PostStatusThrottled($"Checking ROM '{romInfo.Value.FileName}' on handheld...", 1.5, force: true);
+                    (bool romExists, string sha, long romSize) = await _client.CheckRomExistsAsync(
+                        peer.HostIp,
+                        peer.HttpPort,
+                        romInfo.Value.Path,
+                        romInfo.Value.Platform,
+                        req.GameId,
+                        ct: ct,
+                        authToken: peerToken).ConfigureAwait(false);
+                    precomputedRomSha = sha;
+                    if (!romExists)
                     {
-                        int pctInt = (int)p.Percentage;
-                        if (pctInt != lastReported && (pctInt % 5 == 0 || pctInt >= 99))
-                        {
-                            lastReported = pctInt;
-                            _ = _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
-                            {
-                                RequestId = req.RequestId,
-                                GameId = req.GameId,
-                                Phase = "working",
-                                Message = $"{p.Operation} ({p.Percentage:0}%)",
-                                Percentage = 5.0 + (p.Percentage / 100.0) * 40.0
-                            }, ct, peerToken);
-                        }
-                    });
-                    await _client.PushRomAsync(peer.HostIp, peer.HttpPort, rom.Value.Path, rom.Value.Platform, romProg, req.GameId, ct, peerToken).ConfigureAwait(false);
+                        romBytesToSend = romSize;
+                    }
                 }
 
-                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
-                {
-                    RequestId = req.RequestId,
-                    GameId = req.GameId,
-                    Phase = "working",
-                    Message = "Packing PC port on PC...",
-                    Percentage = rcStart
-                }, ct, peerToken).ConfigureAwait(false);
+                TransferPhaseBudget budget = TransferPhaseBudget.Compute(romBytesToSend, bundleBytes);
+                long totalMoveBytes = romBytesToSend + bundleBytes;
+                string prepMsg = isDelta
+                    ? $"Prepared delta for {displayTitle} ({SyncPathHelper.FormatBytes(totalMoveBytes)}, {fileCount}/{totalFileCount} changed"
+                      + (deletedCount > 0 ? $", {deletedCount} removed)..." : ")...")
+                    : totalMoveBytes > 0
+                        ? $"Prepared {displayTitle} ({SyncPathHelper.FormatBytes(totalMoveBytes)} across {fileCount} files)..."
+                        : $"Prepared {displayTitle}...";
+                await SendStatusAsync("working", prepMsg, budget.CheckEnd, force: true).ConfigureAwait(false);
 
-                zipPath = await BuildRcZipForDownloadAsync(req.GameId, ct).ConfigureAwait(false);
+                if (romInfo is not null && romBytesToSend > 0)
+                {
+                    var romProg = new Progress<TransferProgress>(p =>
+                    {
+                        double overall = budget.MapRom(p.Percentage);
+                        string msg = p.TotalBytes > 0
+                            ? $"Sending ROM ({SyncPathHelper.FormatBytes(p.BytesTransferred)} / {SyncPathHelper.FormatBytes(p.TotalBytes)})"
+                            : $"Sending ROM ({p.Percentage:0}%)";
+                        PostStatusThrottled(msg, overall, force: p.Percentage >= 99.5);
+                    });
+                    await _client.PushRomAsync(
+                        peer.HostIp,
+                        peer.HttpPort,
+                        romInfo.Value.Path,
+                        romInfo.Value.Platform,
+                        romProg,
+                        req.GameId,
+                        ct,
+                        peerToken,
+                        precomputedSha256: precomputedRomSha,
+                        skipExistsCheck: true).ConfigureAwait(false);
+                }
+
+                string packLabel = isDelta ? $"Packing delta for {displayTitle}" : $"Packing {displayTitle}";
+                await SendStatusAsync(
+                    "working",
+                    bundleBytes > 0
+                        ? $"{packLabel} (0 B / {SyncPathHelper.FormatBytes(bundleBytes)})..."
+                        : $"{packLabel}...",
+                    budget.PackStart,
+                    force: true).ConfigureAwait(false);
+
+                var packProg = new Progress<TransferProgress>(p =>
+                {
+                    double overall = budget.MapPack(p.Percentage);
+                    string msg = p.TotalBytes > 0
+                        ? $"{packLabel} ({SyncPathHelper.FormatBytes(p.BytesTransferred)} / {SyncPathHelper.FormatBytes(p.TotalBytes)})"
+                        : $"{packLabel} ({p.Percentage:0}%)";
+                    PostStatusThrottled(msg, overall, force: p.Percentage >= 99.5);
+                });
+
+                zipPath = await BuildRcZipForDownloadAsync(req.GameId, packProg, ct, remoteIndex).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
                 {
                     throw new InvalidOperationException($"No build bundle found for '{req.GameId}'.");
                 }
 
-                int lastRcPct = -1;
+                long zipSizeBytes = new FileInfo(zipPath).Length;
+                string sendLabel = isDelta ? $"Sending delta for {displayTitle}" : $"Sending {displayTitle}";
+                await SendStatusAsync(
+                    "working",
+                    $"{sendLabel} (0 B / {SyncPathHelper.FormatBytes(zipSizeBytes)})",
+                    budget.SendStart,
+                    force: true).ConfigureAwait(false);
+
+                bool installMsgSent = false;
                 var rcProg = new Progress<TransferProgress>(p =>
                 {
-                    int pctInt = (int)p.Percentage;
-                    if (pctInt != lastRcPct && (pctInt % 5 == 0 || pctInt >= 99))
+                    if (p.Percentage >= 99.5)
                     {
-                        lastRcPct = pctInt;
-                        _ = _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                        if (!installMsgSent)
                         {
-                            RequestId = req.RequestId,
-                            GameId = req.GameId,
-                            Phase = "working",
-                            Message = $"Sending PC port ({p.Percentage:0}%)",
-                            Percentage = rcStart + (p.Percentage / 100.0) * rcSpan
-                        }, ct, peerToken);
+                            installMsgSent = true;
+                            PostStatusThrottled($"Installing {displayTitle} on handheld...", budget.InstallStart, force: true);
+                        }
+                        return;
                     }
+                    double overall = budget.MapSend(p.Percentage);
+                    string msg = p.TotalBytes > 0
+                        ? $"{sendLabel} ({SyncPathHelper.FormatBytes(p.BytesTransferred)} / {SyncPathHelper.FormatBytes(p.TotalBytes)})"
+                        : $"{sendLabel} ({p.Percentage:0}%)";
+                    PostStatusThrottled(msg, overall);
                 });
-                ReleaseManifest? pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, ct, peerToken).ConfigureAwait(false);
+                ReleaseManifest? pushed;
+                try
+                {
+                    pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, ct, peerToken).ConfigureAwait(false);
+                }
+                catch (HttpRequestException ex) when (isDelta && ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
+                {
+                    try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                    zipPath = null;
+                    isDelta = false;
+                    packLabel = $"Packing full {displayTitle}";
+                    sendLabel = $"Sending full {displayTitle}";
+                    await SendStatusAsync("working", $"Delta mismatch — packing full build for {displayTitle}...", budget.PackStart, force: true).ConfigureAwait(false);
+                    zipPath = await BuildRcZipForDownloadAsync(req.GameId, packProg, ct, baseFileIndex: null).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+                    {
+                        throw new InvalidOperationException($"No build bundle found for '{req.GameId}'.");
+                    }
+                    installMsgSent = false;
+                    pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, ct, peerToken).ConfigureAwait(false);
+                }
                 string sentTitle = GameLibraryService.CleanDisplayTitle(pushed?.GameTitle ?? req.GameId);
                 string sentVer = pushed?.Version ?? "";
                 ActivityLog?.Invoke(string.IsNullOrWhiteSpace(sentVer) ? $"Sent {sentTitle}" : $"Sent {sentTitle} ({sentVer})");
                 DeviceGamesChanged?.Invoke(req.GameId);
 
-                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
-                {
-                    RequestId = req.RequestId,
-                    GameId = req.GameId,
-                    Phase = "completed",
-                    Message = $"Installed {pushed?.GameTitle ?? req.GameId} {pushed?.Version ?? ""}".Trim(),
-                    Percentage = 100
-                }, ct, peerToken).ConfigureAwait(false);
+                await SendStatusAsync(
+                    "completed",
+                    $"Installed {pushed?.GameTitle ?? req.GameId} {pushed?.Version ?? ""}".Trim(),
+                    100.0,
+                    force: true).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

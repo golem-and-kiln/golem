@@ -76,6 +76,27 @@ public sealed class ReleaseManifest
     public List<string> ExtraArgs { get; set; } = [];
     public List<ControlBindingEntry>? DefaultControls { get; set; }
     public GameMetadataPayload? Metadata { get; set; }
+    public bool IsDelta { get; set; }
+    public string? BaseVersion { get; set; }
+    public List<string>? DeletedFiles { get; set; }
+    public int TotalFileCount { get; set; }
+    public int ChangedFileCount { get; set; }
+}
+
+public sealed class ReleaseFileEntry
+{
+    public string Path { get; set; } = "";
+    public long SizeBytes { get; set; }
+    public string Sha256 { get; set; } = "";
+}
+
+public sealed class ReleaseFileIndex
+{
+    public string GameId { get; set; } = "";
+    public string Version { get; set; } = "";
+    public string? PortVersion { get; set; }
+    public string GeneratedAtUtc { get; set; } = "";
+    public List<ReleaseFileEntry> Files { get; set; } = [];
 }
 
 public sealed class GameMetadataPayload

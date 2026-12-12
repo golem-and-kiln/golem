@@ -250,6 +250,10 @@ public partial class MainWindow : Window
                 }
                 UpdatePeersUi();
                 UpdateLanStatusBadge();
+                if (_activePage == PageDetail && IsDevMode)
+                {
+                    UpdateDevModeUi();
+                }
                 if (HasActiveDevPcConnection)
                 {
                     _ = SyncMissingArtAndMetaFromBuildAsync();
@@ -616,6 +620,7 @@ public partial class MainWindow : Window
         UpdatePeersUi();
         StartRomsFolderWatcher();
         _ = ReappraiseRomsAsync();
+        _ = RecoverUncleanLaunchSessionAsync();
         _ = SyncMissingArtAndMetaFromBuildAsync();
         _ = LoadCatalogAsync();
 
@@ -1257,14 +1262,9 @@ public partial class MainWindow : Window
         string platLabel = !string.IsNullOrWhiteSpace(meta?.PlatformLabel)
             ? meta.PlatformLabel!
             : _selectedGame.Platform.ToUpperInvariant();
-        string romDesc = string.Equals(_selectedGame.Platform, "pc", StringComparison.OrdinalIgnoreCase)
-            ? "None (Native PC)"
-            : !string.IsNullOrWhiteSpace(_selectedGame.ResolvedRomPath)
-                ? $"{Path.GetFileName(_selectedGame.ResolvedRomPath)} (Ready)"
-                : !string.IsNullOrWhiteSpace(_selectedGame.RomFileName)
-                    ? $"{_selectedGame.RomFileName} (Missing — drop into ROMs folder)"
-                    : "Missing — drop into ROMs folder (Settings → General)";
-        InfoPlatformRomText.Text = $"{platLabel} · {romDesc}";
+        InfoPlatformRomText.Text = platLabel;
+
+        RenderDetailYouBring(_selectedGame);
 
         InfoModsText.Text = _selectedGame.ModCount > 0
             ? $"{_selectedGame.ModCount} mod(s): {string.Join(", ", _selectedGame.ModFolders)}"
@@ -1280,6 +1280,110 @@ public partial class MainWindow : Window
         {
             InfoNotesText.Text = meta!.Notes!;
         }
+    }
+
+    private void RenderDetailYouBring(InstalledGameState game)
+    {
+        if (InfoYouBringCard is null) return;
+
+        string platform = (game.Platform ?? "").Trim().ToLowerInvariant();
+        CatalogGameItem? catMatch = FindCatalogMatch(game);
+        string? expectedRomFileName = !string.IsNullOrWhiteSpace(game.RomFileName)
+            ? game.RomFileName
+            : (!string.IsNullOrWhiteSpace(game.Manifest?.RomFileName)
+                ? game.Manifest!.RomFileName
+                : catMatch?.RomFileName);
+
+        bool requiresRom = !string.Equals(platform, "pc", StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrWhiteSpace(expectedRomFileName);
+
+        _pairedRomByGameId.TryGetValue(game.GameId, out RomPairingResult? paired);
+        string? matchedPath = !string.IsNullOrWhiteSpace(game.ResolvedRomPath)
+            ? game.ResolvedRomPath
+            : paired?.Rom.FullPath;
+        bool isReady = !string.IsNullOrWhiteSpace(matchedPath);
+
+        if (!requiresRom)
+        {
+            InfoYouBringStatusText.Text = "NONE NEEDED";
+            InfoYouBringStatusText.Foreground = Brush.Parse("#86EFAC");
+            InfoYouBringStatusBadge.Background = Brush.Parse("#132A1F");
+            InfoYouBringStatusBadge.BorderBrush = Brush.Parse("#16A34A");
+            InfoYouBringPrimaryText.Text = "No retail ROM or disc image required.";
+            InfoYouBringDetailText.Text = "This is a native PC port — ready to launch straight from Golem Play.";
+            InfoYouBringActionsPanel.IsVisible = false;
+            return;
+        }
+
+        InfoYouBringPrimaryText.Text = BuildYouBringRequirementText(platform, game.GameId, expectedRomFileName);
+        InfoYouBringActionsPanel.IsVisible = true;
+        InfoYouBringOpenRomsBtn.IsVisible = true;
+
+        if (isReady)
+        {
+            InfoYouBringStatusText.Text = "READY";
+            InfoYouBringStatusText.Foreground = Brush.Parse("#86EFAC");
+            InfoYouBringStatusBadge.Background = Brush.Parse("#132A1F");
+            InfoYouBringStatusBadge.BorderBrush = Brush.Parse("#16A34A");
+
+            string matchedName = Path.GetFileName(matchedPath!);
+            string reasonSuffix = paired is not null && !string.IsNullOrWhiteSpace(paired.MatchReason)
+                ? $" ({paired.MatchReason})"
+                : "";
+            InfoYouBringDetailText.Text = $"Matched in ROMs folder: {matchedName}{reasonSuffix}. Read-only — nothing is copied or extracted.";
+
+            InfoYouBringRescanBtn.IsVisible = false;
+            InfoYouBringOpenRomsBtn.Classes.Set("primaryPillBtn", false);
+            InfoYouBringOpenRomsBtn.Classes.Set("secondaryPillBtn", true);
+        }
+        else
+        {
+            InfoYouBringStatusText.Text = "NEEDED";
+            InfoYouBringStatusText.Foreground = Brush.Parse("#FCD34D");
+            InfoYouBringStatusBadge.Background = Brush.Parse("#2A1E0E");
+            InfoYouBringStatusBadge.BorderBrush = Brush.Parse("#D97706");
+
+            string romsHint = Path.Combine("GolemPlayData", "ROMs") + Path.DirectorySeparatorChar;
+            InfoYouBringDetailText.Text = $"Drop your legally owned copy into {romsHint} — Golem Play appraises it read-only and pairs it automatically (nothing is dumped or extracted).";
+
+            InfoYouBringRescanBtn.IsVisible = true;
+            InfoYouBringOpenRomsBtn.Classes.Set("secondaryPillBtn", false);
+            InfoYouBringOpenRomsBtn.Classes.Set("primaryPillBtn", true);
+        }
+    }
+
+    private static string BuildYouBringRequirementText(string platform, string gameId, string? expectedRomFileName)
+    {
+        var (n64Prefixes, discSerials) = RomAppraisalService.GetKnownIdentifiersForGame(gameId);
+
+        string baseText = platform switch
+        {
+            "n64" => "Your retail Nintendo 64 ROM (.z64, .v64, or .n64)",
+            "ps1" => "Your retail PlayStation 1 disc image (.cue/.bin, .chd, .iso, or .img)",
+            "ps2" => "Your retail PlayStation 2 disc image (.iso or .chd)",
+            "pc" => !string.IsNullOrWhiteSpace(expectedRomFileName)
+                ? $"Your retail file: {Path.GetFileName(expectedRomFileName)}"
+                : "Your retail PC game files",
+            _ => "Your retail game ROM or disc image"
+        };
+
+        var parts = new List<string> { baseText };
+        if (string.Equals(platform, "n64", StringComparison.OrdinalIgnoreCase) && n64Prefixes.Count > 0)
+        {
+            parts.Add($"Cart ID {string.Join("/", n64Prefixes.Select(p => p + "*"))}");
+        }
+        else if (platform is "ps1" or "ps2" && discSerials.Count > 0)
+        {
+            parts.Add($"Serials: {string.Join(", ", discSerials)}");
+        }
+
+        if (!string.Equals(platform, "pc", StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(expectedRomFileName))
+        {
+            parts.Add($"Expected: {Path.GetFileName(expectedRomFileName)}");
+        }
+
+        return string.Join(" · ", parts);
     }
 
     private void RenderDetailControls()
@@ -2865,24 +2969,41 @@ public partial class MainWindow : Window
             string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
             double dlStart = needsRom ? 45.0 : 0.0;
             double dlSpan = needsRom ? 40.0 : 85.0;
+            using var dlTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+            ReleaseFileIndex? baseIndex = await _storage.GetInstalledFileIndexAsync(item.GameId, dlTimeoutCts.Token);
+            string dlVerb = baseIndex is not null ? "Downloading update for" : "Downloading";
+
             var rcProgress = new Progress<TransferProgress>(p =>
             {
                 double localPct = dlStart + (p.Percentage / 100.0) * dlSpan;
                 TransferProgressBar.Value = localPct;
-                UpdateProgressOverlayState($"Downloading {item.DisplayTitle} {verDisp} ({p.Percentage:0}%)...", ToOverallPct(localPct));
-                SetStatus($"Downloading {item.DisplayTitle} {verDisp} ({p.Percentage:0}%)");
+                UpdateProgressOverlayState($"{dlVerb} {item.DisplayTitle} {verDisp} ({p.Percentage:0}%)...", ToOverallPct(localPct));
+                SetStatus($"{dlVerb} {item.DisplayTitle} {verDisp} ({p.Percentage:0}%)");
             });
 
-            UpdateProgressOverlayState($"Downloading {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
-            SetStatus($"Downloading {item.DisplayTitle} {verDisp}...");
-            using var dlTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token);
+            UpdateProgressOverlayState($"{dlVerb} {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
+            SetStatus($"{dlVerb} {item.DisplayTitle} {verDisp}...");
+            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token, baseFileIndex: baseIndex);
 
-            UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
-            SetStatus($"Extracting {item.DisplayTitle} ({verDisp})...");
-            await using (var rcStream = File.OpenRead(tmpZip))
+            UpdateProgressOverlayState($"Applying {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
+            SetStatus($"Applying {item.DisplayTitle} ({verDisp})...");
+            try
             {
-                await _storage.ReceiveReleaseZipAsync(rcStream);
+                await using var rcStream = File.OpenRead(tmpZip);
+                await _storage.ReceiveReleaseZipAsync(rcStream, dlTimeoutCts.Token);
+            }
+            catch (InvalidDataException) when (baseIndex is not null)
+            {
+                try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                dlVerb = "Downloading full";
+                UpdateProgressOverlayState($"Delta mismatch — downloading full {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
+                SetStatus($"Delta mismatch — downloading full {item.DisplayTitle} ({verDisp})...");
+                await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token, baseFileIndex: null);
+
+                UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
+                SetStatus($"Extracting {item.DisplayTitle} ({verDisp})...");
+                await using var fullStream = File.OpenRead(tmpZip);
+                await _storage.ReceiveReleaseZipAsync(fullStream, dlTimeoutCts.Token);
             }
 
             UpdateProgressOverlayState($"Installed {item.DisplayTitle} ({verDisp}).", ToOverallPct(100));
@@ -3442,13 +3563,15 @@ public partial class MainWindow : Window
             await TryAutoPullPrimarySavesBeforeLaunchAsync(launchedGame);
         }
 
+        bool bugReportingEnabled = IsBugReportingEnabledForLaunch;
         try
         {
             LaunchResult res = await _launcher.LaunchGameAsync(
                 launchedGame,
                 forceProton,
                 _storage.Settings.DeveloperMode,
-                msg => Dispatcher.UIThread.Post(() => SetStatus(msg)));
+                msg => Dispatcher.UIThread.Post(() => SetStatus(msg)),
+                enableBugReporting: bugReportingEnabled);
 
             SetStatus(res.Message);
             RefreshLibrary();
@@ -3459,7 +3582,7 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (res.NewInGameReports.Count > 0)
+            if (bugReportingEnabled && res.NewInGameReports.Count > 0)
             {
                 if (CanReachAnyBuildPeer())
                 {
@@ -3495,7 +3618,7 @@ public partial class MainWindow : Window
             if (!res.Success)
             {
                 string failureSummary = res.Message;
-                if (!res.NeedsProtonDownload && res.ProcessAttempted)
+                if (bugReportingEnabled && !res.NeedsProtonDownload && res.ProcessAttempted)
                 {
                     string autoReportStatus = await ReportLaunchFailureAsync(
                         launchedGame,
@@ -3526,12 +3649,14 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             SetStatus($"Launch error: {ex.Message}");
-            string autoReportStatus = await ReportLaunchFailureAsync(
-                launchedGame,
-                "unknown",
-                -1,
-                ex.Message,
-                null);
+            string autoReportStatus = bugReportingEnabled
+                ? await ReportLaunchFailureAsync(
+                    launchedGame,
+                    "unknown",
+                    -1,
+                    ex.Message,
+                    null)
+                : "";
             string summary = string.IsNullOrWhiteSpace(autoReportStatus)
                 ? ex.Message
                 : $"{ex.Message}\n\n{autoReportStatus}";
@@ -3972,8 +4097,58 @@ public partial class MainWindow : Window
 
     private bool CanReachAnyBuildPeer()
     {
+        if (!IsDevMode) return false;
+        if (IsWiredMode)
+        {
+            return IsWiredLinkConfigured && IsWiredConnected;
+        }
         if (ResolveBuildTarget() is not null || IsLatchedToBuild) return true;
-        return _discovery?.GetPeers().Any(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)) == true;
+        return _discovery?.GetPeers().Any(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase) && !p.IsDirectWired) == true;
+    }
+
+    private bool IsBugReportingEnabledForLaunch => IsDevMode && (HasActiveDevPcConnection || CanReachAnyBuildPeer());
+
+    private async Task RecoverUncleanLaunchSessionAsync()
+    {
+        try
+        {
+            ActiveLaunchSessionRecord? rec = BugBundlePacker.ReadActiveLaunchSession(_storage);
+            if (rec is null) return;
+            BugBundlePacker.ClearActiveLaunchSession(_storage);
+            if (!IsBugReportingEnabledForLaunch) return;
+
+            DateTime startedUtc = DateTime.TryParse(rec.StartedUtc, out DateTime parsed)
+                ? parsed.ToUniversalTime()
+                : DateTime.UtcNow.AddMinutes(-15);
+
+            InstalledGameState game = _games.FirstOrDefault(g =>
+                string.Equals(g.GameId, rec.GameId, StringComparison.OrdinalIgnoreCase))
+                ?? new InstalledGameState
+                {
+                    GameId = rec.GameId,
+                    GameTitle = rec.GameTitle,
+                    Platform = rec.Platform,
+                    ActiveVersion = rec.ActiveVersion,
+                    LastLaunchMode = rec.LaunchMode
+                };
+
+            List<string> logs = GameLauncherService.CollectSessionCrashLogs(rec.ReleaseDir, rec.ExeDir, startedUtc);
+            string summary = "[AUTO HANG / FORCE-QUIT REPORT] Previous session did not exit cleanly (game hung or was force-quit).";
+            string crashZip = await BugBundlePacker.CreateLaunchFailureBugBundleAsync(
+                _storage,
+                game,
+                string.IsNullOrWhiteSpace(rec.LaunchMode) ? "unknown" : rec.LaunchMode,
+                -9,
+                summary,
+                logs);
+
+            BugBundlePacker.EnqueuePendingBugReport(_storage, rec.GameId, rec.GameTitle, crashZip);
+            SetStatus($"Recovered crash/hang report from previous {rec.GameTitle} session.");
+            await TryFlushPendingBugReportsAsync();
+        }
+        catch
+        {
+        }
     }
 
     private async Task<string> ReportLaunchFailureAsync(
@@ -3983,6 +4158,7 @@ public partial class MainWindow : Window
         string failureSummary,
         IEnumerable<string>? extraLogPaths)
     {
+        if (!IsBugReportingEnabledForLaunch) return "";
         try
         {
             string crashZip = await BugBundlePacker.CreateLaunchFailureBugBundleAsync(
@@ -4013,7 +4189,7 @@ public partial class MainWindow : Window
 
     private async Task TryFlushPendingBugReportsAsync()
     {
-        if (_shuttingDown || !CanReachAnyBuildPeer()) return;
+        if (_shuttingDown || !IsBugReportingEnabledForLaunch || !CanReachAnyBuildPeer()) return;
         if (!await _pendingBugFlushLock.WaitAsync(0)) return;
         try
         {
@@ -4103,9 +4279,9 @@ public partial class MainWindow : Window
     private async void OnSendBugBundleClicked(object? sender, RoutedEventArgs e)
     {
         if (_selectedGame is null) return;
-        if (!CanReachAnyBuildPeer())
+        if (!IsBugReportingEnabledForLaunch || !CanReachAnyBuildPeer())
         {
-            SetStatus("No Golem Build PC found on LAN. Enter PC IP in Settings.");
+            SetStatus("Connect to Golem Build (Wireless or Wired) in Developer Mode to send bug bundles.");
             return;
         }
 
@@ -4332,6 +4508,7 @@ public partial class MainWindow : Window
     private async void OnRescanRomsClicked(object? sender, RoutedEventArgs e)
     {
         if (ScanRomsFolderBtn is not null) ScanRomsFolderBtn.IsEnabled = false;
+        if (InfoYouBringRescanBtn is not null) InfoYouBringRescanBtn.IsEnabled = false;
         try
         {
             await ReappraiseRomsAsync(forceRefreshUi: true);
@@ -4340,6 +4517,7 @@ public partial class MainWindow : Window
         finally
         {
             if (ScanRomsFolderBtn is not null) ScanRomsFolderBtn.IsEnabled = true;
+            if (InfoYouBringRescanBtn is not null) InfoYouBringRescanBtn.IsEnabled = true;
         }
     }
 
@@ -4524,6 +4702,10 @@ public partial class MainWindow : Window
         DetailDevPanel.IsVisible = on && _selectedGame is not null && _activePage == PageDetail;
         if (DetailDevPanel.IsVisible && _selectedGame is not null)
         {
+            bool canReport = IsBugReportingEnabledForLaunch;
+            SendBugBundleBtn.IsVisible = canReport;
+            DevNoteBox.IsVisible = canReport;
+            DevIncludeMemcardBox.IsVisible = canReport;
             DevLastRunText.Text = _selectedGame.LastExitCode.HasValue
                 ? $"Last run: {_selectedGame.LastLaunchMode} · ExitCode={_selectedGame.LastExitCode} ({_selectedGame.LastLaunchUtc})"
                 : "Last run: none recorded yet";
@@ -6624,6 +6806,64 @@ public partial class MainWindow : Window
                 $"DetailHeroActionsPanel must be aligned Right/Bottom, got {DetailHeroActionsPanel.HorizontalAlignment}/{DetailHeroActionsPanel.VerticalAlignment}");
             Assert(DetailHeroActionsPanel.Children.IndexOf(UpdateGameBtn) < DetailHeroActionsPanel.Children.IndexOf(PlayPrimaryBtn),
                 "UpdateGameBtn must precede PlayPrimaryBtn in DetailHeroActionsPanel");
+
+            // Verify Detail Info YOU BRING states (NEEDED / READY / NONE NEEDED)
+            string origGamePlatform = _selectedGame!.Platform;
+            string? origGameRomFileName = _selectedGame.RomFileName;
+            string? origGameResolvedRomPath = _selectedGame.ResolvedRomPath;
+            string? origManifestRomFileName = _selectedGame.Manifest?.RomFileName;
+            try
+            {
+                Assert(InfoYouBringCard.IsVisible, "InfoYouBringCard must be visible in Detail Info section");
+
+                // 1) Missing console ROM -> NEEDED
+                _selectedGame.Platform = "n64";
+                _selectedGame.RomFileName = null;
+                _selectedGame.ResolvedRomPath = null;
+                if (_selectedGame.Manifest is not null) _selectedGame.Manifest.RomFileName = null;
+                RenderDetailInfo();
+                UpdateLayout();
+                Assert(string.Equals(InfoYouBringStatusText.Text, "NEEDED", StringComparison.Ordinal),
+                    $"Expected YOU BRING status NEEDED for missing N64 ROM, got '{InfoYouBringStatusText.Text}'");
+                Assert(InfoYouBringPrimaryText.Text?.Contains("Nintendo 64 ROM", StringComparison.Ordinal) ?? false,
+                    $"Expected Nintendo 64 ROM requirement text, got '{InfoYouBringPrimaryText.Text}'");
+                Assert(InfoYouBringActionsPanel.IsVisible && InfoYouBringRescanBtn.IsVisible && InfoYouBringOpenRomsBtn.IsVisible,
+                    "NEEDED state must show Rescan and Open ROMs Folder actions");
+
+                // 2) Ready console ROM -> READY
+                _selectedGame.ResolvedRomPath = @"C:\fake\Body Harvest (USA).z64";
+                RenderDetailInfo();
+                UpdateLayout();
+                Assert(string.Equals(InfoYouBringStatusText.Text, "READY", StringComparison.Ordinal),
+                    $"Expected YOU BRING status READY for matched ROM, got '{InfoYouBringStatusText.Text}'");
+                Assert(InfoYouBringDetailText.Text?.Contains("Body Harvest (USA).z64", StringComparison.Ordinal) ?? false,
+                    $"Expected matched filename in READY detail text, got '{InfoYouBringDetailText.Text}'");
+                Assert(InfoYouBringActionsPanel.IsVisible && !InfoYouBringRescanBtn.IsVisible && InfoYouBringOpenRomsBtn.IsVisible,
+                    "READY state must hide Rescan and keep Open ROMs Folder visible");
+
+                // 3) Native PC port -> NONE NEEDED
+                _selectedGame.Platform = "pc";
+                _selectedGame.RomFileName = null;
+                _selectedGame.ResolvedRomPath = null;
+                if (_selectedGame.Manifest is not null) _selectedGame.Manifest.RomFileName = null;
+                RenderDetailInfo();
+                UpdateLayout();
+                Assert(string.Equals(InfoYouBringStatusText.Text, "NONE NEEDED", StringComparison.Ordinal),
+                    $"Expected YOU BRING status NONE NEEDED for native PC port, got '{InfoYouBringStatusText.Text}'");
+                Assert(!InfoYouBringActionsPanel.IsVisible,
+                    "NONE NEEDED state must hide ROM folder action buttons");
+
+                Console.WriteLine("[self-test] Detail Info YOU BRING states (NEEDED / READY / NONE NEEDED) (OK)");
+            }
+            finally
+            {
+                _selectedGame.Platform = origGamePlatform;
+                _selectedGame.RomFileName = origGameRomFileName;
+                _selectedGame.ResolvedRomPath = origGameResolvedRomPath;
+                if (_selectedGame.Manifest is not null) _selectedGame.Manifest.RomFileName = origManifestRomFileName;
+                RenderDetailInfo();
+                UpdateLayout();
+            }
 
             CatalogGameItem? selftestCat = FindCatalogMatch(_selectedGame!);
             Assert(selftestCat is not null, "selftest_game_02 catalog item must exist");

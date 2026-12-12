@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 using Avalonia;
 using Avalonia.Collections;
@@ -1049,13 +1050,29 @@ public partial class HandheldWorkspaceView : UserControl
             PortTargetDiscovery targets = GolemBuildSyncService.DiscoverEffectivePortTargets(proj, unified, portDir, proj.Snapshot.PlatformId);
             PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
             string version = PortVersionService.FormatDisplay(portVer.Version);
-            StatusText.Text = $"Packing {cleanTitle} ({version})...";
-            AppendLog($"Packing {cleanTitle} ({version})...");
+            StatusText.Text = $"Checking installed files for {cleanTitle}...";
+            (ReleaseFileIndex? remoteIndex, string indexReason) = await _syncService.Client.GetRemoteGameFileIndexDetailedAsync(
+                target.Value.Host,
+                target.Value.Port,
+                gameId,
+                authToken: target.Value.AuthToken);
+
+            if (remoteIndex is null)
+            {
+                AppendLog($"Full transfer for {cleanTitle} (delta index unavailable: {indexReason})");
+            }
+
+            StatusText.Text = remoteIndex is not null
+                ? $"Packing delta for {cleanTitle} ({version})..."
+                : $"Packing {cleanTitle} ({version})...";
+            AppendLog(remoteIndex is not null
+                ? $"Packing delta for {cleanTitle} ({version})..."
+                : $"Packing {cleanTitle} ({version})...");
 
             GameMetadataPayload? meta = _syncService.BuildMetadataPayload(unified, proj);
             (string? coverPath, string? heroPath) = _syncService.ResolveArtworkPaths(unified, proj);
 
-            await ReleaseBundlePacker.PackRcBundleAsync(
+            (_, ReleaseManifest packedManifest) = await ReleaseBundlePacker.PackRcBundleAsync(
                 proj.Snapshot.Title,
                 proj.Snapshot.PlatformId,
                 portDir,
@@ -1070,7 +1087,16 @@ public partial class HandheldWorkspaceView : UserControl
                 nativeExePath: targets.WindowsExePath,
                 portVersion: portVer.Version,
                 versionNotes: portVer.Notes,
-                nativeGameRoot: targets.NativeGameRoot);
+                nativeGameRoot: targets.NativeGameRoot,
+                baseFileIndex: remoteIndex);
+
+            long zipLen = File.Exists(tmpZip) ? new FileInfo(tmpZip).Length : 0;
+            if (packedManifest.IsDelta)
+            {
+                string deltaInfo = $"Sending delta for {cleanTitle} ({packedManifest.ChangedFileCount}/{packedManifest.TotalFileCount} files, {SyncPathHelper.FormatBytes(zipLen)})...";
+                StatusText.Text = deltaInfo;
+                AppendLog(deltaInfo);
+            }
 
             var progress = new Progress<TransferProgress>(p =>
             {
@@ -1078,7 +1104,35 @@ public partial class HandheldWorkspaceView : UserControl
                 StatusText.Text = $"{p.Operation}: {p.FileName} ({p.Percentage:0.0}%)";
             });
 
-            ReleaseManifest? installed = await _syncService.Client.PushReleaseAsync(target.Value.Host, target.Value.Port, tmpZip, progress, authToken: target.Value.AuthToken);
+            ReleaseManifest? installed;
+            try
+            {
+                installed = await _syncService.Client.PushReleaseAsync(target.Value.Host, target.Value.Port, tmpZip, progress, authToken: target.Value.AuthToken);
+            }
+            catch (HttpRequestException ex) when (packedManifest.IsDelta && ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
+            {
+                StatusText.Text = $"Delta mismatch for {cleanTitle} — packing full build ({version})...";
+                AppendLog($"Delta mismatch for {cleanTitle} — falling back to full build.");
+                try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+                await ReleaseBundlePacker.PackRcBundleAsync(
+                    proj.Snapshot.Title,
+                    proj.Snapshot.PlatformId,
+                    portDir,
+                    proj.RomFilePath,
+                    version,
+                    _syncService.GetDeviceAlias(),
+                    tmpZip,
+                    includeMods: true,
+                    metadata: meta,
+                    coverImagePath: coverPath,
+                    heroImagePath: heroPath,
+                    nativeExePath: targets.WindowsExePath,
+                    portVersion: portVer.Version,
+                    versionNotes: portVer.Notes,
+                    nativeGameRoot: targets.NativeGameRoot,
+                    baseFileIndex: null);
+                installed = await _syncService.Client.PushReleaseAsync(target.Value.Host, target.Value.Port, tmpZip, progress, authToken: target.Value.AuthToken);
+            }
             string msg = installed is not null
                 ? $"Sent {cleanTitle} ({installed.Version})"
                 : $"Sent {cleanTitle} ({version})";

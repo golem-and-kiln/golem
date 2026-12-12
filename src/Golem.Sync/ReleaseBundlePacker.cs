@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text.Json;
 
@@ -149,7 +150,9 @@ public static class ReleaseBundlePacker
         string? portVersion = null,
         string? versionNotes = null,
         CancellationToken ct = default,
-        string? nativeGameRoot = null)
+        string? nativeGameRoot = null,
+        IProgress<TransferProgress>? packProgress = null,
+        ReleaseFileIndex? baseFileIndex = null)
     {
         PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
             ? DiscoverPortTargets(portDir)
@@ -171,6 +174,10 @@ public static class ReleaseBundlePacker
                     targets.NativeGameRoot = effectiveWinRoot;
                 }
             }
+        }
+        else
+        {
+            effectiveWinRoot = ResolveEffectiveWinRoot(targets);
         }
 
         if (!targets.HasAnyBinary)
@@ -255,47 +262,108 @@ public static class ReleaseBundlePacker
             File.Delete(destZipPath);
         }
 
-        using var zip = ZipFile.Open(destZipPath, ZipArchiveMode.Create);
+        List<(string SourcePath, string EntryPath, long SizeBytes)> allEntries;
+        long allBytes;
+        (allEntries, allBytes) = CollectPackEntries(targets, portDir, effectiveWinRoot, includeMods, coverImagePath, heroImagePath);
 
         if (!string.IsNullOrWhiteSpace(targets.LinuxExePath) && !string.IsNullOrWhiteSpace(targets.LinuxBinDir))
         {
-            string exeName = Path.GetFileName(targets.LinuxExePath);
-            manifest.LinuxRelativeExe = $"linux-x64/{exeName}";
-            await AddRuntimeFolderAsync(zip, targets.LinuxBinDir, "linux-x64", ct).ConfigureAwait(false);
+            manifest.LinuxRelativeExe = $"linux-x64/{Path.GetFileName(targets.LinuxExePath)}";
         }
-
         if (!string.IsNullOrWhiteSpace(targets.WindowsExePath) && !string.IsNullOrWhiteSpace(targets.WindowsBinDir))
         {
             if (!string.IsNullOrWhiteSpace(effectiveWinRoot))
             {
                 string relExe = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(effectiveWinRoot, targets.WindowsExePath));
                 manifest.WindowsRelativeExe = $"win-x64/{relExe}";
-                await AddRuntimeFolderAsync(zip, effectiveWinRoot, "win-x64", ct, isNativePcRoot: true).ConfigureAwait(false);
             }
             else
             {
-                string exeName = Path.GetFileName(targets.WindowsExePath);
-                manifest.WindowsRelativeExe = $"win-x64/{exeName}";
-                await AddRuntimeFolderAsync(zip, targets.WindowsBinDir, "win-x64", ct).ConfigureAwait(false);
+                manifest.WindowsRelativeExe = $"win-x64/{Path.GetFileName(targets.WindowsExePath)}";
             }
         }
 
-        if (includeMods && targets.ModFolders.Count > 0 && !string.IsNullOrWhiteSpace(portDir))
+        ReleaseFileIndex targetIndex = await BuildFileIndexAsync(
+            allEntries,
+            gameId,
+            safeVersion,
+            normalizedPortVer,
+            ct).ConfigureAwait(false);
+
+        manifest.TotalFileCount = allEntries.Count;
+
+        List<(string SourcePath, string EntryPath, long SizeBytes)> entriesToPack = allEntries;
+        long totalPackBytes = allBytes;
+
+        if (baseFileIndex is { Files.Count: > 0 } && !string.IsNullOrWhiteSpace(baseFileIndex.Version))
         {
-            string modsRoot = Path.Combine(portDir, "mods");
-            await AddFolderTreeAsync(zip, modsRoot, "mods", ct).ConfigureAwait(false);
+            (List<(string SourcePath, string EntryPath, long SizeBytes)> changedEntries, long changedBytes, List<string> deletedFiles) =
+                ComputeDeltaEntries(allEntries, targetIndex, baseFileIndex);
+            entriesToPack = changedEntries;
+            totalPackBytes = changedBytes;
+            manifest.IsDelta = true;
+            manifest.BaseVersion = SyncPathHelper.SanitizeSegment(baseFileIndex.Version);
+            manifest.DeletedFiles = deletedFiles;
+            manifest.ChangedFileCount = changedEntries.Count;
+        }
+        else
+        {
+            manifest.IsDelta = false;
+            manifest.ChangedFileCount = allEntries.Count;
         }
 
-        if (!string.IsNullOrWhiteSpace(coverImagePath) && File.Exists(coverImagePath))
+        long packedBytes = 0;
+        int lastReportBucket = -1;
+        long lastReportTicks = 0;
+        long safeTotalPackBytes = Math.Max(1L, totalPackBytes);
+
+        using var zip = ZipFile.Open(destZipPath, ZipArchiveMode.Create);
+
+        packProgress?.Report(new TransferProgress
         {
-            string ext = Path.GetExtension(coverImagePath).ToLowerInvariant();
-            await WriteEntryFromFileAsync(zip, coverImagePath, $"artwork/cover{ext}", ct).ConfigureAwait(false);
+            Operation = "Packing",
+            FileName = gameTitle,
+            BytesTransferred = 0,
+            TotalBytes = totalPackBytes
+        });
+
+        byte[] copyBuf = new byte[256 * 1024];
+        foreach ((string sourcePath, string entryPath, long _) in entriesToPack)
+        {
+            ct.ThrowIfCancellationRequested();
+            await WriteEntryFromFileAsync(zip, sourcePath, entryPath, copyBuf, deltaBytes =>
+            {
+                packedBytes += deltaBytes;
+                if (packProgress is null) return;
+                int bucket = (int)(Math.Clamp(packedBytes * 100.0 / safeTotalPackBytes, 0.0, 100.0) * 2.0); // 0.5% steps
+                long nowTicks = Environment.TickCount64;
+                if (bucket != lastReportBucket && (nowTicks - lastReportTicks >= 150 || packedBytes >= totalPackBytes))
+                {
+                    lastReportBucket = bucket;
+                    lastReportTicks = nowTicks;
+                    packProgress.Report(new TransferProgress
+                    {
+                        Operation = "Packing",
+                        FileName = entryPath,
+                        BytesTransferred = Math.Min(packedBytes, totalPackBytes),
+                        TotalBytes = totalPackBytes
+                    });
+                }
+            }, ct).ConfigureAwait(false);
         }
 
-        if (!string.IsNullOrWhiteSpace(heroImagePath) && File.Exists(heroImagePath))
+        packProgress?.Report(new TransferProgress
         {
-            string ext = Path.GetExtension(heroImagePath).ToLowerInvariant();
-            await WriteEntryFromFileAsync(zip, heroImagePath, $"artwork/hero{ext}", ct).ConfigureAwait(false);
+            Operation = "Packing",
+            FileName = gameTitle,
+            BytesTransferred = totalPackBytes,
+            TotalBytes = totalPackBytes
+        });
+
+        ZipArchiveEntry fileIndexEntry = zip.CreateEntry(HandheldStorageManager.FileIndexFileName, CompressionLevel.Fastest);
+        await using (Stream fis = fileIndexEntry.Open())
+        {
+            await JsonSerializer.SerializeAsync(fis, targetIndex, GolemSyncDefaults.CompactJsonOptions, ct).ConfigureAwait(false);
         }
 
         // Also copy any runtime data folders required by the port (like data/ if small & non-retail) only if explicitly beside exe
@@ -306,6 +374,324 @@ public static class ReleaseBundlePacker
         }
 
         return (destZipPath, manifest);
+    }
+
+    public static (long TotalBytes, int FileCount) EstimateBundleBytes(
+        PortTargetDiscovery targets,
+        string? portDir = null,
+        bool includeMods = true,
+        string? coverImagePath = null,
+        string? heroImagePath = null)
+    {
+        if (targets is null || !targets.HasAnyBinary) return (0, 0);
+        string? effectiveWinRoot = ResolveEffectiveWinRoot(targets);
+        (List<(string SourcePath, string EntryPath, long SizeBytes)> entries, long totalBytes) =
+            CollectPackEntries(targets, portDir, effectiveWinRoot, includeMods, coverImagePath, heroImagePath);
+        return (totalBytes, entries.Count);
+    }
+
+    public static async Task<(long BytesToPack, int FilesToPack, int TotalFiles, int DeletedFiles, bool IsDelta)> EstimateDeltaBundleAsync(
+        PortTargetDiscovery targets,
+        string? portDir = null,
+        bool includeMods = true,
+        string? coverImagePath = null,
+        string? heroImagePath = null,
+        ReleaseFileIndex? baseFileIndex = null,
+        CancellationToken ct = default)
+    {
+        if (targets is null || !targets.HasAnyBinary) return (0, 0, 0, 0, false);
+        string? effectiveWinRoot = ResolveEffectiveWinRoot(targets);
+        (List<(string SourcePath, string EntryPath, long SizeBytes)> entries, long totalBytes) =
+            CollectPackEntries(targets, portDir, effectiveWinRoot, includeMods, coverImagePath, heroImagePath);
+
+        if (baseFileIndex is null || baseFileIndex.Files.Count == 0 || string.IsNullOrWhiteSpace(baseFileIndex.Version))
+        {
+            return (totalBytes, entries.Count, entries.Count, 0, false);
+        }
+
+        ReleaseFileIndex targetIndex = await BuildFileIndexAsync(
+            entries,
+            baseFileIndex.GameId,
+            baseFileIndex.Version,
+            baseFileIndex.PortVersion,
+            ct).ConfigureAwait(false);
+
+        (List<(string SourcePath, string EntryPath, long SizeBytes)> changedEntries, long changedBytes, List<string> deletedFiles) =
+            ComputeDeltaEntries(entries, targetIndex, baseFileIndex);
+
+        return (changedBytes, changedEntries.Count, entries.Count, deletedFiles.Count, true);
+    }
+
+    private static string? ResolveEffectiveWinRoot(PortTargetDiscovery targets)
+    {
+        if (string.IsNullOrWhiteSpace(targets.NativeGameRoot) || !Directory.Exists(targets.NativeGameRoot))
+        {
+            return null;
+        }
+        return Path.GetFullPath(targets.NativeGameRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    private sealed class CachedFileHash
+    {
+        public long SizeBytes { get; set; }
+        public long LastWriteTicks { get; set; }
+        public string Sha256 { get; set; } = "";
+    }
+
+    private static readonly object ShaCacheLock = new();
+    private static readonly string ShaCachePath = Path.Combine(Path.GetTempPath(), "golem_sha256_cache.json");
+    private static ConcurrentDictionary<string, CachedFileHash>? _shaCache;
+
+    private static ConcurrentDictionary<string, CachedFileHash> EnsureShaCacheLoaded()
+    {
+        if (_shaCache is not null) return _shaCache;
+        lock (ShaCacheLock)
+        {
+            if (_shaCache is not null) return _shaCache;
+            StringComparer comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var dict = new ConcurrentDictionary<string, CachedFileHash>(comparer);
+            try
+            {
+                if (File.Exists(ShaCachePath))
+                {
+                    string json = File.ReadAllText(ShaCachePath);
+                    var loaded = JsonSerializer.Deserialize<Dictionary<string, CachedFileHash>>(json, GolemSyncDefaults.CompactJsonOptions);
+                    if (loaded is not null)
+                    {
+                        foreach (var kv in loaded)
+                        {
+                            if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is not null && !string.IsNullOrWhiteSpace(kv.Value.Sha256))
+                            {
+                                dict[kv.Key] = kv.Value;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            _shaCache = dict;
+            return _shaCache;
+        }
+    }
+
+    private static void SaveShaCache(ConcurrentDictionary<string, CachedFileHash> cache)
+    {
+        lock (ShaCacheLock)
+        {
+            try
+            {
+                var snapshot = new Dictionary<string, CachedFileHash>(cache, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                string tmp = $"{ShaCachePath}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot, GolemSyncDefaults.CompactJsonOptions));
+                File.Move(tmp, ShaCachePath, overwrite: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static async Task<ReleaseFileIndex> BuildFileIndexAsync(
+        List<(string SourcePath, string EntryPath, long SizeBytes)> entries,
+        string gameId,
+        string version,
+        string? portVersion,
+        CancellationToken ct)
+    {
+        ConcurrentDictionary<string, CachedFileHash> cache = EnsureShaCacheLoaded();
+        var resolvedHashes = new string[entries.Count];
+        var toHash = new List<(int Index, string FullPath, long SizeBytes, long LastWriteTicks)>();
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            (string sourcePath, string _, long sizeBytes) = entries[i];
+            string fullPath = Path.GetFullPath(sourcePath);
+            long writeTicks = File.GetLastWriteTimeUtc(fullPath).Ticks;
+            if (cache.TryGetValue(fullPath, out CachedFileHash? cached)
+                && cached.SizeBytes == sizeBytes
+                && cached.LastWriteTicks == writeTicks
+                && !string.IsNullOrWhiteSpace(cached.Sha256))
+            {
+                resolvedHashes[i] = cached.Sha256;
+            }
+            else
+            {
+                toHash.Add((i, fullPath, sizeBytes, writeTicks));
+            }
+        }
+
+        if (toHash.Count > 0)
+        {
+            int workers = Math.Clamp(Environment.ProcessorCount, 2, 8);
+            await Parallel.ForEachAsync(
+                toHash,
+                new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = ct },
+                async (item, itemCt) =>
+                {
+                    string sha = await SyncPathHelper.ComputeSha256Async(item.FullPath, itemCt).ConfigureAwait(false);
+                    resolvedHashes[item.Index] = sha;
+                    cache[item.FullPath] = new CachedFileHash
+                    {
+                        SizeBytes = item.SizeBytes,
+                        LastWriteTicks = item.LastWriteTicks,
+                        Sha256 = sha
+                    };
+                }).ConfigureAwait(false);
+
+            SaveShaCache(cache);
+        }
+
+        var files = new List<ReleaseFileEntry>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            files.Add(new ReleaseFileEntry
+            {
+                Path = SyncPathHelper.NormalizeForwardSlashes(entries[i].EntryPath),
+                SizeBytes = entries[i].SizeBytes,
+                Sha256 = resolvedHashes[i]
+            });
+        }
+        files.Sort((a, b) => StringComparer.Ordinal.Compare(a.Path, b.Path));
+
+        return new ReleaseFileIndex
+        {
+            GameId = gameId,
+            Version = version,
+            PortVersion = portVersion,
+            GeneratedAtUtc = DateTime.UtcNow.ToString("O"),
+            Files = files
+        };
+    }
+
+    private static (List<(string SourcePath, string EntryPath, long SizeBytes)> ChangedEntries, long ChangedBytes, List<string> DeletedFiles)
+        ComputeDeltaEntries(
+            List<(string SourcePath, string EntryPath, long SizeBytes)> allEntries,
+            ReleaseFileIndex targetIndex,
+            ReleaseFileIndex baseFileIndex)
+    {
+        var baseMap = new Dictionary<string, ReleaseFileEntry>(StringComparer.Ordinal);
+        foreach (ReleaseFileEntry entry in baseFileIndex.Files)
+        {
+            string norm = SyncPathHelper.NormalizeForwardSlashes(entry.Path);
+            if (!string.IsNullOrWhiteSpace(norm))
+            {
+                baseMap[norm] = entry;
+            }
+        }
+
+        var targetHashMap = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (ReleaseFileEntry entry in targetIndex.Files)
+        {
+            targetHashMap[entry.Path] = entry.Sha256;
+        }
+
+        var changed = new List<(string SourcePath, string EntryPath, long SizeBytes)>();
+        long changedBytes = 0;
+
+        foreach ((string sourcePath, string entryPath, long sizeBytes) in allEntries)
+        {
+            string norm = SyncPathHelper.NormalizeForwardSlashes(entryPath);
+            if (baseMap.TryGetValue(norm, out ReleaseFileEntry? prev)
+                && prev.SizeBytes == sizeBytes
+                && targetHashMap.TryGetValue(norm, out string? targetSha)
+                && string.Equals(prev.Sha256, targetSha, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            changed.Add((sourcePath, entryPath, sizeBytes));
+            changedBytes += sizeBytes;
+        }
+
+        var deleted = new List<string>();
+        foreach (string basePath in baseMap.Keys)
+        {
+            if (!targetHashMap.ContainsKey(basePath))
+            {
+                deleted.Add(basePath);
+            }
+        }
+        deleted.Sort(StringComparer.Ordinal);
+
+        return (changed, changedBytes, deleted);
+    }
+
+    private static (List<(string SourcePath, string EntryPath, long SizeBytes)> Entries, long TotalBytes) CollectPackEntries(
+        PortTargetDiscovery targets,
+        string? portDir,
+        string? effectiveWinRoot,
+        bool includeMods,
+        string? coverImagePath,
+        string? heroImagePath)
+    {
+        var entries = new List<(string SourcePath, string EntryPath, long SizeBytes)>();
+        long totalBytes = 0;
+
+        void AddEntry(string filePath, string entryPath)
+        {
+            var fi = new FileInfo(filePath);
+            entries.Add((filePath, entryPath, fi.Length));
+            totalBytes += fi.Length;
+        }
+
+        if (!string.IsNullOrWhiteSpace(targets.LinuxExePath) && !string.IsNullOrWhiteSpace(targets.LinuxBinDir) && Directory.Exists(targets.LinuxBinDir))
+        {
+            foreach (string file in Directory.EnumerateFiles(targets.LinuxBinDir, "*", SearchOption.AllDirectories))
+            {
+                string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(targets.LinuxBinDir, file));
+                string fileName = Path.GetFileName(file);
+                string ext = Path.GetExtension(file);
+                if (ShouldSkipRuntimeFile(rel, fileName, ext, isNativePcRoot: false)) continue;
+                AddEntry(file, $"linux-x64/{rel}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(targets.WindowsExePath) && !string.IsNullOrWhiteSpace(targets.WindowsBinDir))
+        {
+            bool isNativeRoot = !string.IsNullOrWhiteSpace(effectiveWinRoot);
+            string winDir = isNativeRoot ? effectiveWinRoot! : targets.WindowsBinDir;
+            if (Directory.Exists(winDir))
+            {
+                foreach (string file in Directory.EnumerateFiles(winDir, "*", SearchOption.AllDirectories))
+                {
+                    string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(winDir, file));
+                    string fileName = Path.GetFileName(file);
+                    string ext = Path.GetExtension(file);
+                    if (ShouldSkipRuntimeFile(rel, fileName, ext, isNativeRoot)) continue;
+                    AddEntry(file, $"win-x64/{rel}");
+                }
+            }
+        }
+
+        if (includeMods && targets.ModFolders.Count > 0 && !string.IsNullOrWhiteSpace(portDir))
+        {
+            string modsRoot = Path.Combine(portDir, "mods");
+            if (Directory.Exists(modsRoot))
+            {
+                foreach (string file in Directory.EnumerateFiles(modsRoot, "*", SearchOption.AllDirectories))
+                {
+                    if (SyncPathHelper.IsRetailMediaFile(file)) continue;
+                    string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(modsRoot, file));
+                    AddEntry(file, $"mods/{rel}");
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(coverImagePath) && File.Exists(coverImagePath))
+        {
+            string ext = Path.GetExtension(coverImagePath).ToLowerInvariant();
+            AddEntry(coverImagePath, $"artwork/cover{ext}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(heroImagePath) && File.Exists(heroImagePath))
+        {
+            string ext = Path.GetExtension(heroImagePath).ToLowerInvariant();
+            AddEntry(heroImagePath, $"artwork/hero{ext}");
+        }
+
+        return (entries, totalBytes);
     }
 
     private static bool IsRunnableLinuxBinary(string path)
@@ -340,33 +726,13 @@ public static class ReleaseBundlePacker
         return false;
     }
 
-    private static async Task AddRuntimeFolderAsync(ZipArchive zip, string sourceDir, string zipPrefix, CancellationToken ct, bool isNativePcRoot = false)
-    {
-        foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
-        {
-            ct.ThrowIfCancellationRequested();
-            string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(sourceDir, file));
-            string fileName = Path.GetFileName(file);
-            string ext = Path.GetExtension(file);
-            if (ShouldSkipRuntimeFile(rel, fileName, ext, isNativePcRoot)) continue;
-
-            await WriteEntryFromFileAsync(zip, file, $"{zipPrefix}/{rel}", ct).ConfigureAwait(false);
-        }
-    }
-
-    private static async Task AddFolderTreeAsync(ZipArchive zip, string sourceDir, string zipPrefix, CancellationToken ct)
-    {
-        if (!Directory.Exists(sourceDir)) return;
-        foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
-        {
-            ct.ThrowIfCancellationRequested();
-            if (SyncPathHelper.IsRetailMediaFile(file)) continue;
-            string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(sourceDir, file));
-            await WriteEntryFromFileAsync(zip, file, $"{zipPrefix}/{rel}", ct).ConfigureAwait(false);
-        }
-    }
-
-    private static async Task WriteEntryFromFileAsync(ZipArchive zip, string filePath, string entryPath, CancellationToken ct)
+    private static async Task WriteEntryFromFileAsync(
+        ZipArchive zip,
+        string filePath,
+        string entryPath,
+        byte[] buffer,
+        Action<int>? onChunkWritten,
+        CancellationToken ct)
     {
         var fi = new FileInfo(filePath);
         string ext = Path.GetExtension(filePath);
@@ -376,7 +742,12 @@ public static class ReleaseBundlePacker
         ZipArchiveEntry entry = zip.CreateEntry(entryPath, level);
         entry.LastWriteTime = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
         await using Stream es = entry.Open();
-        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 128, useAsync: true);
-        await fs.CopyToAsync(es, ct).ConfigureAwait(false);
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, buffer.Length, useAsync: true);
+        int read;
+        while ((read = await fs.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+        {
+            await es.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            onChunkWritten?.Invoke(read);
+        }
     }
 }

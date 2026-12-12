@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Golem.Sync;
@@ -39,6 +40,8 @@ public sealed class ActiveReleasePointer
 
 public sealed class HandheldStorageManager
 {
+    public const string FileIndexFileName = "file_index.json";
+    private const long HardLinkMinBytes = 64 * 1024;
     private readonly object _gate = new();
 
     public string RootDir { get; }
@@ -628,11 +631,137 @@ public sealed class HandheldStorageManager
         return null;
     }
 
+    public async Task<ReleaseFileIndex?> GetInstalledFileIndexAsync(string gameId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(gameId)) return null;
+        string safeId = SyncPathHelper.SanitizeSegment(gameId);
+        InstalledGameState? game = GetInstalledGames()
+            .FirstOrDefault(g => string.Equals(g.GameId, safeId, StringComparison.OrdinalIgnoreCase));
+        if (game is null || string.IsNullOrWhiteSpace(game.ActiveReleaseDir) || !Directory.Exists(game.ActiveReleaseDir))
+        {
+            return null;
+        }
+
+        string activeDir = game.ActiveReleaseDir;
+        string activeVersion = game.ActiveVersion;
+        string indexPath = Path.Combine(activeDir, FileIndexFileName);
+
+        if (File.Exists(indexPath))
+        {
+            try
+            {
+                string json = await File.ReadAllTextAsync(indexPath, ct).ConfigureAwait(false);
+                ReleaseFileIndex? existing = JsonSerializer.Deserialize<ReleaseFileIndex>(json, GolemSyncDefaults.JsonOptions);
+                if (existing is { Files.Count: > 0 }
+                    && (string.IsNullOrWhiteSpace(existing.Version)
+                        || string.Equals(existing.Version, activeVersion, StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (string.IsNullOrWhiteSpace(existing.GameId)) existing.GameId = safeId;
+                    if (string.IsNullOrWhiteSpace(existing.Version)) existing.Version = activeVersion;
+                    return existing;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // Legacy install without file_index.json: compute once from installed files and cache to disk.
+        var enumOpts = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+        var toIndex = new List<(string FullPath, string RelPath, long SizeBytes)>();
+        foreach (string file in Directory.EnumerateFiles(activeDir, "*", enumOpts))
+        {
+            ct.ThrowIfCancellationRequested();
+            string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(activeDir, file));
+            if (string.IsNullOrWhiteSpace(rel)) continue;
+            if (string.Equals(rel, "manifest.json", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rel, FileIndexFileName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rel, "active.json", StringComparison.OrdinalIgnoreCase)
+                || rel.EndsWith(".win_dxvk_disabled", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            string[] segments = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Any(seg => seg.StartsWith('.') || string.Equals(seg, "userdata", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+            try
+            {
+                long len = new FileInfo(file).Length;
+                toIndex.Add((file, rel, len));
+            }
+            catch
+            {
+            }
+        }
+
+        if (toIndex.Count == 0) return null;
+
+        var entries = new ReleaseFileEntry?[toIndex.Count];
+        int workers = Math.Clamp(Environment.ProcessorCount, 2, 6);
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, toIndex.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = workers, CancellationToken = ct },
+            async (i, itemCt) =>
+            {
+                (string fullPath, string relPath, long sizeBytes) = toIndex[i];
+                try
+                {
+                    string sha = await SyncPathHelper.ComputeSha256Async(fullPath, itemCt).ConfigureAwait(false);
+                    entries[i] = new ReleaseFileEntry
+                    {
+                        Path = relPath,
+                        SizeBytes = sizeBytes,
+                        Sha256 = sha
+                    };
+                }
+                catch
+                {
+                }
+            }).ConfigureAwait(false);
+
+        var fileList = entries.Where(e => e is not null).Cast<ReleaseFileEntry>().ToList();
+        if (fileList.Count == 0) return null;
+        fileList.Sort((a, b) => StringComparer.Ordinal.Compare(a.Path, b.Path));
+
+        var index = new ReleaseFileIndex
+        {
+            GameId = safeId,
+            Version = activeVersion,
+            PortVersion = game.PortVersion,
+            GeneratedAtUtc = DateTime.UtcNow.ToString("O"),
+            Files = fileList
+        };
+
+        try
+        {
+            string tmpIdx = Path.Combine(activeDir, $".{FileIndexFileName}.{Guid.NewGuid():N}.tmp");
+            await File.WriteAllTextAsync(
+                tmpIdx,
+                JsonSerializer.Serialize(index, GolemSyncDefaults.CompactJsonOptions),
+                ct).ConfigureAwait(false);
+            File.Move(tmpIdx, indexPath, overwrite: true);
+        }
+        catch
+        {
+        }
+
+        return index;
+    }
+
     public async Task<ReleaseManifest> ReceiveReleaseZipAsync(Stream body, CancellationToken ct = default)
     {
         Directory.CreateDirectory(ReleasesDir);
         string tmpZip = Path.Combine(ReleasesDir, $".upload_{Guid.NewGuid():N}.zip");
         string? tmpExtract = null;
+        string? tmpMerged = null;
+        string? backupOldDir = null;
 
         try
         {
@@ -693,12 +822,110 @@ public sealed class HandheldStorageManager
             Directory.CreateDirectory(gameRoot);
             string targetVersionDir = Path.Combine(gameRoot, manifest.Version);
 
-            if (Directory.Exists(targetVersionDir))
+            if (manifest.IsDelta)
             {
-                Directory.Delete(targetVersionDir, recursive: true);
+                string indexPath = Path.Combine(tmpExtract, FileIndexFileName);
+                if (!File.Exists(indexPath))
+                {
+                    throw new InvalidDataException("Invalid delta RC bundle: missing file_index.json.");
+                }
+
+                ReleaseFileIndex? targetIndex = JsonSerializer.Deserialize<ReleaseFileIndex>(
+                    await File.ReadAllTextAsync(indexPath, ct).ConfigureAwait(false),
+                    GolemSyncDefaults.JsonOptions);
+                if (targetIndex is null || targetIndex.Files is null)
+                {
+                    throw new InvalidDataException("Invalid delta RC bundle: file_index.json could not be parsed.");
+                }
+
+                if (string.IsNullOrWhiteSpace(manifest.BaseVersion))
+                {
+                    throw new InvalidDataException("Invalid delta RC bundle: missing baseVersion.");
+                }
+                string safeBaseVersion = SyncPathHelper.SanitizeSegment(manifest.BaseVersion);
+                string baseDir = Path.Combine(gameRoot, safeBaseVersion);
+                if (!Directory.Exists(baseDir))
+                {
+                    throw new InvalidDataException($"Delta base version '{safeBaseVersion}' is not installed for '{manifest.GameId}'.");
+                }
+
+                tmpMerged = Path.Combine(gameRoot, $".merge_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(tmpMerged);
+                File.Copy(manifestPath, Path.Combine(tmpMerged, "manifest.json"), overwrite: true);
+                File.Copy(indexPath, Path.Combine(tmpMerged, FileIndexFileName), overwrite: true);
+
+                foreach (ReleaseFileEntry entry in targetIndex.Files)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string extractedFile = SyncPathHelper.GetSafeSubPath(tmpExtract, entry.Path);
+                    string mergedDest = SyncPathHelper.GetSafeSubPath(tmpMerged, entry.Path);
+                    string? destParent = Path.GetDirectoryName(mergedDest);
+                    if (!string.IsNullOrWhiteSpace(destParent))
+                    {
+                        Directory.CreateDirectory(destParent);
+                    }
+
+                    if (File.Exists(extractedFile))
+                    {
+                        File.Move(extractedFile, mergedDest, overwrite: true);
+                    }
+                    else
+                    {
+                        string baseFile = SyncPathHelper.GetSafeSubPath(baseDir, entry.Path);
+                        if (!File.Exists(baseFile))
+                        {
+                            throw new InvalidDataException($"Delta base missing file '{entry.Path}' for '{manifest.GameId}'.");
+                        }
+                        if (new FileInfo(baseFile).Length != entry.SizeBytes)
+                        {
+                            throw new InvalidDataException($"Delta base file size mismatch for '{entry.Path}' in '{manifest.GameId}'.");
+                        }
+                        LinkOrCopyFile(baseFile, mergedDest, entry.SizeBytes);
+                    }
+                }
+
+                if (Directory.Exists(targetVersionDir))
+                {
+                    backupOldDir = Path.Combine(gameRoot, $".old_{Guid.NewGuid():N}");
+                    Directory.Move(targetVersionDir, backupOldDir);
+                }
+
+                try
+                {
+                    Directory.Move(tmpMerged, targetVersionDir);
+                    tmpMerged = null;
+                }
+                catch
+                {
+                    if (backupOldDir is not null && Directory.Exists(backupOldDir) && !Directory.Exists(targetVersionDir))
+                    {
+                        try { Directory.Move(backupOldDir, targetVersionDir); backupOldDir = null; } catch { }
+                    }
+                    throw;
+                }
             }
-            Directory.Move(tmpExtract, targetVersionDir);
-            tmpExtract = null;
+            else
+            {
+                if (Directory.Exists(targetVersionDir))
+                {
+                    backupOldDir = Path.Combine(gameRoot, $".old_{Guid.NewGuid():N}");
+                    Directory.Move(targetVersionDir, backupOldDir);
+                }
+
+                try
+                {
+                    Directory.Move(tmpExtract, targetVersionDir);
+                    tmpExtract = null;
+                }
+                catch
+                {
+                    if (backupOldDir is not null && Directory.Exists(backupOldDir) && !Directory.Exists(targetVersionDir))
+                    {
+                        try { Directory.Move(backupOldDir, targetVersionDir); backupOldDir = null; } catch { }
+                    }
+                    throw;
+                }
+            }
 
             EnsureUnixExecutablePermissions(targetVersionDir, manifest);
             if (manifest.Metadata is not null)
@@ -734,8 +961,58 @@ public sealed class HandheldStorageManager
         {
             try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
             try { if (tmpExtract is not null && Directory.Exists(tmpExtract)) Directory.Delete(tmpExtract, recursive: true); } catch { }
+            try { if (tmpMerged is not null && Directory.Exists(tmpMerged)) Directory.Delete(tmpMerged, recursive: true); } catch { }
+            try { if (backupOldDir is not null && Directory.Exists(backupOldDir)) Directory.Delete(backupOldDir, recursive: true); } catch { }
         }
     }
+
+    private static void LinkOrCopyFile(string srcPath, string destPath, long sizeBytes)
+    {
+        string? parent = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrWhiteSpace(parent))
+        {
+            Directory.CreateDirectory(parent);
+        }
+        if (File.Exists(destPath))
+        {
+            File.Delete(destPath);
+        }
+
+        if (sizeBytes >= HardLinkMinBytes)
+        {
+            try
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    if (CreateHardLinkW(destPath, srcPath, IntPtr.Zero))
+                    {
+                        return;
+                    }
+                }
+                else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                {
+                    if (PosixLink(srcPath, destPath) == 0)
+                    {
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        File.Copy(srcPath, destPath, overwrite: true);
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    private static extern int PosixLink(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string oldpath,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string newpath);
 
     public List<InstalledGameState> GetInstalledGames()
     {

@@ -66,13 +66,65 @@ public sealed class GolemSyncClient : IDisposable
         return await JsonSerializer.DeserializeAsync<List<InstalledGameState>>(stream, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false) ?? [];
     }
 
-    public async Task<(bool SkippedAlreadyExists, RomVaultEntry? Uploaded)> PushRomAsync(
+    public async Task<ReleaseFileIndex?> GetRemoteGameFileIndexAsync(
+        string host,
+        int port,
+        string gameId,
+        CancellationToken ct = default,
+        string? authToken = null)
+    {
+        (ReleaseFileIndex? index, _) = await GetRemoteGameFileIndexDetailedAsync(host, port, gameId, ct, authToken).ConfigureAwait(false);
+        return index;
+    }
+
+    public async Task<(ReleaseFileIndex? Index, string Reason)> GetRemoteGameFileIndexDetailedAsync(
+        string host,
+        int port,
+        string gameId,
+        CancellationToken ct = default,
+        string? authToken = null)
+    {
+        if (string.IsNullOrWhiteSpace(gameId)) return (null, "empty_game_id");
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromMinutes(3));
+            string url = $"{BuildBaseUrl(host, port)}/api/games/{Uri.EscapeDataString(gameId)}/file-index";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            ApplyAuth(req, authToken);
+            using HttpResponseMessage resp = await _http.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                string reason = resp.StatusCode == HttpStatusCode.NotFound
+                    ? "not_installed_or_old_play (HTTP 404)"
+                    : $"http_{(int)resp.StatusCode}";
+                return (null, reason);
+            }
+            await using Stream stream = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+            ReleaseFileIndex? idx = await JsonSerializer.DeserializeAsync<ReleaseFileIndex>(stream, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false);
+            return idx is { Files.Count: > 0 } ? (idx, "ok") : (null, "empty_index");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (null, "timeout");
+        }
+        catch (Exception ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    public async Task<(bool Exists, string Sha256, long SizeBytes)> CheckRomExistsAsync(
         string host,
         int port,
         string romPath,
         string platform,
-        IProgress<TransferProgress>? progress = null,
         string? gameId = null,
+        string? precomputedSha256 = null,
         CancellationToken ct = default,
         string? authToken = null)
     {
@@ -81,8 +133,9 @@ public sealed class GolemSyncClient : IDisposable
 
         string fileName = Path.GetFileName(romPath);
         long size = new FileInfo(romPath).Length;
-        progress?.Report(new TransferProgress { Operation = "Hashing ROM", FileName = fileName, BytesTransferred = 0, TotalBytes = size });
-        string sha256 = await SyncPathHelper.ComputeSha256Async(romPath, ct).ConfigureAwait(false);
+        string sha256 = !string.IsNullOrWhiteSpace(precomputedSha256)
+            ? precomputedSha256
+            : await SyncPathHelper.ComputeSha256Async(romPath, ct).ConfigureAwait(false);
 
         string checkUrl = $"{BuildBaseUrl(host, port)}/api/roms/check";
         var checkReq = new RomCheckRequest
@@ -93,15 +146,48 @@ public sealed class GolemSyncClient : IDisposable
             Sha256 = sha256,
             SizeBytes = size
         };
-        using (var checkHttpReq = new HttpRequestMessage(HttpMethod.Post, checkUrl))
+        using var checkHttpReq = new HttpRequestMessage(HttpMethod.Post, checkUrl);
+        ApplyAuth(checkHttpReq, authToken);
+        checkHttpReq.Content = new StringContent(JsonSerializer.Serialize(checkReq, GolemSyncDefaults.JsonOptions), Encoding.UTF8, "application/json");
+        using HttpResponseMessage checkResp = await _http.SendAsync(checkHttpReq, ct).ConfigureAwait(false);
+        checkResp.EnsureSuccessStatusCode();
+        await using Stream cs = await checkResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        RomCheckResponse? result = await JsonSerializer.DeserializeAsync<RomCheckResponse>(cs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
+        return (result?.Exists == true, sha256, size);
+    }
+
+    public async Task<(bool SkippedAlreadyExists, RomVaultEntry? Uploaded)> PushRomAsync(
+        string host,
+        int port,
+        string romPath,
+        string platform,
+        IProgress<TransferProgress>? progress = null,
+        string? gameId = null,
+        CancellationToken ct = default,
+        string? authToken = null,
+        string? precomputedSha256 = null,
+        bool skipExistsCheck = false)
+    {
+        if (!File.Exists(romPath))
+            throw new FileNotFoundException("ROM file not found.", romPath);
+
+        string fileName = Path.GetFileName(romPath);
+        long size = new FileInfo(romPath).Length;
+        string sha256;
+        if (!string.IsNullOrWhiteSpace(precomputedSha256))
         {
-            ApplyAuth(checkHttpReq, authToken);
-            checkHttpReq.Content = new StringContent(JsonSerializer.Serialize(checkReq, GolemSyncDefaults.JsonOptions), Encoding.UTF8, "application/json");
-            using HttpResponseMessage checkResp = await _http.SendAsync(checkHttpReq, ct).ConfigureAwait(false);
-            checkResp.EnsureSuccessStatusCode();
-            await using Stream cs = await checkResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            RomCheckResponse? result = await JsonSerializer.DeserializeAsync<RomCheckResponse>(cs, GolemSyncDefaults.JsonOptions, ct).ConfigureAwait(false);
-            if (result?.Exists == true)
+            sha256 = precomputedSha256;
+        }
+        else
+        {
+            progress?.Report(new TransferProgress { Operation = "Hashing ROM", FileName = fileName, BytesTransferred = 0, TotalBytes = size });
+            sha256 = await SyncPathHelper.ComputeSha256Async(romPath, ct).ConfigureAwait(false);
+        }
+
+        if (!skipExistsCheck)
+        {
+            (bool exists, _, _) = await CheckRomExistsAsync(host, port, romPath, platform, gameId, sha256, ct, authToken).ConfigureAwait(false);
+            if (exists)
             {
                 progress?.Report(new TransferProgress { Operation = "ROM already on handheld", FileName = fileName, BytesTransferred = size, TotalBytes = size });
                 return (true, null);
@@ -264,22 +350,48 @@ public sealed class GolemSyncClient : IDisposable
         string destZipPath,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default,
-        string? authToken = null)
+        string? authToken = null,
+        ReleaseFileIndex? baseFileIndex = null)
     {
         string url = $"{BuildBaseUrl(host, port)}/api/download/rc/{Uri.EscapeDataString(gameId)}";
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        ApplyAuth(req, authToken);
-        using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        resp.EnsureSuccessStatusCode();
 
-        long total = resp.Content.Headers.ContentLength ?? 0;
-        string? parent = Path.GetDirectoryName(destZipPath);
-        if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+        async Task<HttpResponseMessage> SendRcRequestAsync(bool usePost)
+        {
+            using var req = new HttpRequestMessage(usePost ? HttpMethod.Post : HttpMethod.Get, url);
+            ApplyAuth(req, authToken);
+            if (usePost && baseFileIndex is not null)
+            {
+                string json = JsonSerializer.Serialize(baseFileIndex, GolemSyncDefaults.CompactJsonOptions);
+                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
+            }
+            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        }
 
-        await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await using var fs = new FileStream(destZipPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
-        await CopyWithProgressAsync(src, fs, total, "Downloading RC Build", $"{gameId}.zip", progress, ct).ConfigureAwait(false);
-        return destZipPath;
+        bool tryDeltaPost = baseFileIndex is { Files.Count: > 0 };
+        HttpResponseMessage resp = await SendRcRequestAsync(tryDeltaPost).ConfigureAwait(false);
+        try
+        {
+            if (tryDeltaPost && (resp.StatusCode == HttpStatusCode.NotFound || resp.StatusCode == HttpStatusCode.MethodNotAllowed))
+            {
+                resp.Dispose();
+                resp = await SendRcRequestAsync(usePost: false).ConfigureAwait(false);
+            }
+
+            resp.EnsureSuccessStatusCode();
+
+            long total = resp.Content.Headers.ContentLength ?? 0;
+            string? parent = Path.GetDirectoryName(destZipPath);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+
+            await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var fs = new FileStream(destZipPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
+            await CopyWithProgressAsync(src, fs, total, "Downloading RC Build", $"{gameId}.zip", progress, ct).ConfigureAwait(false);
+            return destZipPath;
+        }
+        finally
+        {
+            resp.Dispose();
+        }
     }
 
     public async Task<(string FilePath, string FileName, string Platform, string? Sha256)> DownloadRomAsync(

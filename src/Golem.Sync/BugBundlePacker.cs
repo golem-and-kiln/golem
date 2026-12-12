@@ -12,9 +12,22 @@ public sealed class PendingBugReportRecord
     public string CreatedUtc { get; set; } = "";
 }
 
+public sealed class ActiveLaunchSessionRecord
+{
+    public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string Platform { get; set; } = "";
+    public string ActiveVersion { get; set; } = "";
+    public string LaunchMode { get; set; } = "";
+    public string ReleaseDir { get; set; } = "";
+    public string ExeDir { get; set; } = "";
+    public string StartedUtc { get; set; } = "";
+}
+
 public static class BugBundlePacker
 {
     private const string PendingQueueFileName = "pending_auto_reports.json";
+    private const string ActiveSessionFileName = "active_session.json";
     private static readonly object _pendingLock = new();
     public static async Task<string> CreateHandheldBugBundleAsync(
         HandheldStorageManager storage,
@@ -280,6 +293,56 @@ public static class BugBundlePacker
         }
         catch
         {
+        }
+    }
+
+    public static void WriteActiveLaunchSession(HandheldStorageManager storage, ActiveLaunchSessionRecord session)
+    {
+        string path = Path.Combine(storage.BugBundlesDir, ActiveSessionFileName);
+        lock (_pendingLock)
+        {
+            try
+            {
+                Directory.CreateDirectory(storage.BugBundlesDir);
+                string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(session, GolemSyncDefaults.JsonOptions), Encoding.UTF8);
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    public static ActiveLaunchSessionRecord? ReadActiveLaunchSession(HandheldStorageManager storage)
+    {
+        string path = Path.Combine(storage.BugBundlesDir, ActiveSessionFileName);
+        lock (_pendingLock)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                return JsonSerializer.Deserialize<ActiveLaunchSessionRecord>(File.ReadAllText(path), GolemSyncDefaults.JsonOptions);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    public static void ClearActiveLaunchSession(HandheldStorageManager storage)
+    {
+        string path = Path.Combine(storage.BugBundlesDir, ActiveSessionFileName);
+        lock (_pendingLock)
+        {
+            try
+            {
+                if (File.Exists(path)) File.Delete(path);
+            }
+            catch
+            {
+            }
         }
     }
 
