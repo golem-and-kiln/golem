@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     private readonly GameLauncherService? _launcher;
     private readonly GolemSyncServer? _server;
     private readonly LanDiscoveryService? _discovery;
+    private readonly TranslateTransform _updateBannerTranslate = new();
     private readonly bool _headlessRender;
 
     private List<InstalledGameState> _games = [];
@@ -164,6 +165,7 @@ public partial class MainWindow : Window
     public MainWindow(string? explicitDataDir, int? explicitPort, bool headlessRender = false)
     {
         InitializeComponent();
+        UpdateBanner.RenderTransform = _updateBannerTranslate;
         _headlessRender = headlessRender;
         UpdateLibrarySortButtonVisuals();
 
@@ -275,6 +277,13 @@ public partial class MainWindow : Window
                 }
             });
             _gamepad.ActionTriggered += action => Dispatcher.UIThread.Post(() => HandleGamepadAction(action));
+            _gamepad.GlyphStyleChanged += _ => Dispatcher.UIThread.Post(() =>
+            {
+                if (!_shuttingDown && DetailView.IsVisible)
+                {
+                    RenderDetailControls();
+                }
+            });
             _ = Task.Run(() => WiredMonitorLoopAsync(_wiredMonitorCts.Token));
         }
 
@@ -1312,7 +1321,9 @@ public partial class MainWindow : Window
                 Margin = new Thickness(8, 0, 0, 0),
                 Content = capturingCtrl
                     ? BuildCapturingLabel(_captureSecondsRemaining)
-                    : XboxGlyphBuilder.BuildControllerBadge(entry.ControllerBinding)
+                    : XboxGlyphBuilder.BuildControllerBadge(
+                        entry.ControllerBinding,
+                        _gamepad?.ActiveGlyphStyle ?? ControllerGlyphStyle.Xbox)
             };
             if (capturingCtrl) ctrlBtn.Classes.Add("capturing");
             ToolTip.SetTip(ctrlBtn, "Click to bind controller input");
@@ -5240,10 +5251,56 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnDismissUpdateBannerClicked(object? sender, RoutedEventArgs e)
+    private async void OnDismissUpdateBannerClicked(object? sender, RoutedEventArgs e)
     {
         CancelPostUpdateBannerAutoDismiss();
+        var cts = new CancellationTokenSource();
+        _postUpdateBannerDismissCts = cts;
+        await AnimateUpdateBannerDismissUpAsync(cts.Token, _runningSelfTest ? 140 : 300);
+    }
+
+    private void ResetUpdateBannerAnimationState()
+    {
+        UpdateBannerHost.MaxHeight = double.PositiveInfinity;
+        _updateBannerTranslate.Y = 0;
+        UpdateBanner.Opacity = 1.0;
+    }
+
+    private async Task AnimateUpdateBannerDismissUpAsync(CancellationToken ct, int durationMs = 300)
+    {
+        if (!UpdateBanner.IsVisible || _shuttingDown) return;
+
+        double startHeight = UpdateBanner.Bounds.Height > 1 ? UpdateBanner.Bounds.Height : 44.0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        while (!ct.IsCancellationRequested && !_shuttingDown && UpdateBanner.IsVisible)
+        {
+            double t = Math.Clamp(sw.Elapsed.TotalMilliseconds / Math.Max(1, durationMs), 0.0, 1.0);
+            double ease = 1.0 - Math.Pow(1.0 - t, 3.0);
+
+            UpdateBannerHost.MaxHeight = Math.Max(0.0, startHeight * (1.0 - ease));
+            _updateBannerTranslate.Y = -startHeight * ease;
+            UpdateBanner.Opacity = 1.0 - (0.25 * ease);
+
+            if (t >= 1.0)
+            {
+                break;
+            }
+
+            try
+            {
+                await Task.Delay(16, ct).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+
+        if (ct.IsCancellationRequested || _shuttingDown) return;
+
         UpdateBanner.IsVisible = false;
+        ResetUpdateBannerAnimationState();
     }
 
     private void CancelPostUpdateBannerAutoDismiss()
@@ -5257,6 +5314,7 @@ public partial class MainWindow : Window
         {
         }
         _postUpdateBannerDismissCts = null;
+        ResetUpdateBannerAnimationState();
     }
 
     private void SchedulePostUpdateBannerAutoDismiss(int delayMs = 3500)
@@ -5267,6 +5325,7 @@ public partial class MainWindow : Window
         var cts = new CancellationTokenSource();
         _postUpdateBannerDismissCts = cts;
         CancellationToken ct = cts.Token;
+        int animMs = _runningSelfTest ? 140 : 300;
 
         _ = Task.Run(async () =>
         {
@@ -5274,14 +5333,14 @@ public partial class MainWindow : Window
             {
                 await Task.Delay(delayMs, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested || _shuttingDown) return;
-                Dispatcher.UIThread.Post(() =>
+                await Dispatcher.UIThread.InvokeAsync(async () =>
                 {
                     if (ct.IsCancellationRequested || _shuttingDown) return;
                     if (UpdateBanner.IsVisible
                         && !UpdateCompleteOverlay.IsVisible
                         && string.Equals(UpdateBannerBadgeText.Text, "UPDATED", StringComparison.Ordinal))
                     {
-                        UpdateBanner.IsVisible = false;
+                        await AnimateUpdateBannerDismissUpAsync(ct, animMs);
                     }
                 });
             }
@@ -5314,6 +5373,7 @@ public partial class MainWindow : Window
         string verDisplay = AppVersionInfo.FormatDisplay(_currentBuild.Version);
         items.Add($"Golem Play: updated to {verDisplay}");
 
+        ResetUpdateBannerAnimationState();
         UpdateBanner.Background = Brush.Parse("#064E3B");
         UpdateBanner.BorderBrush = Brush.Parse("#10B981");
         UpdateBannerPill.Background = Brush.Parse("#059669");
@@ -5524,6 +5584,7 @@ public partial class MainWindow : Window
         UpdatePromptInstallBtn.Focus();
 
         CancelPostUpdateBannerAutoDismiss();
+        ResetUpdateBannerAnimationState();
         UpdateBanner.Background = Brush.Parse("#172554");
         UpdateBanner.BorderBrush = Brush.Parse("#3B82F6");
         UpdateBannerPill.Background = Brush.Parse("#1D4ED8");
@@ -6607,7 +6668,7 @@ public partial class MainWindow : Window
 
                 Console.WriteLine("[self-test] Dev Wireless/Wired modes + catalog purge + settings persistence + deduplication (OK)");
 
-                // 5. Green UPDATED banner auto-dismiss + clean version-only text test
+                // 5. Green UPDATED banner smooth upward auto-dismiss + clean version-only text test
                 ShowPostUpdateBanner();
                 Assert(UpdateBanner.IsVisible && Equals(UpdateBannerBadgeText.Text, "UPDATED"), "Post-update banner must be visible with UPDATED pill");
                 Assert(!UpdateBannerText.Text!.Contains("build ", StringComparison.OrdinalIgnoreCase),
@@ -6615,7 +6676,7 @@ public partial class MainWindow : Window
                 UpdateCompleteOverlay.IsVisible = false;
                 SchedulePostUpdateBannerAutoDismiss(120);
                 var bannerFrame = new DispatcherFrame();
-                var waitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+                var waitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(480) };
                 waitTimer.Tick += (_, _) =>
                 {
                     waitTimer.Stop();
@@ -6623,13 +6684,16 @@ public partial class MainWindow : Window
                 };
                 waitTimer.Start();
                 Dispatcher.UIThread.PushFrame(bannerFrame);
-                Assert(!UpdateBanner.IsVisible, "Green UPDATED banner must auto-dismiss after delay");
+                Assert(!UpdateBanner.IsVisible, "Green UPDATED banner must auto-dismiss after delay + upward slide animation");
+                Assert(Math.Abs(_updateBannerTranslate.Y) < 0.01 && double.IsPositiveInfinity(UpdateBannerHost.MaxHeight),
+                    "Post-update banner transform/height must reset after hiding");
 
                 UpdateBannerBadgeText.Text = "UPDATE AVAILABLE";
+                ResetUpdateBannerAnimationState();
                 UpdateBanner.IsVisible = true;
                 SchedulePostUpdateBannerAutoDismiss(80);
                 var stayFrame = new DispatcherFrame();
-                var stayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+                var stayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
                 stayTimer.Tick += (_, _) =>
                 {
                     stayTimer.Stop();
@@ -6640,7 +6704,31 @@ public partial class MainWindow : Window
                 Assert(UpdateBanner.IsVisible, "Non-UPDATED banner must not be auto-dismissed");
                 CancelPostUpdateBannerAutoDismiss();
                 UpdateBanner.IsVisible = false;
-                Console.WriteLine("[self-test] Green UPDATED banner auto-dismiss (OK)");
+                Console.WriteLine("[self-test] Green UPDATED banner smooth slide-up auto-dismiss (OK)");
+
+                // 6. Xbox & PlayStation glyph purity + Sony controller recognition tests
+                Assert(GamepadInputService.IsPlayStationDevice("DualSense Wireless Controller", "054c"),
+                    "DualSense (054c) must be recognized as PlayStation");
+                Assert(!GamepadInputService.IsPlayStationDevice("Xbox 360 Controller", "045e"),
+                    "Xbox 360 controller must remain Xbox glyph style");
+                Assert(GamepadInputService.IsIgnoredLinuxGamepadName("DualSense Wireless Controller Motion Sensors"),
+                    "Motion sensor sub-devices must be ignored");
+
+                foreach (string noWordBinding in new[] { "A", "Start", "Back / View", "D-Pad Up", "Left Stick", "Left Stick Up", "Right Stick Right" })
+                {
+                    Control xboxGlyph = XboxGlyphBuilder.BuildControllerBadge(noWordBinding, ControllerGlyphStyle.Xbox);
+                    Control psGlyph = XboxGlyphBuilder.BuildControllerBadge(noWordBinding, ControllerGlyphStyle.PlayStation);
+                    Assert(xboxGlyph is not StackPanel, $"Xbox badge for '{noWordBinding}' must be pure glyph without text label");
+                    Assert(psGlyph is not StackPanel, $"PlayStation badge for '{noWordBinding}' must be pure glyph without text label");
+                }
+
+                Control xboxClick = XboxGlyphBuilder.BuildControllerBadge("LS Click", ControllerGlyphStyle.Xbox);
+                Control psClick = XboxGlyphBuilder.BuildControllerBadge("RS Click", ControllerGlyphStyle.PlayStation);
+                Assert(xboxClick is StackPanel xsp && xsp.Children.Count == 2 && xsp.Children[1] is TextBlock xtb && xtb.Text == "Click",
+                    "Xbox stick click must show circle glyph + 'Click'");
+                Assert(psClick is StackPanel psp && psp.Children.Count == 2 && psp.Children[1] is TextBlock ptb && ptb.Text == "Click",
+                    "PlayStation stick click must show L3/R3 circle glyph + 'Click'");
+                Console.WriteLine("[self-test] Pure Xbox & PlayStation glyphs + Sony controller recognition (OK)");
             }
             finally
             {

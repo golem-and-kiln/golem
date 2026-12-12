@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using DecompObserver.Views;
 
 namespace Golem.Play.Services;
 
@@ -18,15 +20,22 @@ public enum GamepadNavAction
 
 public sealed class GamepadInputService : IDisposable
 {
+    private sealed record LinuxJsDevice(string Path, string Name, bool IsPlayStation);
+
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _pollTask;
+    private readonly ConcurrentDictionary<string, bool> _linuxActiveDevices = new(StringComparer.Ordinal);
     private volatile bool _paused;
     private volatile bool _resyncBaseline;
+    private volatile int _glyphStyleInt = (int)ControllerGlyphStyle.Xbox;
     private bool _disposed;
 
     public event Action<GamepadNavAction>? ActionTriggered;
+    public event Action<ControllerGlyphStyle>? GlyphStyleChanged;
+
     public bool IsPaused => _paused;
     public bool IsConnected { get; private set; }
+    public ControllerGlyphStyle ActiveGlyphStyle => (ControllerGlyphStyle)_glyphStyleInt;
 
     public GamepadInputService()
     {
@@ -38,6 +47,46 @@ public sealed class GamepadInputService : IDisposable
     {
         _resyncBaseline = true;
         _paused = false;
+    }
+
+    public static bool IsIgnoredLinuxGamepadName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        return name.Contains("Motion Sensors", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Touchpad", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Accelerometer", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("IMU", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsPlayStationDevice(string? name, string? vendorHex)
+    {
+        if (!string.IsNullOrWhiteSpace(vendorHex))
+        {
+            string normVendor = vendorHex.Trim().TrimStart('0', 'x', 'X');
+            if (string.Equals(normVendor, "54c", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        return name.Contains("DualSense", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("DualShock", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("PlayStation", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("PS5", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("PS4", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("PS3", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Sony", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SetActiveGlyphStyle(ControllerGlyphStyle style)
+    {
+        int next = (int)style;
+        int prev = Interlocked.Exchange(ref _glyphStyleInt, next);
+        if (prev != next)
+        {
+            GlyphStyleChanged?.Invoke(style);
+        }
     }
 
     private async Task PollLoopAsync(CancellationToken ct)
@@ -52,117 +101,224 @@ public sealed class GamepadInputService : IDisposable
         }
     }
 
+    private static List<LinuxJsDevice> EnumerateLinuxGamepads()
+    {
+        var list = new List<LinuxJsDevice>();
+        for (int i = 0; i < 16; i++)
+        {
+            string devPath = $"/dev/input/js{i}";
+            if (!File.Exists(devPath)) continue;
+
+            string sysBase = $"/sys/class/input/js{i}/device";
+            string name = TryReadSysAttr(Path.Combine(sysBase, "name")) ?? "";
+            if (IsIgnoredLinuxGamepadName(name)) continue;
+
+            string vendorHex = TryReadSysAttr(Path.Combine(sysBase, "id", "vendor")) ?? "";
+            bool isPs = IsPlayStationDevice(name, vendorHex);
+            list.Add(new LinuxJsDevice(devPath, name, isPs));
+        }
+        return list;
+    }
+
+    private static string? TryReadSysAttr(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                return File.ReadAllText(path).Trim();
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
     private async Task PollLinuxJsAsync(CancellationToken ct)
     {
-        var buttons = new bool[16];
-        var axes = new short[8];
+        var runningReaders = new Dictionary<string, Task>(StringComparer.Ordinal);
+
+        while (!ct.IsCancellationRequested)
+        {
+            if (_paused)
+            {
+                await Task.Delay(150, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            List<LinuxJsDevice> devices = EnumerateLinuxGamepads();
+            foreach (string finishedKey in runningReaders.Where(kv => kv.Value.IsCompleted).Select(kv => kv.Key).ToList())
+            {
+                runningReaders.Remove(finishedKey);
+                _linuxActiveDevices.TryRemove(finishedKey, out _);
+            }
+
+            foreach (LinuxJsDevice dev in devices)
+            {
+                if (!runningReaders.ContainsKey(dev.Path))
+                {
+                    _linuxActiveDevices[dev.Path] = dev.IsPlayStation;
+                    runningReaders[dev.Path] = Task.Run(() => RunLinuxDeviceReaderAsync(dev, ct), ct);
+                }
+            }
+
+            IsConnected = !_linuxActiveDevices.IsEmpty || devices.Count > 0;
+            if (_linuxActiveDevices.IsEmpty)
+            {
+                SetActiveGlyphStyle(ControllerGlyphStyle.Xbox);
+            }
+            else if (_linuxActiveDevices.Values.Any(v => v))
+            {
+                // Prefer PlayStation if a DualSense/DualShock is present until another pad sends input
+                if (devices.Any(d => d.IsPlayStation) && _linuxActiveDevices.Count == 1)
+                {
+                    SetActiveGlyphStyle(ControllerGlyphStyle.PlayStation);
+                }
+                else if (devices.Any(d => d.IsPlayStation) && ActiveGlyphStyle == ControllerGlyphStyle.Xbox)
+                {
+                    SetActiveGlyphStyle(ControllerGlyphStyle.PlayStation);
+                }
+            }
+
+            try
+            {
+                await Task.Delay(500, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
+
+    private async Task RunLinuxDeviceReaderAsync(LinuxJsDevice dev, CancellationToken ct)
+    {
+        var buttons = new bool[24];
+        var axes = new short[16];
         int lastDirX = 0;
         int lastDirY = 0;
         DateTime nextRepeatX = DateTime.MinValue;
         DateTime nextRepeatY = DateTime.MinValue;
         byte[] packet = new byte[8];
 
-        while (!ct.IsCancellationRequested)
+        try
         {
-            if (_paused || !File.Exists("/dev/input/js0"))
+            using var fs = new FileStream(dev.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            while (!ct.IsCancellationRequested)
             {
-                IsConnected = File.Exists("/dev/input/js0");
-                await Task.Delay(250, ct).ConfigureAwait(false);
-                continue;
-            }
-
-            try
-            {
-                using var fs = new FileStream("/dev/input/js0", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                IsConnected = true;
-                lastDirX = 0;
-                lastDirY = 0;
-
-                while (!ct.IsCancellationRequested)
+                if (_paused)
                 {
-                    if (_paused)
-                    {
-                        break;
-                    }
+                    await Task.Delay(100, ct).ConfigureAwait(false);
+                    lastDirX = 0;
+                    lastDirY = 0;
+                    continue;
+                }
 
-                    // Poll non-blockingly using short read chunks with cancellation
-                    Task<int> readTask = fs.ReadAsync(packet, 0, 8, ct);
-                    while (!readTask.IsCompleted)
-                    {
-                        if (_paused) break;
-                        CheckRepeatAxis(lastDirX, ref nextRepeatX, -1, GamepadNavAction.Left, GamepadNavAction.Right);
-                        CheckRepeatAxis(lastDirY, ref nextRepeatY, -1, GamepadNavAction.Up, GamepadNavAction.Down);
-                        await Task.Delay(16, ct).ConfigureAwait(false);
-                    }
-
+                Task<int> readTask = fs.ReadAsync(packet, 0, 8, ct);
+                while (!readTask.IsCompleted)
+                {
                     if (_paused) break;
-                    int read = await readTask.ConfigureAwait(false);
-                    if (read < 8) break;
+                    CheckRepeatAxis(lastDirX, ref nextRepeatX, -1, GamepadNavAction.Left, GamepadNavAction.Right);
+                    CheckRepeatAxis(lastDirY, ref nextRepeatY, -1, GamepadNavAction.Up, GamepadNavAction.Down);
+                    await Task.Delay(16, ct).ConfigureAwait(false);
+                }
 
-                    short value = BitConverter.ToInt16(packet, 4);
-                    byte type = (byte)(packet[6] & ~0x80);
-                    byte number = packet[7];
-                    bool isInit = (packet[6] & 0x80) != 0;
+                if (_paused) continue;
+                int read = await readTask.ConfigureAwait(false);
+                if (read < 8) break;
 
-                    if (type == 1 && number < buttons.Length)
+                short value = BitConverter.ToInt16(packet, 4);
+                byte type = (byte)(packet[6] & ~0x80);
+                byte number = packet[7];
+                bool isInit = (packet[6] & 0x80) != 0;
+
+                if (type == 1 && number < buttons.Length)
+                {
+                    bool pressed = value != 0;
+                    bool wasPressed = buttons[number];
+                    buttons[number] = pressed;
+                    if (!isInit && pressed && !wasPressed)
                     {
-                        bool pressed = value != 0;
-                        bool wasPressed = buttons[number];
-                        buttons[number] = pressed;
-                        if (!isInit && pressed && !wasPressed)
+                        SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
+                        HandleLinuxButton(number, dev.IsPlayStation);
+                    }
+                }
+                else if (type == 2 && number < axes.Length)
+                {
+                    axes[number] = value;
+                    // Axis 0/6 = Left Stick X / D-Pad X, Axis 1/7 = Left Stick Y / D-Pad Y
+                    if (number == 0 || number == 6)
+                    {
+                        int dir = value < -16000 ? -1 : value > 16000 ? 1 : 0;
+                        if (dir != lastDirX)
                         {
-                            HandleLinuxButton(number);
+                            lastDirX = dir;
+                            if (!isInit)
+                            {
+                                SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
+                                if (dir < 0) Emit(GamepadNavAction.Left);
+                                else if (dir > 0) Emit(GamepadNavAction.Right);
+                            }
+                            nextRepeatX = DateTime.UtcNow.AddMilliseconds(350);
                         }
                     }
-                    else if (type == 2 && number < axes.Length)
+                    else if (number == 1 || number == 7)
                     {
-                        axes[number] = value;
-                        // Axis 0/6 = Left Stick X / D-Pad X, Axis 1/7 = Left Stick Y / D-Pad Y
-                        if (number == 0 || number == 6)
+                        int dir = value < -16000 ? -1 : value > 16000 ? 1 : 0;
+                        if (dir != lastDirY)
                         {
-                            int dir = value < -16000 ? -1 : value > 16000 ? 1 : 0;
-                            if (dir != lastDirX)
+                            lastDirY = dir;
+                            if (!isInit)
                             {
-                                lastDirX = dir;
-                                if (!isInit)
-                                {
-                                    if (dir < 0) Emit(GamepadNavAction.Left);
-                                    else if (dir > 0) Emit(GamepadNavAction.Right);
-                                }
-                                nextRepeatX = DateTime.UtcNow.AddMilliseconds(350);
+                                SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
+                                if (dir < 0) Emit(GamepadNavAction.Up);
+                                else if (dir > 0) Emit(GamepadNavAction.Down);
                             }
-                        }
-                        else if (number == 1 || number == 7)
-                        {
-                            int dir = value < -16000 ? -1 : value > 16000 ? 1 : 0;
-                            if (dir != lastDirY)
-                            {
-                                lastDirY = dir;
-                                if (!isInit)
-                                {
-                                    if (dir < 0) Emit(GamepadNavAction.Up);
-                                    else if (dir > 0) Emit(GamepadNavAction.Down);
-                                }
-                                nextRepeatY = DateTime.UtcNow.AddMilliseconds(350);
-                            }
+                            nextRepeatY = DateTime.UtcNow.AddMilliseconds(350);
                         }
                     }
                 }
             }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _linuxActiveDevices.TryRemove(dev.Path, out _);
+            if (_linuxActiveDevices.IsEmpty)
             {
                 IsConnected = false;
-                await Task.Delay(500, ct).ConfigureAwait(false);
+                SetActiveGlyphStyle(ControllerGlyphStyle.Xbox);
+            }
+            else if (!_linuxActiveDevices.Values.Any(v => v))
+            {
+                SetActiveGlyphStyle(ControllerGlyphStyle.Xbox);
             }
         }
     }
 
-    private void HandleLinuxButton(byte number)
+    private void HandleLinuxButton(byte number, bool isPlayStation)
     {
+        if (isPlayStation)
+        {
+            // Linux hid-playstation: 0=Cross, 1=Circle, 2=Triangle, 3=Square, 4=L1, 5=R1
+            switch (number)
+            {
+                case 0: Emit(GamepadNavAction.Confirm); break;         // Cross
+                case 1: Emit(GamepadNavAction.Back); break;            // Circle
+                case 2: Emit(GamepadNavAction.SecondaryAction); break; // Triangle
+                case 3: Emit(GamepadNavAction.SyncAction); break;      // Square
+                case 4: Emit(GamepadNavAction.PrevTab); break;         // L1
+                case 5: Emit(GamepadNavAction.NextTab); break;         // R1
+            }
+            return;
+        }
+
         switch (number)
         {
             case 0: Emit(GamepadNavAction.Confirm); break;         // A
@@ -181,11 +337,20 @@ public sealed class GamepadInputService : IDisposable
         int lastDirY = 0;
         DateTime nextRepeatX = DateTime.MinValue;
         DateTime nextRepeatY = DateTime.MinValue;
+        DateTime nextHidScan = DateTime.MinValue;
 
         while (!ct.IsCancellationRequested)
         {
             try
             {
+                DateTime now = DateTime.UtcNow;
+                if (now >= nextHidScan)
+                {
+                    nextHidScan = now.AddSeconds(1);
+                    bool hasSonyHid = DetectWindowsPlayStationController();
+                    SetActiveGlyphStyle(hasSonyHid ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
+                }
+
                 if (_paused)
                 {
                     await Task.Delay(100, ct).ConfigureAwait(false);
@@ -212,12 +377,12 @@ public sealed class GamepadInputService : IDisposable
                     if ((newlyPressed & 0x0002) != 0) Emit(GamepadNavAction.Down);
                     if ((newlyPressed & 0x0004) != 0) Emit(GamepadNavAction.Left);
                     if ((newlyPressed & 0x0008) != 0) Emit(GamepadNavAction.Right);
-                    if ((newlyPressed & 0x1000) != 0) Emit(GamepadNavAction.Confirm);         // A
-                    if ((newlyPressed & 0x2000) != 0) Emit(GamepadNavAction.Back);            // B
-                    if ((newlyPressed & 0x4000) != 0) Emit(GamepadNavAction.SyncAction);      // X
-                    if ((newlyPressed & 0x8000) != 0) Emit(GamepadNavAction.SecondaryAction); // Y
-                    if ((newlyPressed & 0x0100) != 0) Emit(GamepadNavAction.PrevTab);         // LB
-                    if ((newlyPressed & 0x0200) != 0) Emit(GamepadNavAction.NextTab);         // RB
+                    if ((newlyPressed & 0x1000) != 0) Emit(GamepadNavAction.Confirm);         // A / Cross
+                    if ((newlyPressed & 0x2000) != 0) Emit(GamepadNavAction.Back);            // B / Circle
+                    if ((newlyPressed & 0x4000) != 0) Emit(GamepadNavAction.SyncAction);      // X / Square
+                    if ((newlyPressed & 0x8000) != 0) Emit(GamepadNavAction.SecondaryAction); // Y / Triangle
+                    if ((newlyPressed & 0x0100) != 0) Emit(GamepadNavAction.PrevTab);         // LB / L1
+                    if ((newlyPressed & 0x0200) != 0) Emit(GamepadNavAction.NextTab);         // RB / R1
 
                     int dirX = state.Gamepad.ThumbLX < -16000 ? -1 : state.Gamepad.ThumbLX > 16000 ? 1 : 0;
                     int dirY = state.Gamepad.ThumbLY > 16000 ? -1 : state.Gamepad.ThumbLY < -16000 ? 1 : 0;
@@ -248,7 +413,7 @@ public sealed class GamepadInputService : IDisposable
                 }
                 else
                 {
-                    IsConnected = false;
+                    IsConnected = ActiveGlyphStyle == ControllerGlyphStyle.PlayStation;
                 }
 
                 await Task.Delay(16, ct).ConfigureAwait(false);
@@ -262,6 +427,58 @@ public sealed class GamepadInputService : IDisposable
                 await Task.Delay(250, ct).ConfigureAwait(false);
             }
         }
+    }
+
+    private static bool DetectWindowsPlayStationController()
+    {
+        try
+        {
+            uint count = 0;
+            uint structSize = (uint)Marshal.SizeOf<RAWINPUTDEVICELIST>();
+            if (GetRawInputDeviceList(null, ref count, structSize) != 0 || count == 0)
+            {
+                return false;
+            }
+
+            var list = new RAWINPUTDEVICELIST[count];
+            uint fetched = GetRawInputDeviceList(list, ref count, structSize);
+            if (fetched == uint.MaxValue) return false;
+
+            const uint rimTypeHid = 2;
+            const uint ridiDeviceInfo = 0x2000000b;
+            const uint sonyVendorId = 0x054C;
+
+            for (int i = 0; i < fetched; i++)
+            {
+                if (list[i].dwType != rimTypeHid || list[i].hDevice == IntPtr.Zero) continue;
+
+                uint infoSize = 0;
+                _ = GetRawInputDeviceInfoW(list[i].hDevice, ridiDeviceInfo, null, ref infoSize);
+                if (infoSize < 24 || infoSize > 256) continue;
+
+                byte[] buf = new byte[infoSize];
+                BitConverter.TryWriteBytes(buf, infoSize);
+                uint res = GetRawInputDeviceInfoW(list[i].hDevice, ridiDeviceInfo, buf, ref infoSize);
+                if (res == uint.MaxValue || res < 24) continue;
+
+                uint dwType = BitConverter.ToUInt32(buf, 4);
+                uint vendorId = BitConverter.ToUInt32(buf, 8);
+                ushort usagePage = BitConverter.ToUInt16(buf, 20);
+                ushort usage = BitConverter.ToUInt16(buf, 22);
+
+                if (dwType == rimTypeHid
+                    && vendorId == sonyVendorId
+                    && usagePage == 0x0001
+                    && (usage == 0x0004 || usage == 0x0005))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+        }
+        return false;
     }
 
     private void CheckRepeatAxis(int dir, ref DateTime nextRepeat, int negVal, GamepadNavAction negAction, GamepadNavAction posAction)
@@ -381,16 +598,50 @@ public sealed class GamepadInputService : IDisposable
 
     private static async Task<string?> CaptureLinuxJsAsync(CancellationToken ct)
     {
-        if (!File.Exists("/dev/input/js0"))
+        List<LinuxJsDevice> devices = EnumerateLinuxGamepads();
+        while (devices.Count == 0 && !ct.IsCancellationRequested)
+        {
+            await Task.Delay(150, ct).ConfigureAwait(false);
+            devices = EnumerateLinuxGamepads();
+        }
+        if (devices.Count == 0 || ct.IsCancellationRequested)
         {
             return null;
         }
 
-        var buttons = new bool[16];
-        var axes = new short[8];
+        using var localCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var tasks = devices.Select(dev => CaptureSingleLinuxJsAsync(dev, localCts.Token)).ToList();
+
+        while (tasks.Count > 0)
+        {
+            Task<string?> finished = await Task.WhenAny(tasks).ConfigureAwait(false);
+            tasks.Remove(finished);
+            string? result = null;
+            try
+            {
+                result = await finished.ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+
+            if (!string.IsNullOrWhiteSpace(result))
+            {
+                localCts.Cancel();
+                return result;
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<string?> CaptureSingleLinuxJsAsync(LinuxJsDevice dev, CancellationToken ct)
+    {
+        var buttons = new bool[24];
+        var axes = new short[16];
         var packet = new byte[8];
 
-        using var fs = new FileStream("/dev/input/js0", FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var fs = new FileStream(dev.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         while (!ct.IsCancellationRequested)
         {
             int offset = 0;
@@ -413,20 +664,37 @@ public sealed class GamepadInputService : IDisposable
                 buttons[number] = pressed;
                 if (!isInit && pressed && !wasPressed)
                 {
-                    string? btnName = number switch
-                    {
-                        0 => "A",
-                        1 => "B",
-                        2 => "X",
-                        3 => "Y",
-                        4 => "LB",
-                        5 => "RB",
-                        6 => "Back / View",
-                        7 => "Start",
-                        9 => "LS Click",
-                        10 => "RS Click",
-                        _ => null
-                    };
+                    string? btnName = dev.IsPlayStation
+                        ? number switch
+                        {
+                            0 => "A",           // Cross
+                            1 => "B",           // Circle
+                            2 => "Y",           // Triangle
+                            3 => "X",           // Square
+                            4 => "LB",          // L1
+                            5 => "RB",          // R1
+                            6 => "LT",          // L2 digital
+                            7 => "RT",          // R2 digital
+                            8 => "Back / View", // Create / Share
+                            9 => "Start",       // Options
+                            11 => "LS Click",   // L3
+                            12 => "RS Click",   // R3
+                            _ => null
+                        }
+                        : number switch
+                        {
+                            0 => "A",
+                            1 => "B",
+                            2 => "X",
+                            3 => "Y",
+                            4 => "LB",
+                            5 => "RB",
+                            6 => "Back / View",
+                            7 => "Start",
+                            9 => "LS Click",
+                            10 => "RS Click",
+                            _ => null
+                        };
                     if (btnName is not null) return btnName;
                 }
             }
@@ -521,6 +789,26 @@ public sealed class GamepadInputService : IDisposable
 
     [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")]
     private static extern uint XInputGetState910(uint dwUserIndex, out XInputState pState);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetRawInputDeviceList(
+        [Out] RAWINPUTDEVICELIST[]? pRawInputDeviceList,
+        ref uint puiNumDevices,
+        uint cbSize);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetRawInputDeviceInfoW(
+        IntPtr hDevice,
+        uint uiCommand,
+        [In, Out] byte[]? pData,
+        ref uint pcbSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RAWINPUTDEVICELIST
+    {
+        public IntPtr hDevice;
+        public uint dwType;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct XInputGamepad
