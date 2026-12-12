@@ -4,8 +4,18 @@ using System.Text.Json;
 
 namespace Golem.Sync;
 
+public sealed class PendingBugReportRecord
+{
+    public string GameId { get; set; } = "";
+    public string GameTitle { get; set; } = "";
+    public string ZipPath { get; set; } = "";
+    public string CreatedUtc { get; set; } = "";
+}
+
 public static class BugBundlePacker
 {
+    private const string PendingQueueFileName = "pending_auto_reports.json";
+    private static readonly object _pendingLock = new();
     public static async Task<string> CreateHandheldBugBundleAsync(
         HandheldStorageManager storage,
         InstalledGameState game,
@@ -88,6 +98,189 @@ public static class BugBundlePacker
         }
 
         return zipPath;
+    }
+
+    public static async Task<string> CreateLaunchFailureBugBundleAsync(
+        HandheldStorageManager storage,
+        InstalledGameState game,
+        string launchMode,
+        int exitCode,
+        string failureSummary,
+        IEnumerable<string>? extraLogPaths = null,
+        CancellationToken ct = default)
+    {
+        string bundleDir = storage.GetGameBugBundleDir(game.GameId);
+        string slug = SyncPathHelper.SlugifyGameId(game.GameTitle).Replace("-", "_");
+        string digits = (Random.Shared.Next(10000, 99999)).ToString();
+        string zipName = $"golem_br-{slug}-crash-{digits}.zip";
+        string zipPath = Path.Combine(bundleDir, zipName);
+
+        if (File.Exists(zipPath))
+        {
+            File.Delete(zipPath);
+        }
+
+        string logPath = storage.GetGameLogPath(game.GameId);
+        string settingsPath = storage.GetGameSettingsFile(game.GameId);
+
+        using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
+
+        string summaryText = string.IsNullOrWhiteSpace(failureSummary)
+            ? $"Process exited with code {exitCode}."
+            : failureSummary.Trim();
+        string noteText = $"[AUTO LAUNCH FAILURE REPORT] {game.GameTitle} ({game.ActiveVersion}) failed on {launchMode} (ExitCode={exitCode}).\n\n{summaryText}";
+        await WriteTextEntryAsync(zip, "note.txt", noteText, ct).ConfigureAwait(false);
+
+        var sysSb = new StringBuilder();
+        sysSb.AppendLine($"Game: {game.GameTitle}");
+        sysSb.AppendLine($"GameId: {game.GameId}");
+        sysSb.AppendLine($"Platform: {game.Platform}");
+        sysSb.AppendLine($"RC Version: {game.ActiveVersion}");
+        sysSb.AppendLine($"Device Alias: {storage.Settings.DeviceAlias}");
+        sysSb.AppendLine($"Host OS: {Environment.OSVersion}");
+        sysSb.AppendLine($"Launch Mode: {launchMode}");
+        sysSb.AppendLine($"Exit Code: {exitCode}");
+        sysSb.AppendLine($"Captured UTC: {DateTime.UtcNow:O}");
+        await WriteTextEntryAsync(zip, "system.txt", sysSb.ToString(), ct).ConfigureAwait(false);
+
+        var stateObj = new
+        {
+            origin = "player",
+            source = "golem_play_auto_crash",
+            launch_failed = true,
+            device_alias = storage.Settings.DeviceAlias,
+            game_id = game.GameId,
+            game_title = game.GameTitle,
+            platform = game.Platform,
+            rc_version = game.ActiveVersion,
+            launch_mode = launchMode,
+            exit_code = exitCode,
+            failure_summary = summaryText,
+            timestamp_utc = DateTime.UtcNow.ToString("O")
+        };
+        await WriteTextEntryAsync(zip, "state.json", JsonSerializer.Serialize(stateObj, GolemSyncDefaults.JsonOptions), ct).ConfigureAwait(false);
+
+        if (File.Exists(settingsPath))
+        {
+            await WriteFileEntryAsync(zip, settingsPath, "settings.json", ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await WriteTextEntryAsync(zip, "settings.json", "{}", ct).ConfigureAwait(false);
+        }
+
+        if (File.Exists(logPath))
+        {
+            string logTail = ReadTail(logPath, 512 * 1024);
+            await WriteTextEntryAsync(zip, "port.log", logTail, ct).ConfigureAwait(false);
+        }
+
+        if (extraLogPaths is not null)
+        {
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string extraPath in extraLogPaths)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(extraPath) || !File.Exists(extraPath)) continue;
+                string tail = ReadTail(extraPath, 512 * 1024);
+                if (string.IsNullOrEmpty(tail)) continue;
+                string baseName = Path.GetFileName(extraPath);
+                string entryName = baseName;
+                int suffix = 2;
+                while (!usedNames.Add(entryName))
+                {
+                    string stem = Path.GetFileNameWithoutExtension(baseName);
+                    string ext = Path.GetExtension(baseName);
+                    entryName = $"{stem}_{suffix}{ext}";
+                    suffix++;
+                }
+                await WriteTextEntryAsync(zip, $"crash_logs/{entryName}", tail, ct).ConfigureAwait(false);
+            }
+        }
+
+        return zipPath;
+    }
+
+    public static void EnqueuePendingBugReport(HandheldStorageManager storage, string gameId, string gameTitle, string zipPath)
+    {
+        if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath)) return;
+        string queueFile = Path.Combine(storage.BugBundlesDir, PendingQueueFileName);
+        lock (_pendingLock)
+        {
+            List<PendingBugReportRecord> list = LoadPendingQueueNoLock(queueFile)
+                .Where(r => !string.IsNullOrWhiteSpace(r.ZipPath) && File.Exists(r.ZipPath))
+                .ToList();
+            if (!list.Any(r => string.Equals(r.ZipPath, zipPath, StringComparison.OrdinalIgnoreCase)))
+            {
+                list.Add(new PendingBugReportRecord
+                {
+                    GameId = gameId,
+                    GameTitle = gameTitle,
+                    ZipPath = zipPath,
+                    CreatedUtc = DateTime.UtcNow.ToString("O")
+                });
+                SavePendingQueueNoLock(queueFile, list);
+            }
+        }
+    }
+
+    public static List<PendingBugReportRecord> ListPendingBugReports(HandheldStorageManager storage)
+    {
+        string queueFile = Path.Combine(storage.BugBundlesDir, PendingQueueFileName);
+        lock (_pendingLock)
+        {
+            List<PendingBugReportRecord> list = LoadPendingQueueNoLock(queueFile);
+            List<PendingBugReportRecord> existing = list
+                .Where(r => !string.IsNullOrWhiteSpace(r.ZipPath) && File.Exists(r.ZipPath))
+                .ToList();
+            if (existing.Count != list.Count)
+            {
+                SavePendingQueueNoLock(queueFile, existing);
+            }
+            return existing;
+        }
+    }
+
+    public static void RemovePendingBugReport(HandheldStorageManager storage, string zipPath)
+    {
+        if (string.IsNullOrWhiteSpace(zipPath)) return;
+        string queueFile = Path.Combine(storage.BugBundlesDir, PendingQueueFileName);
+        lock (_pendingLock)
+        {
+            List<PendingBugReportRecord> list = LoadPendingQueueNoLock(queueFile);
+            int removed = list.RemoveAll(r => string.Equals(r.ZipPath, zipPath, StringComparison.OrdinalIgnoreCase));
+            if (removed > 0)
+            {
+                SavePendingQueueNoLock(queueFile, list);
+            }
+        }
+    }
+
+    private static List<PendingBugReportRecord> LoadPendingQueueNoLock(string queueFile)
+    {
+        try
+        {
+            if (!File.Exists(queueFile)) return [];
+            return JsonSerializer.Deserialize<List<PendingBugReportRecord>>(File.ReadAllText(queueFile), GolemSyncDefaults.JsonOptions) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static void SavePendingQueueNoLock(string queueFile, List<PendingBugReportRecord> items)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(queueFile)!);
+            string tmp = $"{queueFile}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(items, GolemSyncDefaults.JsonOptions), Encoding.UTF8);
+            File.Move(tmp, queueFile, overwrite: true);
+        }
+        catch
+        {
+        }
     }
 
     public static List<string> ListInGameBugReports(HandheldStorageManager storage, string gameId)

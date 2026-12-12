@@ -10,10 +10,12 @@ public sealed class LaunchResult
 {
     public bool Success { get; set; }
     public bool NeedsProtonDownload { get; set; }
+    public bool ProcessAttempted { get; set; }
     public string LaunchMode { get; set; } = "";
     public int ExitCode { get; set; }
     public string Message { get; set; } = "";
     public List<string> NewInGameReports { get; set; } = [];
+    public List<string> ExtraCrashLogPaths { get; set; } = [];
 }
 
 public sealed class GameLauncherService
@@ -255,7 +257,7 @@ public sealed class GameLauncherService
                 psi.Environment["SteamGameId"] = compatResolved;
             }
             psi.Environment["PROTON_LOG"] = developerMode ? "1" : "0";
-            psi.Environment["WINEDEBUG"] = developerMode ? "" : "-all";
+            psi.Environment["WINEDEBUG"] = developerMode ? "" : "err+all";
         }
         else
         {
@@ -268,6 +270,7 @@ public sealed class GameLauncherService
 
         string logPath = _storage.GetGameLogPath(game.GameId);
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
+        AppendLogLine(logPath, $"[Launch] WorkDir={exeDir} | ExeExists={File.Exists(targetExe)} | ProtonScript={protonScript ?? "<none>"} | Runner={psi.FileName}");
         string? envSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
         string? envSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
         string? envCompatAppId = psi.Environment.TryGetValue("STEAM_COMPAT_APP_ID", out var cid)
@@ -280,6 +283,8 @@ public sealed class GameLauncherService
 
         _gamepad.Pause();
         int exitCode = -1;
+        DateTime sessionStartUtc = DateTime.UtcNow;
+        bool processAttempted = true;
         var outputTail = new List<string>(16);
         try
         {
@@ -308,7 +313,15 @@ public sealed class GameLauncherService
 
             if (!proc.Start())
             {
-                return new LaunchResult { Success = false, LaunchMode = launchMode, Message = "Process failed to start." };
+                return new LaunchResult
+                {
+                    Success = false,
+                    ProcessAttempted = processAttempted,
+                    LaunchMode = launchMode,
+                    ExitCode = exitCode,
+                    ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
+                    Message = "Process failed to start."
+                };
             }
 
             proc.BeginOutputReadLine();
@@ -325,8 +338,10 @@ public sealed class GameLauncherService
             return new LaunchResult
             {
                 Success = false,
+                ProcessAttempted = processAttempted,
                 LaunchMode = launchMode,
                 ExitCode = exitCode,
+                ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
                 Message = $"Launch failed ({launchMode}): {ex.Message}"
             };
         }
@@ -364,9 +379,11 @@ public sealed class GameLauncherService
         return new LaunchResult
         {
             Success = exitCode == 0,
+            ProcessAttempted = processAttempted,
             LaunchMode = launchMode,
             ExitCode = exitCode,
             NewInGameReports = newReports,
+            ExtraCrashLogPaths = exitCode == 0 ? [] : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
             Message = exitCode == 0
                 ? $"Exited cleanly ({launchMode})."
                 : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}"
@@ -547,6 +564,78 @@ public sealed class GameLauncherService
         catch
         {
         }
+    }
+
+    private static List<string> CollectSessionCrashLogs(string releaseDir, string exeDir, DateTime sessionStartUtc)
+    {
+        var results = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        DateTime cutoffUtc = sessionStartUtc.AddSeconds(-5);
+
+        void TryAddIfRecent(string? path, bool alwaysIfExists = false)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (!File.Exists(full)) return;
+                if (!alwaysIfExists && File.GetLastWriteTimeUtc(full) < cutoffUtc) return;
+                if (seen.Add(full)) results.Add(full);
+            }
+            catch
+            {
+            }
+        }
+
+        string? parentDir = Directory.GetParent(exeDir)?.FullName;
+        string[] baseDirs = new[] { exeDir, parentDir, Path.Combine(releaseDir, "win-x64") }
+            .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray()!;
+
+        foreach (string dir in baseDirs)
+        {
+            TryAddIfRecent(Path.Combine(dir, "error.log"));
+            TryAddIfRecent(Path.Combine(dir, "log.txt"));
+            TryAddIfRecent(Path.Combine(dir, "FarCry_d3d9.log"));
+
+            string logsSub = Path.Combine(dir, "User Data", "Logs");
+            if (Directory.Exists(logsSub))
+            {
+                try
+                {
+                    foreach (string logFile in Directory.EnumerateFiles(logsSub, "*.log", SearchOption.TopDirectoryOnly))
+                    {
+                        bool isVehCrash = Path.GetFileName(logFile).Equals("crash_veh.log", StringComparison.OrdinalIgnoreCase);
+                        TryAddIfRecent(logFile, alwaysIfExists: isVehCrash);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrWhiteSpace(home) && Directory.Exists(home))
+                {
+                    string? latestSteamLog = Directory.EnumerateFiles(home, "steam-*.log", SearchOption.TopDirectoryOnly)
+                        .Where(p => File.GetLastWriteTimeUtc(p) >= cutoffUtc)
+                        .OrderByDescending(File.GetLastWriteTimeUtc)
+                        .FirstOrDefault();
+                    TryAddIfRecent(latestSteamLog);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return results;
     }
 
     private static void AppendLogLine(string logPath, string line)

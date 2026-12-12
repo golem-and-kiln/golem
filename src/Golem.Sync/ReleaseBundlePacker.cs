@@ -8,6 +8,7 @@ public sealed class PortTargetDiscovery
     public string PortDir { get; set; } = "";
     public string? WindowsExePath { get; set; }
     public string? WindowsBinDir { get; set; }
+    public string? NativeGameRoot { get; set; }
     public string? LinuxExePath { get; set; }
     public string? LinuxBinDir { get; set; }
     public List<string> ModFolders { get; set; } = [];
@@ -35,6 +36,28 @@ public static class ReleaseBundlePacker
     private static readonly HashSet<string> SkippedRuntimeFiles = new(StringComparer.OrdinalIgnoreCase)
     {
         "CMakeCache.txt", "compile_commands.json", "CTestTestfile.cmake", "build.ninja", "cmake_install.cmake", "build_rev.h"
+    };
+
+    private static readonly HashSet<string> SkippedNativePcDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "editor", "screenshots", "backups", ".git", "_golem_vanilla_backup"
+    };
+
+    private static readonly string[] SkippedNativePcRelPrefixes =
+    [
+        "user data/logs/", "user data/screenshots/", "user data/save/"
+    ];
+
+    private static readonly HashSet<string> SkippedNativePcFiles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "editor.exe", "farcry_winsv.exe", "editor.lua", "farcry_d3d9.log", "error.log", "log.txt", "editor.log", "collectibles.cfg"
+    };
+
+    private static readonly HashSet<string> AlreadyCompressedExts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pak", ".zip", ".7z", ".rar", ".gz", ".xz",
+        ".ogg", ".mp3", ".bik", ".webm", ".mp4",
+        ".jpg", ".jpeg", ".png", ".dds"
     };
 
     public static PortTargetDiscovery DiscoverPortTargets(string portDir)
@@ -125,16 +148,29 @@ public static class ReleaseBundlePacker
         string? nativeExePath = null,
         string? portVersion = null,
         string? versionNotes = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? nativeGameRoot = null)
     {
         PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
             ? DiscoverPortTargets(portDir)
             : new PortTargetDiscovery();
 
+        string? effectiveWinRoot = null;
         if (!targets.HasAnyBinary && !string.IsNullOrWhiteSpace(nativeExePath) && File.Exists(nativeExePath))
         {
             targets.WindowsExePath = nativeExePath;
             targets.WindowsBinDir = Path.GetDirectoryName(nativeExePath);
+            if (!string.IsNullOrWhiteSpace(nativeGameRoot) && Directory.Exists(nativeGameRoot))
+            {
+                string rootFull = Path.GetFullPath(nativeGameRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string rootPrefix = rootFull + Path.DirectorySeparatorChar;
+                string exeFull = Path.GetFullPath(nativeExePath);
+                if (exeFull.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    effectiveWinRoot = rootFull;
+                    targets.NativeGameRoot = effectiveWinRoot;
+                }
+            }
         }
 
         if (!targets.HasAnyBinary)
@@ -230,9 +266,18 @@ public static class ReleaseBundlePacker
 
         if (!string.IsNullOrWhiteSpace(targets.WindowsExePath) && !string.IsNullOrWhiteSpace(targets.WindowsBinDir))
         {
-            string exeName = Path.GetFileName(targets.WindowsExePath);
-            manifest.WindowsRelativeExe = $"win-x64/{exeName}";
-            await AddRuntimeFolderAsync(zip, targets.WindowsBinDir, "win-x64", ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(effectiveWinRoot))
+            {
+                string relExe = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(effectiveWinRoot, targets.WindowsExePath));
+                manifest.WindowsRelativeExe = $"win-x64/{relExe}";
+                await AddRuntimeFolderAsync(zip, effectiveWinRoot, "win-x64", ct, isNativePcRoot: true).ConfigureAwait(false);
+            }
+            else
+            {
+                string exeName = Path.GetFileName(targets.WindowsExePath);
+                manifest.WindowsRelativeExe = $"win-x64/{exeName}";
+                await AddRuntimeFolderAsync(zip, targets.WindowsBinDir, "win-x64", ct).ConfigureAwait(false);
+            }
         }
 
         if (includeMods && targets.ModFolders.Count > 0 && !string.IsNullOrWhiteSpace(portDir))
@@ -271,27 +316,39 @@ public static class ReleaseBundlePacker
         return SyncPathHelper.IsElfBinary(path);
     }
 
-    private static async Task AddRuntimeFolderAsync(ZipArchive zip, string sourceDir, string zipPrefix, CancellationToken ct)
+    internal static bool ShouldSkipRuntimeFile(string relForwardSlash, string fileName, string ext, bool isNativePcRoot)
+    {
+        string[] segments = relForwardSlash.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length > 1 && segments[..^1].Any(seg => SkippedRuntimeDirs.Contains(seg))) return true;
+        if (isNativePcRoot)
+        {
+            if (segments.Length > 1 && segments[..^1].Any(seg => SkippedNativePcDirs.Contains(seg))) return true;
+            if (SkippedNativePcRelPrefixes.Any(prefix => relForwardSlash.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) return true;
+        }
+        if (!string.IsNullOrEmpty(ext) && SyncPathHelper.IsRetailMediaFile(fileName)) return true;
+
+        if (SkippedRuntimeFiles.Contains(fileName)) return true;
+        if (isNativePcRoot && SkippedNativePcFiles.Contains(fileName)) return true;
+        if (SkippedRuntimeExts.Contains(ext)) return true;
+
+        string lowName = fileName.ToLowerInvariant();
+        if ((ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(ext))
+            && ExcludeExeSubstrs.Any(bad => lowName.Contains(bad, StringComparison.Ordinal)))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static async Task AddRuntimeFolderAsync(ZipArchive zip, string sourceDir, string zipPrefix, CancellationToken ct, bool isNativePcRoot = false)
     {
         foreach (string file in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
         {
             ct.ThrowIfCancellationRequested();
             string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(sourceDir, file));
-            string[] segments = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            if (segments.Length > 1 && segments[..^1].Any(seg => SkippedRuntimeDirs.Contains(seg))) continue;
-            if (SyncPathHelper.IsRetailMediaFile(file)) continue;
-
             string fileName = Path.GetFileName(file);
-            if (SkippedRuntimeFiles.Contains(fileName)) continue;
             string ext = Path.GetExtension(file);
-            if (SkippedRuntimeExts.Contains(ext)) continue;
-
-            string lowName = fileName.ToLowerInvariant();
-            if ((ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) || string.IsNullOrEmpty(ext))
-                && ExcludeExeSubstrs.Any(bad => lowName.Contains(bad, StringComparison.Ordinal)))
-            {
-                continue;
-            }
+            if (ShouldSkipRuntimeFile(rel, fileName, ext, isNativePcRoot)) continue;
 
             await WriteEntryFromFileAsync(zip, file, $"{zipPrefix}/{rel}", ct).ConfigureAwait(false);
         }
@@ -312,7 +369,11 @@ public static class ReleaseBundlePacker
     private static async Task WriteEntryFromFileAsync(ZipArchive zip, string filePath, string entryPath, CancellationToken ct)
     {
         var fi = new FileInfo(filePath);
-        ZipArchiveEntry entry = zip.CreateEntry(entryPath, CompressionLevel.Fastest);
+        string ext = Path.GetExtension(filePath);
+        CompressionLevel level = AlreadyCompressedExts.Contains(ext)
+            ? CompressionLevel.NoCompression
+            : CompressionLevel.Fastest;
+        ZipArchiveEntry entry = zip.CreateEntry(entryPath, level);
         entry.LastWriteTime = new DateTimeOffset(fi.LastWriteTimeUtc, TimeSpan.Zero);
         await using Stream es = entry.Open();
         await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 128, useAsync: true);

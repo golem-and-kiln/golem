@@ -758,8 +758,11 @@ public partial class HandheldWorkspaceView : UserControl
         foreach (InstalledGameState remoteGame in filtered)
         {
             ResolvedProjectRecord? proj = FindMatchingLocalProject(remoteGame);
-            PortTargetDiscovery targets = proj is not null && !string.IsNullOrWhiteSpace(proj.Snapshot.PcPortDir)
-                ? ReleaseBundlePacker.DiscoverPortTargets(proj.Snapshot.PcPortDir)
+            UnifiedGameEntry? unified = proj is not null && _syncService is not null
+                ? _syncService.FindUnifiedByIdOrTitle(remoteGame.GameId, proj.Snapshot.Title)
+                : null;
+            PortTargetDiscovery targets = proj is not null
+                ? GolemBuildSyncService.DiscoverEffectivePortTargets(proj, unified, proj.Snapshot.PcPortDir, proj.Snapshot.PlatformId)
                 : new PortTargetDiscovery();
 
             bool highlighted = !string.IsNullOrWhiteSpace(_highlightedGameTitle)
@@ -1041,13 +1044,14 @@ public partial class HandheldWorkspaceView : UserControl
         string tmpZip = IOPath.Combine(IOPath.GetTempPath(), $"golem_rc_{Guid.NewGuid():N}.zip");
         try
         {
-            PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
+            string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
+            UnifiedGameEntry? unified = _syncService.FindUnifiedByIdOrTitle(gameId, proj.Snapshot.Title);
+            PortTargetDiscovery targets = GolemBuildSyncService.DiscoverEffectivePortTargets(proj, unified, portDir, proj.Snapshot.PlatformId);
+            PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
             string version = PortVersionService.FormatDisplay(portVer.Version);
             StatusText.Text = $"Packing {cleanTitle} ({version})...";
             AppendLog($"Packing {cleanTitle} ({version})...");
 
-            string gameId = SyncPathHelper.SlugifyGameId(proj.Snapshot.Title);
-            UnifiedGameEntry? unified = _syncService.FindUnifiedByIdOrTitle(gameId, proj.Snapshot.Title);
             GameMetadataPayload? meta = _syncService.BuildMetadataPayload(unified, proj);
             (string? coverPath, string? heroPath) = _syncService.ResolveArtworkPaths(unified, proj);
 
@@ -1063,8 +1067,10 @@ public partial class HandheldWorkspaceView : UserControl
                 metadata: meta,
                 coverImagePath: coverPath,
                 heroImagePath: heroPath,
+                nativeExePath: targets.WindowsExePath,
                 portVersion: portVer.Version,
-                versionNotes: portVer.Notes);
+                versionNotes: portVer.Notes,
+                nativeGameRoot: targets.NativeGameRoot);
 
             var progress = new Progress<TransferProgress>(p =>
             {

@@ -233,6 +233,17 @@ public partial class GameDetailWorkspaceView : UserControl
             ?? _game.Mods[0];
     }
 
+    private ModProjectEntry? GetLaunchablePcModProject()
+    {
+        if (_game is null || !_game.IsNativePc) return null;
+        ModProjectEntry? mod = GetActiveModProject();
+        if (mod is null || string.IsNullOrWhiteSpace(mod.ModdedPath) || !Directory.Exists(mod.ModdedPath))
+        {
+            return null;
+        }
+        return mod;
+    }
+
     private void RenderHeader()
     {
         if (_game is null) return;
@@ -428,8 +439,10 @@ public partial class GameDetailWorkspaceView : UserControl
                 break;
 
             case GameHeaderActionKind.LaunchGame:
+                ModProjectEntry? pcMod = GetLaunchablePcModProject();
                 bool canLaunch = _game is not null && (
-                    (_game.Snapshot is not null && PortWorkspaceView.ResolveLaunchableExePath(_game.Snapshot) is not null)
+                    pcMod is not null
+                    || (_game.Snapshot is not null && PortWorkspaceView.ResolveLaunchableExePath(_game.Snapshot) is not null)
                     || ResolveCommunityPortExePath(_game.CommunityPort) is not null
                     || (_game.Snapshot is null && _game.Mods.Count > 0));
                 HeaderPrimaryActionBtn.IsVisible = true;
@@ -440,9 +453,11 @@ public partial class GameDetailWorkspaceView : UserControl
                 HeaderPrimaryActionBtn.Foreground = ParseBrush("#ECFDF5", "#ECFDF5");
                 ToolTip.SetTip(
                     HeaderPrimaryActionBtn,
-                    canLaunch
-                        ? "Launch the game executable"
-                        : "Executable not found — configure path in PC Port tab");
+                    pcMod is not null
+                        ? $"Launch modded game ({pcMod.ModdedPath})"
+                        : (canLaunch
+                            ? "Launch the game executable"
+                            : "Executable not found — configure path in PC Port tab"));
                 break;
 
             default:
@@ -480,7 +495,18 @@ public partial class GameDetailWorkspaceView : UserControl
                 break;
 
             case GameHeaderActionKind.LaunchGame:
-                if (_game.Snapshot is not null)
+                if (GetLaunchablePcModProject() is { } pcMod)
+                {
+                    try
+                    {
+                        ModWorkspaceService.LaunchGame(pcMod, modded: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowHeaderActionFeedback($"Launch failed: {ex.Message}");
+                    }
+                }
+                else if (_game.Snapshot is not null)
                 {
                     PortWorkspaceView.TryLaunchGameExecutable(_game.Snapshot);
                 }

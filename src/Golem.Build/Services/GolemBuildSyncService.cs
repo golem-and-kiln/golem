@@ -562,14 +562,10 @@ public sealed class GolemBuildSyncService : IDisposable
                     if (!seenIds.Add(gameId)) continue;
 
                     string? portDir = proj?.Snapshot.PcPortDir ?? entry.Snapshot?.PcPortDir;
-                    PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
-                        ? ReleaseBundlePacker.DiscoverPortTargets(portDir)
-                        : new PortTargetDiscovery();
-
                     bool isNativePc = entry.IsNativePc;
-                    string? nativeExe = isNativePc ? ResolveNativePcExe(proj, entry) : null;
+                    PortTargetDiscovery targets = DiscoverEffectivePortTargets(proj, entry, portDir, entry.Platform);
                     bool hasFinishedPort = (entry.PcPortComplete || targets.HasAnyBinary) && targets.HasAnyBinary;
-                    bool hasNativePcOption = isNativePc && !string.IsNullOrWhiteSpace(nativeExe);
+                    bool hasNativePcOption = isNativePc && targets.HasAnyBinary;
 
                     if (!hasFinishedPort && !hasNativePcOption)
                     {
@@ -606,7 +602,7 @@ public sealed class GolemBuildSyncService : IDisposable
                         SaveCompositeSha256 = saveRev.CompositeSha256,
                         IsNativePc = isNativePc,
                         HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
-                        HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath) || !string.IsNullOrWhiteSpace(nativeExe),
+                        HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath),
                         HasRom = hasRom,
                         RomFileName = hasRom ? Path.GetFileName(romPath) : null,
                         RomSizeBytes = romSize,
@@ -704,13 +700,11 @@ public sealed class GolemBuildSyncService : IDisposable
         string platform = proj?.Snapshot.PlatformId ?? entry!.Platform;
         string? portDir = proj?.Snapshot.PcPortDir ?? entry?.Snapshot?.PcPortDir;
         string? romPath = proj?.RomFilePath ?? entry?.Snapshot?.RomFilePath;
-        string? nativeExe = string.Equals(platform, "pc", StringComparison.OrdinalIgnoreCase)
-            ? ResolveNativePcExe(proj, entry)
-            : null;
+        PortTargetDiscovery targets = DiscoverEffectivePortTargets(proj, entry, portDir, platform);
 
         (string? cover, string? hero) = ResolveArtworkPaths(entry, proj);
         GameMetadataPayload? meta = BuildMetadataPayload(entry, proj);
-        PortVersionInfo portVer = PortVersionService.LoadOrDefault(portDir);
+        PortVersionInfo portVer = PortVersionService.EnsureAutoVersioned(portDir, targets);
 
         string tmpZip = Path.Combine(Path.GetTempPath(), $"golem_dl_{SyncPathHelper.SanitizeSegment(gameId)}_{Guid.NewGuid():N}.zip");
         string version = PortVersionService.FormatDisplay(portVer.Version);
@@ -727,10 +721,11 @@ public sealed class GolemBuildSyncService : IDisposable
             metadata: meta,
             coverImagePath: cover,
             heroImagePath: hero,
-            nativeExePath: nativeExe,
+            nativeExePath: targets.WindowsExePath,
             portVersion: portVer.Version,
             versionNotes: portVer.Notes,
-            ct: ct).ConfigureAwait(false);
+            ct: ct,
+            nativeGameRoot: targets.NativeGameRoot).ConfigureAwait(false);
 
         return tmpZip;
     }
@@ -747,19 +742,110 @@ public sealed class GolemBuildSyncService : IDisposable
         return (romPath, Path.GetFileName(romPath), platform, sha);
     }
 
-    private static string? ResolveNativePcExe(ResolvedProjectRecord? proj, UnifiedGameEntry? entry)
+    internal static PortTargetDiscovery DiscoverEffectivePortTargets(
+        ResolvedProjectRecord? proj,
+        UnifiedGameEntry? entry,
+        string? portDir,
+        string platform)
     {
+        PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
+            ? ReleaseBundlePacker.DiscoverPortTargets(portDir)
+            : new PortTargetDiscovery();
+
+        bool isNativePc = entry?.IsNativePc == true
+            || string.Equals(platform, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
+        if (isNativePc && !targets.HasAnyBinary)
+        {
+            var nativeTarget = ResolveNativePcLaunchTarget(proj, entry);
+            if (nativeTarget is not null)
+            {
+                targets.WindowsExePath = nativeTarget.Value.ExePath;
+                targets.WindowsBinDir = Path.GetDirectoryName(nativeTarget.Value.ExePath);
+                targets.NativeGameRoot = nativeTarget.Value.GameRootDir;
+            }
+        }
+
+        return targets;
+    }
+
+    internal static (string ExePath, string GameRootDir)? ResolveNativePcLaunchTarget(
+        ResolvedProjectRecord? proj,
+        UnifiedGameEntry? entry)
+    {
+        if (entry?.Mods is { Count: > 0 })
+        {
+            IEnumerable<ModProjectEntry> orderedMods = entry.Mods
+                .OrderByDescending(m => string.Equals(m.Status, "active", StringComparison.OrdinalIgnoreCase))
+                .ThenBy(m => m.Title, StringComparer.OrdinalIgnoreCase);
+
+            foreach (ModProjectEntry mod in orderedMods)
+            {
+                if (string.IsNullOrWhiteSpace(mod.ModdedPath) || !Directory.Exists(mod.ModdedPath))
+                {
+                    continue;
+                }
+
+                string fullRoot = Path.GetFullPath(mod.ModdedPath);
+                string rootPrefix = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                string? exeRel = mod.ExeRelativePath;
+                if (string.IsNullOrWhiteSpace(exeRel))
+                {
+                    exeRel = ModWorkspaceService.TryFindRecommendedExeRelative(fullRoot, mod.Title);
+                }
+
+                if (!string.IsNullOrWhiteSpace(exeRel))
+                {
+                    string cand = Path.GetFullPath(Path.Combine(fullRoot, exeRel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (cand.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(cand))
+                    {
+                        return (cand, fullRoot);
+                    }
+                }
+
+                string? fallbackRel = ModWorkspaceService.TryFindRecommendedExeRelative(fullRoot, mod.Title);
+                if (!string.IsNullOrWhiteSpace(fallbackRel))
+                {
+                    string cand = Path.GetFullPath(Path.Combine(fullRoot, fallbackRel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (cand.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(cand))
+                    {
+                        return (cand, fullRoot);
+                    }
+                }
+            }
+        }
+
+        string? installDir = proj?.PcInstallDir ?? entry?.Snapshot?.PcInstallDir;
         string? romPath = proj?.RomFilePath ?? entry?.Snapshot?.RomFilePath;
         if (!string.IsNullOrWhiteSpace(romPath) && File.Exists(romPath) && romPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
-            return romPath;
+            string exeFull = Path.GetFullPath(romPath);
+            return (exeFull, ResolveFallbackPcGameRoot(exeFull, installDir));
         }
-        string? installDir = proj?.PcInstallDir ?? entry?.Snapshot?.PcInstallDir;
+
         if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
         {
-            return Directory.EnumerateFiles(installDir, "*.exe", SearchOption.TopDirectoryOnly).FirstOrDefault();
+            string? topExe = Directory.EnumerateFiles(installDir, "*.exe", SearchOption.TopDirectoryOnly).FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(topExe))
+            {
+                return (Path.GetFullPath(topExe), Path.GetFullPath(installDir));
+            }
         }
+
         return null;
+    }
+
+    private static string ResolveFallbackPcGameRoot(string exeFull, string? installDir)
+    {
+        if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
+        {
+            string rootFull = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string rootPrefix = rootFull + Path.DirectorySeparatorChar;
+            if (exeFull.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return rootFull;
+            }
+        }
+        return Path.GetDirectoryName(exeFull) ?? "";
     }
 
     public List<(ResolvedProjectRecord Project, SaveConflictRecord Conflict)> ListAllPcSaveConflicts()

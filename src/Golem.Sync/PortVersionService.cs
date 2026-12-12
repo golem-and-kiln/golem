@@ -291,6 +291,51 @@ public static class PortVersionService
             sb.Append("win:").Append(Path.GetFileName(targets.WindowsExePath)).Append(':')
               .Append(ComputeSha256Cached(targets.WindowsExePath)).Append('\n');
         }
+        if (!string.IsNullOrWhiteSpace(targets.NativeGameRoot) && Directory.Exists(targets.NativeGameRoot))
+        {
+            string rootFull = Path.GetFullPath(targets.NativeGameRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            sb.Append("pcroot:").Append(Path.GetFileName(rootFull)).Append('\n');
+
+            if (!string.IsNullOrWhiteSpace(targets.WindowsBinDir) && Directory.Exists(targets.WindowsBinDir))
+            {
+                foreach (string dllPath in Directory.EnumerateFiles(targets.WindowsBinDir, "*.dll", SearchOption.TopDirectoryOnly)
+                    .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        sb.Append("dll:").Append(Path.GetFileName(dllPath)).Append(':')
+                          .Append(ComputeSha256Cached(dllPath)).Append('\n');
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
+            var contentEntries = new List<(string Rel, long Length, long Ticks)>();
+            try
+            {
+                foreach (FileInfo fi in new DirectoryInfo(rootFull).EnumerateFiles("*", SearchOption.AllDirectories))
+                {
+                    string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(rootFull, fi.FullName));
+                    if (ReleaseBundlePacker.ShouldSkipRuntimeFile(rel, fi.Name, fi.Extension, isNativePcRoot: true))
+                    {
+                        continue;
+                    }
+                    contentEntries.Add((rel, fi.Length, fi.LastWriteTimeUtc.Ticks));
+                }
+            }
+            catch
+            {
+            }
+
+            contentEntries.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Rel, b.Rel));
+            foreach (var entry in contentEntries)
+            {
+                sb.Append("file:").Append(entry.Rel).Append(':')
+                  .Append(entry.Length).Append(':').Append(entry.Ticks).Append('\n');
+            }
+        }
         if (sb.Length == 0) return "";
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
         return Convert.ToHexString(hash).ToLowerInvariant()[..16];

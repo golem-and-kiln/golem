@@ -117,6 +117,7 @@ public partial class MainWindow : Window
     private readonly object _pendingReqLock = new();
     private readonly List<HandheldPendingRequest> _pendingRequests = [];
     private readonly ConcurrentDictionary<string, TaskCompletionSource<HandheldTransferStatusUpdate>> _pendingTransferWaiters = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _pendingBugFlushLock = new(1, 1);
     private TaskCompletionSource<bool>? _catalogPushWaiter;
     private Action<HandheldTransferStatusUpdate>? _activeTransferProgressCallback;
     private readonly CancellationTokenSource _wiredMonitorCts = new();
@@ -252,6 +253,7 @@ public partial class MainWindow : Window
                 if (HasActiveDevPcConnection)
                 {
                     _ = SyncMissingArtAndMetaFromBuildAsync();
+                    _ = TryFlushPendingBugReportsAsync();
                     if (_lastWorkingBuildTarget is null && !_catalogViaReversePush)
                     {
                         _ = LoadCatalogAsync(forceRefresh: true);
@@ -2347,6 +2349,7 @@ public partial class MainWindow : Window
         }
         _catalogPushWaiter?.TrySetResult(true);
         _ = AutoScrapeMissingCatalogCoversAsync(_catalog.ToList());
+        _ = TryFlushPendingBugReportsAsync();
     }
 
     private void HandleTransferStatusUpdate(HandheldTransferStatusUpdate update)
@@ -3456,17 +3459,9 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (!res.Success)
+            if (res.NewInGameReports.Count > 0)
             {
-                ShowPopupModal(
-                    badge: "LAUNCH FAILED",
-                    title: $"Could Not Launch {launchedGame.GameTitle}",
-                    summary: res.Message,
-                    isError: true);
-            }
-            else
-            {
-                if (res.NewInGameReports.Count > 0 && CanReachAnyBuildPeer())
+                if (CanReachAnyBuildPeer())
                 {
                     int syncedReports = 0;
                     string lastReportMsg = "";
@@ -3478,13 +3473,50 @@ public partial class MainWindow : Window
                             syncedReports++;
                             lastReportMsg = msg;
                         }
+                        else
+                        {
+                            BugBundlePacker.EnqueuePendingBugReport(_storage, launchedGame.GameId, launchedGame.GameTitle, reportPath);
+                        }
                     }
                     if (syncedReports > 0)
                     {
                         SetStatus(syncedReports == 1 ? lastReportMsg : $"Synced {syncedReports} in-game bug report(s) to Golem Build.");
                     }
                 }
+                else
+                {
+                    foreach (string reportPath in res.NewInGameReports)
+                    {
+                        BugBundlePacker.EnqueuePendingBugReport(_storage, launchedGame.GameId, launchedGame.GameTitle, reportPath);
+                    }
+                }
+            }
 
+            if (!res.Success)
+            {
+                string failureSummary = res.Message;
+                if (!res.NeedsProtonDownload && res.ProcessAttempted)
+                {
+                    string autoReportStatus = await ReportLaunchFailureAsync(
+                        launchedGame,
+                        res.LaunchMode,
+                        res.ExitCode,
+                        res.Message,
+                        res.ExtraCrashLogPaths);
+                    if (!string.IsNullOrWhiteSpace(autoReportStatus))
+                    {
+                        failureSummary = $"{failureSummary}\n\n{autoReportStatus}";
+                    }
+                }
+
+                ShowPopupModal(
+                    badge: "LAUNCH FAILED",
+                    title: $"Could Not Launch {launchedGame.GameTitle}",
+                    summary: failureSummary,
+                    isError: true);
+            }
+            else
+            {
                 if (IsPrimaryHandheld && CanReachAnyBuildPeer())
                 {
                     await SendGameSavesCoreAsync(launchedGame, ResolveBuildTarget(), silentIfEmpty: true);
@@ -3494,7 +3526,16 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             SetStatus($"Launch error: {ex.Message}");
-            ShowPopupModal("LAUNCH FAILED", $"Could Not Launch {launchedGame.GameTitle}", ex.Message, isError: true);
+            string autoReportStatus = await ReportLaunchFailureAsync(
+                launchedGame,
+                "unknown",
+                -1,
+                ex.Message,
+                null);
+            string summary = string.IsNullOrWhiteSpace(autoReportStatus)
+                ? ex.Message
+                : $"{ex.Message}\n\n{autoReportStatus}";
+            ShowPopupModal("LAUNCH FAILED", $"Could Not Launch {launchedGame.GameTitle}", summary, isError: true);
         }
         finally
         {
@@ -3933,6 +3974,76 @@ public partial class MainWindow : Window
     {
         if (ResolveBuildTarget() is not null || IsLatchedToBuild) return true;
         return _discovery?.GetPeers().Any(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)) == true;
+    }
+
+    private async Task<string> ReportLaunchFailureAsync(
+        InstalledGameState game,
+        string launchMode,
+        int exitCode,
+        string failureSummary,
+        IEnumerable<string>? extraLogPaths)
+    {
+        try
+        {
+            string crashZip = await BugBundlePacker.CreateLaunchFailureBugBundleAsync(
+                _storage,
+                game,
+                launchMode,
+                exitCode,
+                failureSummary,
+                extraLogPaths);
+
+            if (CanReachAnyBuildPeer())
+            {
+                var (ok, _) = await UploadBugBundleWithReverseFallbackAsync(game.GameId, game.GameTitle, crashZip);
+                if (ok)
+                {
+                    return "Crash bug report automatically sent to Golem Build.";
+                }
+            }
+
+            BugBundlePacker.EnqueuePendingBugReport(_storage, game.GameId, game.GameTitle, crashZip);
+            return "Crash bug report saved locally and queued to sync when Golem Build is reachable.";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private async Task TryFlushPendingBugReportsAsync()
+    {
+        if (_shuttingDown || !CanReachAnyBuildPeer()) return;
+        if (!await _pendingBugFlushLock.WaitAsync(0)) return;
+        try
+        {
+            List<PendingBugReportRecord> pending = BugBundlePacker.ListPendingBugReports(_storage);
+            if (pending.Count == 0) return;
+
+            int sent = 0;
+            foreach (PendingBugReportRecord item in pending)
+            {
+                if (!CanReachAnyBuildPeer()) break;
+                var (ok, _) = await UploadBugBundleWithReverseFallbackAsync(item.GameId, item.GameTitle, item.ZipPath);
+                if (ok)
+                {
+                    BugBundlePacker.RemovePendingBugReport(_storage, item.ZipPath);
+                    sent++;
+                }
+            }
+
+            if (sent > 0)
+            {
+                SetStatus($"Synced {sent} queued crash bug report(s) to Golem Build.");
+            }
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _pendingBugFlushLock.Release();
+        }
     }
 
     private async Task<(bool Ok, string Message)> UploadBugBundleWithReverseFallbackAsync(
