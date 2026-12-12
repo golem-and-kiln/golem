@@ -123,7 +123,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
         if (newer is not null)
         {
             newer.UpdateAvailable = true;
-            newer.Message = $"Update available via {newer.Source}: v{newer.Manifest!.Version} (build {newer.Manifest.BuildId})";
+            newer.Message = $"Update available via {newer.Source}: {AppVersionInfo.FormatDisplay(newer.Manifest!.Version)}";
             return newer;
         }
 
@@ -139,7 +139,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
         return new UpdateCheckResult
         {
             UpdateAvailable = false,
-            Message = $"Up to date (v{current.Version} · build {current.BuildId})."
+            Message = $"Up to date ({AppVersionInfo.FormatDisplay(current.Version)})."
         };
     }
 

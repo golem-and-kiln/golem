@@ -20,7 +20,7 @@ public static class AppVersionInfo
                 {
                     if (string.IsNullOrWhiteSpace(parsed.Version))
                     {
-                        parsed.Version = ReadAssemblyMetadata("GolemPlayVersion") ?? "0.1.20-beta";
+                        parsed.Version = ReadAssemblyMetadata("GolemPlayVersion") ?? "0.1.21";
                     }
                     return parsed;
                 }
@@ -42,11 +42,26 @@ public static class AppVersionInfo
 
         return new LocalBuildInfo
         {
-            Version = !string.IsNullOrWhiteSpace(metaVer) ? metaVer : (!string.IsNullOrWhiteSpace(infoVer) ? infoVer : "0.1.20-beta"),
+            Version = !string.IsNullOrWhiteSpace(metaVer) ? metaVer : (!string.IsNullOrWhiteSpace(infoVer) ? infoVer : "0.1.21"),
             BuildId = !string.IsNullOrWhiteSpace(metaBuild) ? metaBuild : "dev",
             BuildUtc = "",
             Tag = "golem-play-v0.1.0-beta"
         };
+    }
+
+    public static string FormatDisplay(string? version)
+    {
+        string raw = (version ?? "").Trim();
+        if (raw.StartsWith('v') || raw.StartsWith('V'))
+        {
+            raw = raw[1..].Trim();
+        }
+        int dash = raw.IndexOf('-');
+        if (dash > 0)
+        {
+            raw = raw[..dash].Trim();
+        }
+        return string.IsNullOrWhiteSpace(raw) ? "v0.1.21" : $"v{raw}";
     }
 
     public static bool IsDevBinDirectory()

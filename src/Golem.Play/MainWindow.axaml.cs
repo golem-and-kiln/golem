@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private static bool IsBrowsePage(int page) => page is PageLibrary or PageCatalog;
 
     private const string SettingsSecDeveloper = "developer";
+    private const string SettingsSecScraping = "scraping";
     private const string SettingsSecGeneral = "general";
     private const string SettingsSecUpdates = "updates";
 
@@ -1928,7 +1929,7 @@ public partial class MainWindow : Window
                 DownloadsRetryBtn.IsVisible = true;
                 DownloadsEmptyTitleText.Text = devMode ? "Could not load Golem Build catalog" : "Could not load catalog";
                 DownloadsEmptyHintText.Text = devMode
-                    ? $"{_catalogStatusError} [build {_currentBuild.BuildId}] — Your installed Library games still work normally."
+                    ? $"{_catalogStatusError} — Your installed Library games still work normally."
                     : "Check your internet connection and tap Retry Catalog.";
                 DownloadsEmptyHintText.IsVisible = true;
             }
@@ -2633,6 +2634,7 @@ public partial class MainWindow : Window
         string norm = (sectionId ?? "").Trim().ToLowerInvariant() switch
         {
             "about" or "device" or SettingsSecGeneral => SettingsSecGeneral,
+            SettingsSecScraping => SettingsSecScraping,
             "connection" or SettingsSecDeveloper => SettingsSecDeveloper,
             "proton" => SettingsSecUpdates,
             _ => SettingsSecUpdates
@@ -2642,6 +2644,7 @@ public partial class MainWindow : Window
         Control? target = norm switch
         {
             SettingsSecGeneral => GeneralSection,
+            SettingsSecScraping => ScrapingSection,
             SettingsSecDeveloper => DeveloperSection,
             _ => UpdatesSection
         };
@@ -2663,6 +2666,7 @@ public partial class MainWindow : Window
         _activeSettingsSection = sectionId;
         UpdateSettingsTocButton(TocUpdatesBtn, TocUpdatesIcon, sectionId == SettingsSecUpdates);
         UpdateSettingsTocButton(TocGeneralBtn, TocGeneralIcon, sectionId == SettingsSecGeneral);
+        UpdateSettingsTocButton(TocScrapingBtn, TocScrapingIcon, sectionId == SettingsSecScraping);
         UpdateSettingsTocButton(TocDeveloperBtn, TocDeveloperIcon, sectionId == SettingsSecDeveloper);
     }
 
@@ -2698,6 +2702,7 @@ public partial class MainWindow : Window
                  {
                      (SettingsSecUpdates, UpdatesSection),
                      (SettingsSecGeneral, GeneralSection),
+                     (SettingsSecScraping, ScrapingSection),
                      (SettingsSecDeveloper, DeveloperSection)
                  })
         {
@@ -2726,27 +2731,6 @@ public partial class MainWindow : Window
         }
         RefreshLibrary();
         _ = SyncMissingArtAndMetaFromBuildAsync();
-        _ = LoadCatalogAsync(forceRefresh: true);
-    }
-
-    private async void OnRetryLanClicked(object? sender, RoutedEventArgs e)
-    {
-        if (_server is not null && !_headlessRender)
-        {
-            if (!_server.IsRunning)
-            {
-                await _server.StartAsync();
-            }
-            UpdateLanStatusBadge();
-            SetStatus(_server.IsRunning
-                ? $"HTTP listener active (port {_server.ListenPort}). Refreshing LAN..."
-                : $"HTTP listener error: {_server.LastError}");
-        }
-        if (_discovery is not null)
-        {
-            _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
-        }
-        UpdatePeersUi();
         _ = LoadCatalogAsync(forceRefresh: true);
     }
 
@@ -3132,8 +3116,9 @@ public partial class MainWindow : Window
         LoadProtonSettingsUi();
         LinuxDesktopRegPanel.IsVisible = OperatingSystem.IsLinux();
         StoragePathsText.Text = $"{_storage.RootDir} ({SyncPathHelper.FormatBytes(_storage.GetFreeSpaceBytes())} free)";
-        AppUpdateVersionText.Text = $"Installed Version: v{_currentBuild.Version} · build {_currentBuild.BuildId}";
-        SettingsVersionFooterText.Text = $"Golem Play v{_currentBuild.Version} · build {_currentBuild.BuildId}";
+        AppUpdateVersionText.Text = $"Installed Version: {AppVersionInfo.FormatDisplay(_currentBuild.Version)}";
+        SettingsVersionFooterText.Text = $"Golem Play {AppVersionInfo.FormatDisplay(_currentBuild.Version)}";
+        RefreshDevSgdbKeyUi();
         RefreshPairingUi();
         UpdateDevModeUi();
     }
@@ -3304,7 +3289,6 @@ public partial class MainWindow : Window
     private void UpdateDevModeUi()
     {
         bool on = _storage.Settings.DeveloperMode;
-        DevModeBadge.IsVisible = on;
         if (DevGitHubKeyPanel is not null)
         {
             DevGitHubKeyPanel.IsVisible = on;
@@ -4007,17 +3991,18 @@ public partial class MainWindow : Window
         {
             _storage.SaveUpdateState(state);
         }
-        items.Add($"Golem Play: updated to v{_currentBuild.Version} (build {_currentBuild.BuildId})");
+        string verDisplay = AppVersionInfo.FormatDisplay(_currentBuild.Version);
+        items.Add($"Golem Play: updated to {verDisplay}");
 
         UpdateBanner.Background = Brush.Parse("#064E3B");
         UpdateBanner.BorderBrush = Brush.Parse("#10B981");
         UpdateBannerPill.Background = Brush.Parse("#059669");
         UpdateBannerBadgeText.Text = "UPDATED";
-        UpdateBannerText.Text = $"Golem Play updated to v{_currentBuild.Version} (build {_currentBuild.BuildId}). ROMs, Saves & Controls preserved.";
+        UpdateBannerText.Text = $"Golem Play updated to {verDisplay}. ROMs, Saves & Controls preserved.";
         UpdateBannerProgress.IsVisible = false;
         BannerInstallUpdateBtn.IsVisible = false;
         UpdateBanner.IsVisible = true;
-        AppUpdateStatusText.Text = $"Updated to v{_currentBuild.Version} (build {_currentBuild.BuildId}).";
+        AppUpdateStatusText.Text = $"Updated to {verDisplay}.";
 
         ShowUpdateCompletePopup(
             items.Count > 1 ? "Updates Complete" : "Update Complete",
@@ -4085,12 +4070,14 @@ public partial class MainWindow : Window
             if (!appUpdateEligible)
             {
                 AppUpdateStatusText.Text = appRes.Message;
-                SetStatus($"Golem Play is up to date (v{_currentBuild.Version}).");
+                SetStatus($"Golem Play is up to date ({AppVersionInfo.FormatDisplay(_currentBuild.Version)}).");
                 return;
             }
 
-            string line = $"• Golem Play ({_pendingAppUpdate!.Source}): v{_currentBuild.Version} → v{_pendingAppUpdate.Manifest!.Version} (build {_pendingAppUpdate.Manifest.BuildId})";
-            AppUpdateStatusText.Text = $"Update available: v{_pendingAppUpdate.Manifest.Version} ({_pendingAppUpdate.Source}).";
+            string curVer = AppVersionInfo.FormatDisplay(_currentBuild.Version);
+            string nextVer = AppVersionInfo.FormatDisplay(_pendingAppUpdate.Manifest!.Version);
+            string line = $"• Golem Play ({_pendingAppUpdate!.Source}): {curVer} → {nextVer}";
+            AppUpdateStatusText.Text = $"Update available: {nextVer} ({_pendingAppUpdate.Source}).";
             SetStatus("Golem Play app update available.");
 
             ShowUpdatePromptModal(
@@ -4872,12 +4859,16 @@ public partial class MainWindow : Window
 
                 Assert(!DevGitHubKeyPanel.IsVisible, "DevGitHubKeyPanel (and gated Connection controls) must stay hidden when Developer Mode is OFF");
                 Assert(TocGeneralBtn.IsVisible && GeneralSection.IsVisible, "Settings General TOC & section must be visible");
+                Assert(TocScrapingBtn.IsVisible && ScrapingSection.IsVisible, "Settings Scraping TOC & section must be visible");
                 Assert(CheckProtonUpdateBtn.IsVisible, "Proton Updates Check for Latest button must be visible");
+                Assert(!AppUpdateVersionText.Text!.Contains("build ", StringComparison.OrdinalIgnoreCase),
+                    $"AppUpdateVersionText must not contain build numbers, got '{AppUpdateVersionText.Text}'");
                 int idxUpdates = SettingsContentStack.Children.IndexOf(UpdatesSection);
                 int idxGeneral = SettingsContentStack.Children.IndexOf(GeneralSection);
+                int idxScraping = SettingsContentStack.Children.IndexOf(ScrapingSection);
                 int idxDev = SettingsContentStack.Children.IndexOf(DeveloperSection);
-                Assert(idxUpdates >= 0 && idxGeneral == idxUpdates + 1 && idxDev == idxGeneral + 1,
-                    $"Settings stack must be strictly Updates -> General -> Developer (got {idxUpdates},{idxGeneral},{idxDev})");
+                Assert(idxUpdates >= 0 && idxGeneral == idxUpdates + 1 && idxScraping == idxGeneral + 1 && idxDev == idxScraping + 1,
+                    $"Settings stack must be strictly Updates -> General -> Scraping -> Developer (got {idxUpdates},{idxGeneral},{idxScraping},{idxDev})");
                 Assert(ConnectionSection is StackPanel, "Developer ConnectionSection must be a flat StackPanel (no nested card bubble)");
 
                 // Verify strict single-version Proton prune deletes old version and keeps latest only
@@ -5015,9 +5006,11 @@ public partial class MainWindow : Window
 
                 Console.WriteLine("[self-test] Dev-gated blank Catalog + Settings order + OS env handoff + sheeshfr-mods parser (OK)");
 
-                // 5. Green UPDATED banner auto-dismiss test
+                // 5. Green UPDATED banner auto-dismiss + clean version-only text test
                 ShowPostUpdateBanner();
                 Assert(UpdateBanner.IsVisible && Equals(UpdateBannerBadgeText.Text, "UPDATED"), "Post-update banner must be visible with UPDATED pill");
+                Assert(!UpdateBannerText.Text!.Contains("build ", StringComparison.OrdinalIgnoreCase),
+                    $"UpdateBannerText must not contain build numbers, got '{UpdateBannerText.Text}'");
                 UpdateCompleteOverlay.IsVisible = false;
                 SchedulePostUpdateBannerAutoDismiss(120);
                 var bannerFrame = new DispatcherFrame();
