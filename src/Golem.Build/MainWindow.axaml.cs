@@ -2507,6 +2507,7 @@ public partial class MainWindow : Window
         }
 
         SteamGridDbService.RunSelfTest();
+        DecompProgressEstimator.RunSelfTest();
         SmartGameIntakeService.RunSelfTest();
 
         string jfgBoxUrl = Golem.Sync.BoxArtScraperService.BuildLibretroBoxartUrl("Nintendo_-_Nintendo_64", "Jet Force Gemini (USA)");
@@ -4171,7 +4172,7 @@ public partial class MainWindow : Window
         {
             double erDecompReadyPct = Views.HomeWorkspaceView.GetDecompReadyInfo(er).Percent;
             double erPortPct = er.PortReport?.PortPercent ?? 0.0;
-            if (erDecompReadyPct < 25.0 || erPortPct < 80.0)
+            if (erDecompReadyPct < 10.0 || erPortPct < 80.0)
             {
                 throw new InvalidOperationException(
                     $"Eternal Ring progress check failed: decompReady={erDecompReadyPct}, port={erPortPct}.");

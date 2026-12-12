@@ -104,12 +104,9 @@ public partial class KfCanvasView : UserControl
     {
         _currentSnapshot = snapshot;
 
-        int totalStages = snapshot.PipelineSteps.Count;
-        int completeStages = snapshot.PipelineSteps.Count(s => s.Percent >= 100.0);
-        double overallPct = totalStages > 0
-            ? snapshot.PipelineSteps.Average(s => Math.Clamp(s.Percent, 0.0, 100.0))
-            : 0.0;
-        _isDecompComplete = totalStages > 0 && completeStages == totalStages;
+        DecompTimeProgress prog = DecompProgressEstimator.Compute(snapshot);
+        double overallPct = prog.Percent;
+        _isDecompComplete = prog.IsComplete;
 
         if (DecompTitleText is not null)
         {
@@ -120,7 +117,11 @@ public partial class KfCanvasView : UserControl
             IBrush pctBrush = overallPct >= 90.0
                 ? ParseBrush("#10B981", "#10B981")
                 : (overallPct >= 50.0 ? ParseBrush("#38BDF8", "#38BDF8") : ParseBrush("#F59E0B", "#F59E0B"));
-            DecompProgressValueText.Text = $"{overallPct:0.0}% ({completeStages} of {totalStages} stages complete)";
+            DecompProgressValueText.Text = prog.IsComplete
+                ? $"{overallPct:0.0}% ({prog.CompleteStages} of {prog.TotalStages} stages complete)"
+                : (overallPct <= 0.0
+                    ? $"0.0% (~{DecompProgressEstimator.FormatDuration(prog.TotalMinutes)} est. · 0/{prog.TotalStages} stages)"
+                    : $"{overallPct:0.0}% (~{DecompProgressEstimator.FormatDuration(prog.EarnedMinutes)} / ~{DecompProgressEstimator.FormatDuration(prog.TotalMinutes)} est. · {prog.CompleteStages}/{prog.TotalStages} stages)");
             DecompProgressValueText.Foreground = pctBrush;
             DecompProgressBarHost.Children.Clear();
             DecompProgressBarHost.Children.Add(BuildBar(overallPct, pctBrush, 7, new Thickness(0)));

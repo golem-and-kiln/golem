@@ -1839,28 +1839,20 @@ public partial class HomeWorkspaceView : UserControl
 
     internal static (double Percent, string ValueText, string AccentHex) GetDecompReadyInfo(GameCanvasSnapshot snap)
     {
-        double decompPct = GetCompletionPct(snap, out _);
-        PipelineStep? publishStep = snap.PipelineSteps.FirstOrDefault(s => string.Equals(s.DetailKind, "publish", StringComparison.OrdinalIgnoreCase));
-        PipelineStep? cleanStep = snap.PipelineSteps.FirstOrDefault(s => string.Equals(s.DetailKind, "clean_c", StringComparison.OrdinalIgnoreCase));
-
-        bool publishUnaudited = publishStep is null
-            || (publishStep.Percent <= 0.0
-                && string.Equals(publishStep.Detail, "Pending polish & export", StringComparison.OrdinalIgnoreCase));
-
-        if (!publishUnaudited && publishStep is not null)
+        if (snap.PipelineSteps.Count > 0)
         {
-            double pubPct = publishStep.Percent;
-            string pubVal = !string.IsNullOrWhiteSpace(publishStep.Value) ? publishStep.Value : $"{pubPct:0.0}%";
-            string pubHex = !string.IsNullOrWhiteSpace(publishStep.AccentHex) ? publishStep.AccentHex : snap.PrimaryPctHex;
-            return (pubPct, pubVal, pubHex);
+            DecompTimeProgress prog = DecompProgressEstimator.Compute(snap);
+            string hex = prog.Percent >= 99.95
+                ? "#10B981"
+                : (prog.Percent >= 50.0 ? "#38BDF8" : (prog.Percent > 0.0 ? "#F59E0B" : "#64748B"));
+            return (prog.Percent, $"{prog.Percent:0.0}%", hex);
         }
 
-        double rawCleanPct = cleanStep?.Percent ?? decompPct;
-        if (rawCleanPct > 0.0)
+        double decompPct = GetCompletionPct(snap, out _);
+        if (decompPct > 0.0)
         {
-            // Cap unaudited/unexported progress at 80% (4/5 gates) so it never marks 100% Decomp Ready.
-            double cappedPct = Math.Min(rawCleanPct, 80.0);
-            string hex = rawCleanPct >= 99.95 ? "#F59E0B" : "#38BDF8";
+            double cappedPct = Math.Min(decompPct, 80.0);
+            string hex = decompPct >= 99.95 ? "#F59E0B" : "#38BDF8";
             return (cappedPct, $"{cappedPct:0.0}%", hex);
         }
 
