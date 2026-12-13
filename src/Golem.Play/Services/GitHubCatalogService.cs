@@ -130,7 +130,7 @@ public sealed class GitHubCatalogService : IDisposable
                 ? gameId[(platform.Length + 1)..]
                 : gameId;
 
-            items.Add(new CatalogGameItem
+            var item = new CatalogGameItem
             {
                 GameId = gameId,
                 GameKey = gameKey,
@@ -149,7 +149,12 @@ public sealed class GitHubCatalogService : IDisposable
                     PlatformLabel = platform.ToUpperInvariant(),
                     Summary = string.IsNullOrWhiteSpace(desc) ? $"Golem GitHub repository ({fullName})." : desc
                 }
-            });
+            };
+            if (BuiltInGameMetadataCatalog.TryGet(gameId, out CatalogMetadataManifest? baseline) && baseline is not null)
+            {
+                ApplyCatalogManifest(item, baseline);
+            }
+            items.Add(item);
         }
 
         return items

@@ -10,4 +10,8 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\data\game_metadata_catalog.json" LogicalName="Golem.Sync.game_metadata_catalog.json" />
+  </ItemGroup>
 </Project>

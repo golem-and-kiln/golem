@@ -31,6 +31,7 @@ public sealed class GamepadInputService : IDisposable
     private bool _disposed;
 
     public event Action<GamepadNavAction>? ActionTriggered;
+    public event Action<double>? RightStickScroll;
     public event Action<ControllerGlyphStyle>? GlyphStyleChanged;
 
     public bool IsPaused => _paused;
@@ -202,6 +203,7 @@ public sealed class GamepadInputService : IDisposable
         int dpadDirY = 0;
         int lastDirX = 0;
         int lastDirY = 0;
+        double rightStickY = 0.0;
         DateTime nextRepeatX = DateTime.MinValue;
         DateTime nextRepeatY = DateTime.MinValue;
         byte[] packet = new byte[8];
@@ -220,6 +222,7 @@ public sealed class GamepadInputService : IDisposable
                     dpadDirY = 0;
                     lastDirX = 0;
                     lastDirY = 0;
+                    rightStickY = 0.0;
                     continue;
                 }
 
@@ -229,6 +232,10 @@ public sealed class GamepadInputService : IDisposable
                     if (_paused) break;
                     CheckRepeatAxis(lastDirX, ref nextRepeatX, -1, GamepadNavAction.Left, GamepadNavAction.Right);
                     CheckRepeatAxis(lastDirY, ref nextRepeatY, -1, GamepadNavAction.Up, GamepadNavAction.Down);
+                    if (Math.Abs(rightStickY) > 0.01)
+                    {
+                        RightStickScroll?.Invoke(rightStickY * 22.0);
+                    }
                     await Task.Delay(16, ct).ConfigureAwait(false);
                 }
 
@@ -291,6 +298,13 @@ public sealed class GamepadInputService : IDisposable
                             }
                             nextRepeatY = DateTime.UtcNow.AddMilliseconds(350);
                         }
+                    }
+                    else if (number == 4)
+                    {
+                        // Axis 4 = Right Stick Y (scroll)
+                        rightStickY = !isInit && Math.Abs((int)value) >= 6500
+                            ? Math.Clamp(value / 32767.0, -1.0, 1.0)
+                            : 0.0;
                     }
                 }
             }
@@ -427,6 +441,14 @@ public sealed class GamepadInputService : IDisposable
                     else
                     {
                         CheckRepeatAxis(lastDirY, ref nextRepeatY, -1, GamepadNavAction.Up, GamepadNavAction.Down);
+                    }
+
+                    double ry = Math.Abs((int)state.Gamepad.ThumbRY) < 6500
+                        ? 0.0
+                        : -Math.Clamp(state.Gamepad.ThumbRY / 32767.0, -1.0, 1.0);
+                    if (Math.Abs(ry) > 0.01)
+                    {
+                        RightStickScroll?.Invoke(ry * 22.0);
                     }
                 }
                 else

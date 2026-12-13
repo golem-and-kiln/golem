@@ -270,18 +270,9 @@
       <Setter Property="BorderThickness" Value="2" />
     </Style>
 
-    <!-- Global high-contrast console focus ring so cards, buttons, toggles, and dropdowns glow clearly on D-pad/stick navigation -->
+    <!-- Delegate gamepad selection visual to dedicated high-contrast GamepadFocusRing overlay -->
     <Style Selector=":is(Control)">
-      <Setter Property="FocusAdorner">
-        <FocusAdornerTemplate>
-          <Border BorderBrush="#38BDF8"
-                  BorderThickness="3"
-                  CornerRadius="9"
-                  Margin="-2"
-                  BoxShadow="0 0 12 1 #9938BDF8"
-                  IsHitTestVisible="False" />
-        </FocusAdornerTemplate>
-      </Setter>
+      <Setter Property="FocusAdorner" Value="{x:Null}" />
     </Style>
   </Application.Styles>
 </Application>

@@ -75,6 +75,8 @@ public partial class MainWindow : Window
     private (InstalledGameState Game, CatalogGameItem Catalog, bool ForceProton)? _pendingPlayUpdatePrompt;
     private readonly Queue<Action> _queuedPromptModals = new();
     private WeakReference<Control>? _lastGamepadFocusedControl;
+    private Control? _highlightedGamepadControl;
+    private bool _gamepadNavActive;
     private bool _downloadingProton;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private string _librarySortMode = "title";
@@ -298,6 +300,7 @@ public partial class MainWindow : Window
                 }
             });
             _gamepad.ActionTriggered += action => Dispatcher.UIThread.Post(() => HandleGamepadAction(action));
+            _gamepad.RightStickScroll += dy => Dispatcher.UIThread.Post(() => HandleRightStickScroll(dy));
             _gamepad.GlyphStyleChanged += _ => Dispatcher.UIThread.Post(() =>
             {
                 if (!_shuttingDown && DetailView.IsVisible)
@@ -321,11 +324,48 @@ public partial class MainWindow : Window
         {
             ApplyUiScale();
             ApplyResponsiveLayout();
+            UpdateGamepadFocusRingPosition();
         };
-        ScalingChanged += (_, _) => ApplyUiScale();
+        ScalingChanged += (_, _) =>
+        {
+            ApplyUiScale();
+            UpdateGamepadFocusRingPosition();
+        };
+        LayoutUpdated += (_, _) =>
+        {
+            if (_gamepadNavActive)
+            {
+                UpdateGamepadFocusRingPosition();
+            }
+        };
+        PointerPressed += (_, _) =>
+        {
+            if (!_runningSelfTest && _gamepadNavActive)
+            {
+                ClearGamepadVisualHighlight();
+            }
+        };
+        if (DetailView is not null)
+        {
+            DetailView.ScrollChanged += (_, _) =>
+            {
+                if (_gamepadNavActive) UpdateGamepadFocusRingPosition();
+            };
+        }
+        if (SettingsScrollViewer is not null)
+        {
+            SettingsScrollViewer.ScrollChanged += (_, _) =>
+            {
+                if (_gamepadNavActive) UpdateGamepadFocusRingPosition();
+            };
+        }
         if (BrowseScrollViewer is not null)
         {
             BrowseScrollViewer.SizeChanged += (_, _) => ApplyResponsiveLayout();
+            BrowseScrollViewer.ScrollChanged += (_, _) =>
+            {
+                if (_gamepadNavActive) UpdateGamepadFocusRingPosition();
+            };
             BrowseScrollViewer.PropertyChanged += (_, ev) =>
             {
                 if (ev.Property == ScrollViewer.ViewportProperty)
@@ -675,6 +715,12 @@ public partial class MainWindow : Window
         else if (!Program.SkipAutoUpdateArg)
         {
             _ = RunStartupAutoUpdateAsync();
+        }
+
+        if (_gamepad?.IsConnected == true && !_headlessRender && !_runningSelfTest && !IsAnyPromptOrTransferModalOpen())
+        {
+            _gamepadNavActive = true;
+            FocusDefaultGamepadControl(force: true);
         }
     }
 
@@ -1065,32 +1111,32 @@ public partial class MainWindow : Window
             Height = _cardPosterHeight,
             HorizontalAlignment = HorizontalAlignment.Center,
             Background = Brush.Parse("#181C28"),
-            CornerRadius = new CornerRadius(8.5, 8.5, 0, 0),
+            CornerRadius = new CornerRadius(8.5),
             ClipToBounds = true
         };
 
         var posterPanel = new Panel();
-        posterPanel.Children.Add(new TextBlock
-        {
-            Text = displayTitle,
-            FontSize = 14,
-            FontWeight = FontWeight.Bold,
-            Foreground = Brush.Parse("#64748B"),
-            TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center,
-            Margin = new Thickness(14),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        });
 
         Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath);
         if (coverBmp is not null)
         {
             posterPanel.Children.Add(BuildCenteredCoverLayer(coverBmp));
         }
-
-        string platUpper = string.IsNullOrWhiteSpace(game.Platform) ? "PORT" : game.Platform.ToUpperInvariant();
-        string platBg = platUpper == "N64" ? "#991B1B" : platUpper == "PS2" ? "#1E3A8A" : platUpper == "PC" ? "#065F46" : "#312E81";
+        else
+        {
+            posterPanel.Children.Add(new TextBlock
+            {
+                Text = displayTitle,
+                FontSize = 14,
+                FontWeight = FontWeight.Bold,
+                Foreground = Brush.Parse("#64748B"),
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(14),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
 
         CatalogGameItem? catUpdate = FindCatalogMatch(game);
         bool hasUpdateBadge = catUpdate is not null && IsGameUpdateAvailable(game, catUpdate);
@@ -1121,61 +1167,11 @@ public partial class MainWindow : Window
 
         posterBox.Child = posterPanel;
         rootStack.Children.Add(posterBox);
+        ToolTip.SetTip(cardBtn, displayTitle);
 
-        // Card Footer
-        var footer = new StackPanel { Spacing = 3, Margin = new Thickness(10, 9, 10, 10) };
-        footer.Children.Add(new TextBlock
-        {
-            Text = displayTitle,
-            FontSize = 13,
-            FontWeight = FontWeight.Bold,
-            Foreground = Brush.Parse("#F8FAFC"),
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-
-        string romTag = !string.IsNullOrWhiteSpace(game.RomFileName) && !game.HasRom ? "Missing ROM" : "";
-        string verLabel = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(game.PortVersion) ? game.PortVersion : game.ActiveVersion);
-        string footerLabel = string.IsNullOrEmpty(romTag) ? verLabel : $"{verLabel} · {romTag}";
-        string footerFg = game.HasRom || string.IsNullOrWhiteSpace(game.RomFileName) ? "#94A3B8" : "#FCA5A5";
-        footer.Children.Add(CreateVersionConsoleRow(footerLabel, footerFg, platUpper, platBg));
-
-        rootStack.Children.Add(footer);
         cardBtn.Content = rootStack;
         cardBtn.Click += (_, _) => OpenGameDetail(game);
         return cardBtn;
-    }
-
-    private static StackPanel CreateVersionConsoleRow(string labelText, string labelFgHex, string platUpper, string platBg)
-    {
-        var row = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        row.Children.Add(new TextBlock
-        {
-            Text = labelText,
-            FontSize = 11,
-            Foreground = Brush.Parse(labelFgHex),
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis
-        });
-        row.Children.Add(new Border
-        {
-            Background = Brush.Parse(platBg),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(6, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = platUpper,
-                FontSize = 9.5,
-                FontWeight = FontWeight.ExtraBold,
-                Foreground = Brush.Parse("#FFFFFF")
-            }
-        });
-        return row;
     }
 
     private void OpenGameDetail(InstalledGameState game, string? scrollToSection = null)
@@ -2810,29 +2806,29 @@ public partial class MainWindow : Window
                 Height = _cardPosterHeight,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Background = Brush.Parse("#181C28"),
-                CornerRadius = new CornerRadius(8.5, 8.5, 0, 0),
+                CornerRadius = new CornerRadius(8.5),
                 ClipToBounds = true
             };
             var posterPanel = new Panel();
-            posterPanel.Children.Add(new TextBlock
-            {
-                Text = item.DisplayTitle,
-                FontSize = 14,
-                FontWeight = FontWeight.Bold,
-                Foreground = Brush.Parse("#64748B"),
-                TextWrapping = TextWrapping.Wrap,
-                TextAlignment = TextAlignment.Center,
-                Margin = new Thickness(14),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            });
             if (coverBmp is not null)
             {
                 posterPanel.Children.Add(BuildCenteredCoverLayer(coverBmp));
             }
-
-            string platUpper = string.IsNullOrWhiteSpace(item.Platform) ? "PC" : item.Platform.ToUpperInvariant();
-            string platBg = platUpper == "N64" ? "#991B1B" : platUpper == "PS2" ? "#1E3A8A" : platUpper == "PC" ? "#065F46" : "#312E81";
+            else
+            {
+                posterPanel.Children.Add(new TextBlock
+                {
+                    Text = item.DisplayTitle,
+                    FontSize = 14,
+                    FontWeight = FontWeight.Bold,
+                    Foreground = Brush.Parse("#64748B"),
+                    TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center,
+                    Margin = new Thickness(14),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
 
             if (updateAvail)
             {
@@ -2867,29 +2863,15 @@ public partial class MainWindow : Window
                     VerticalAlignment = VerticalAlignment.Top,
                     Child = new TextBlock { Text = "ROM READY", FontSize = 9.5, FontWeight = FontWeight.Bold, Foreground = Brush.Parse("#86EFAC") }
                 });
-                ToolTip.SetTip(cardBtn, $"Paired ROM: {pairedRomBadge.Rom.FileName} ({pairedRomBadge.MatchReason})");
+                ToolTip.SetTip(cardBtn, $"{item.DisplayTitle} — Paired ROM: {pairedRomBadge.Rom.FileName} ({pairedRomBadge.MatchReason})");
+            }
+            else
+            {
+                ToolTip.SetTip(cardBtn, item.DisplayTitle);
             }
 
             posterBox.Child = posterPanel;
             stack.Children.Add(posterBox);
-
-            var body = new StackPanel { Spacing = 6, Margin = new Thickness(10) };
-            body.Children.Add(new TextBlock
-            {
-                Text = item.DisplayTitle,
-                FontSize = 13,
-                FontWeight = FontWeight.Bold,
-                Foreground = Brush.Parse("#F8FAFC"),
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-
-            bool isGitHubRepoOnly = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
-                && string.IsNullOrWhiteSpace(item.ReleaseDownloadApiUrl);
-
-            string verLabel = isGitHubRepoOnly ? "Source Repo" : PortVersionService.FormatDisplay(item.PortVersion);
-            body.Children.Add(CreateVersionConsoleRow(verLabel, "#94A3B8", platUpper, platBg));
-
-            stack.Children.Add(body);
             cardBtn.Content = stack;
             if (installedGame is not null)
             {
@@ -3597,7 +3579,35 @@ public partial class MainWindow : Window
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
         if (_capturingEntry is not null) return;
-        if (FocusManager?.GetFocusedElement() is TextBox) return;
+        if (FocusManager?.GetFocusedElement() is TextBox)
+        {
+            if (e.Key == Key.Escape)
+            {
+                FocusDefaultGamepadControl(force: true);
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (e.Key is Key.Up or Key.Down or Key.Left or Key.Right)
+        {
+            HandleGamepadAction(e.Key switch
+            {
+                Key.Up => GamepadNavAction.Up,
+                Key.Down => GamepadNavAction.Down,
+                Key.Left => GamepadNavAction.Left,
+                _ => GamepadNavAction.Right
+            });
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Enter)
+        {
+            HandleGamepadAction(GamepadNavAction.Confirm);
+            e.Handled = true;
+            return;
+        }
 
         if (e.Key is Key.Escape or Key.BrowserBack)
         {
@@ -7374,16 +7384,44 @@ public partial class MainWindow : Window
         return true;
     }
 
+    private bool IsControlInsideBrowseToolbar(Control c)
+    {
+        if (BrowseToolbarGrid is null) return false;
+        Visual? cur = c;
+        while (cur is not null)
+        {
+            if (ReferenceEquals(cur, BrowseToolbarGrid)) return true;
+            cur = cur.GetVisualParent();
+        }
+        return false;
+    }
+
+    private static bool IsControlVisibleInScrollViewport(Control c)
+    {
+        ScrollViewer? sv = c.FindAncestorOfType<ScrollViewer>();
+        if (sv is null || sv.Viewport.Height <= 4) return true;
+        Point? topLeft = c.TranslatePoint(new Point(0, 0), sv);
+        if (topLeft is null) return true;
+        double top = topLeft.Value.Y;
+        double bottom = top + c.Bounds.Height;
+        return bottom > 2 && top < sv.Viewport.Height - 2;
+    }
+
     private List<Control> CollectActiveGamepadFocusables()
     {
         Control? modalRoot = GetActiveGamepadFocusRoot();
+        bool enforceBrowseToolbarTopGate = modalRoot is null
+            && IsBrowsePage(_activePage)
+            && BrowseScrollViewer is not null
+            && BrowseScrollViewer.Offset.Y > 8.0;
+
         IEnumerable<Control> roots = modalRoot is not null
             ? [modalRoot]
             : GetActivePageFocusRoots();
 
         return roots
             .SelectMany(r => r.GetVisualDescendants().OfType<Control>().Prepend(r))
-            .Where(IsGamepadInteractiveControl)
+            .Where(c => IsGamepadInteractiveControl(c) && (!enforceBrowseToolbarTopGate || !IsControlInsideBrowseToolbar(c)))
             .Distinct()
             .ToList();
     }
@@ -7436,20 +7474,87 @@ public partial class MainWindow : Window
         return CollectActiveGamepadFocusables().FirstOrDefault();
     }
 
-    private void SetGamepadFocus(Control? c, bool bringIntoView = false)
+    private void ClearGamepadVisualHighlight()
+    {
+        _gamepadNavActive = false;
+        _highlightedGamepadControl?.Classes.Set("gpSelected", false);
+        _highlightedGamepadControl = null;
+        if (GamepadFocusRing is not null) GamepadFocusRing.IsVisible = false;
+        if (GamepadModePill is not null) GamepadModePill.IsVisible = false;
+    }
+
+    private void UpdateGamepadFocusRingPosition()
+    {
+        if (GamepadFocusRing is null || GamepadFocusLayer is null) return;
+        if (!_gamepadNavActive || _highlightedGamepadControl is null)
+        {
+            GamepadFocusRing.IsVisible = false;
+            return;
+        }
+
+        Control c = _highlightedGamepadControl;
+        if (!c.IsEffectivelyVisible || !c.IsEffectivelyEnabled || c.Bounds.Width < 8 || c.Bounds.Height < 8)
+        {
+            GamepadFocusRing.IsVisible = false;
+            return;
+        }
+
+        Control? modalRoot = GetActiveGamepadFocusRoot();
+        if (modalRoot is null && !IsControlVisibleInScrollViewport(c))
+        {
+            GamepadFocusRing.IsVisible = false;
+            return;
+        }
+
+        Point? topLeft = c.TranslatePoint(new Point(0, 0), GamepadFocusLayer);
+        if (topLeft is null)
+        {
+            GamepadFocusRing.IsVisible = false;
+            return;
+        }
+
+        Canvas.SetLeft(GamepadFocusRing, Math.Round(topLeft.Value.X - 3.0));
+        Canvas.SetTop(GamepadFocusRing, Math.Round(topLeft.Value.Y - 3.0));
+        GamepadFocusRing.Width = Math.Ceiling(c.Bounds.Width + 6.0);
+        GamepadFocusRing.Height = Math.Ceiling(c.Bounds.Height + 6.0);
+        GamepadFocusRing.IsVisible = true;
+        if (GamepadModePill is not null && !_runningSelfTest && !_headlessRender)
+        {
+            GamepadModePill.IsVisible = true;
+        }
+    }
+
+    private void SetGamepadFocus(Control? c, bool bringIntoView = false, bool activateVisual = true)
     {
         if (c is null) return;
+        _highlightedGamepadControl?.Classes.Set("gpSelected", false);
+        _highlightedGamepadControl = c;
+        c.Classes.Set("gpSelected", true);
         _lastGamepadFocusedControl = new WeakReference<Control>(c);
         c.Focus(NavigationMethod.Directional);
         if (bringIntoView)
         {
             c.BringIntoView();
         }
+        if (activateVisual)
+        {
+            _gamepadNavActive = true;
+            if (GamepadModePill is not null)
+            {
+                GamepadModePill.IsVisible = true;
+            }
+            UpdateGamepadFocusRingPosition();
+            Dispatcher.UIThread.Post(UpdateGamepadFocusRingPosition, DispatcherPriority.Render);
+        }
     }
 
     private Control? GetCurrentGamepadFocusedControl(List<Control>? activeFocusables = null)
     {
         List<Control> valid = activeFocusables ?? CollectActiveGamepadFocusables();
+        if (_highlightedGamepadControl is not null && valid.Contains(_highlightedGamepadControl))
+        {
+            return _highlightedGamepadControl;
+        }
         if (FocusManager?.GetFocusedElement() is Control cur && valid.Contains(cur))
         {
             return cur;
@@ -7471,13 +7576,48 @@ public partial class MainWindow : Window
             List<Control> active = CollectActiveGamepadFocusables();
             if (active.Contains(cur))
             {
-                _lastGamepadFocusedControl = new WeakReference<Control>(cur);
+                SetGamepadFocus(cur, bringIntoView: false, activateVisual: _gamepadNavActive);
                 return;
             }
         }
 
         Control? def = GetDefaultGamepadFocusControl();
-        SetGamepadFocus(def);
+        SetGamepadFocus(def, bringIntoView: false, activateVisual: _gamepadNavActive);
+    }
+
+    private ScrollViewer? GetActiveRightStickScrollViewer()
+    {
+        if (UpdatePromptOverlay.IsVisible)
+        {
+            return UpdatePromptListText.FindAncestorOfType<ScrollViewer>();
+        }
+        if (IsAnyPromptOrTransferModalOpen())
+        {
+            return null;
+        }
+        if (_activePage == PageDetail && DetailView.IsVisible) return DetailView;
+        if (_activePage == PageSettings && SettingsScrollViewer.IsVisible) return SettingsScrollViewer;
+        if (IsBrowsePage(_activePage) && BrowseScrollViewer.IsVisible) return BrowseScrollViewer;
+        return null;
+    }
+
+    private void HandleRightStickScroll(double deltaY)
+    {
+        if (_capturingEntry is not null) return;
+        ScrollViewer? scroller = GetActiveRightStickScrollViewer();
+        if (scroller is null) return;
+
+        _gamepadNavActive = true;
+        if (GamepadModePill is not null)
+        {
+            GamepadModePill.IsVisible = true;
+        }
+
+        double maxY = Math.Max(0.0, scroller.Extent.Height - scroller.Viewport.Height);
+        if (scroller.ScrollBarMaximum.Y > maxY) maxY = scroller.ScrollBarMaximum.Y;
+        double nextY = Math.Clamp(scroller.Offset.Y + deltaY, 0.0, maxY);
+        scroller.Offset = new Vector(scroller.Offset.X, nextY);
+        UpdateGamepadFocusRingPosition();
     }
 
     private static bool ActivateGamepadFocusedControl(Control? focused)
@@ -7675,13 +7815,19 @@ public partial class MainWindow : Window
 
     private void MoveGamepadFocus(GamepadNavAction dir)
     {
+        _gamepadNavActive = true;
+        if (GamepadModePill is not null)
+        {
+            GamepadModePill.IsVisible = true;
+        }
+
         List<Control> focusables = CollectActiveGamepadFocusables();
         if (focusables.Count == 0) return;
 
         Control? current = GetCurrentGamepadFocusedControl(focusables);
         if (current is null)
         {
-            Control? initial = GetDefaultGamepadFocusControl();
+            Control? initial = focusables.FirstOrDefault(IsControlVisibleInScrollViewport) ?? GetDefaultGamepadFocusControl();
             if (initial is null || !focusables.Contains(initial))
             {
                 initial = focusables[0];
@@ -7690,40 +7836,64 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (GetActiveGamepadFocusRoot() is null && !IsControlVisibleInScrollViewport(current))
+        {
+            Control? inView = focusables.FirstOrDefault(IsControlVisibleInScrollViewport) ?? current;
+            SetGamepadFocus(inView, bringIntoView: true);
+            return;
+        }
+
         Point? curCenter = current.TranslatePoint(new Point(current.Bounds.Width / 2.0, current.Bounds.Height / 2.0), this);
         if (curCenter is null) return;
 
-        Control? best = null;
-        double bestScore = double.MaxValue;
-
-        foreach (Control cand in focusables)
+        Control? FindBestCandidate(IEnumerable<Control> pool)
         {
-            if (ReferenceEquals(cand, current)) continue;
-            Point? cCenter = cand.TranslatePoint(new Point(cand.Bounds.Width / 2.0, cand.Bounds.Height / 2.0), this);
-            if (cCenter is null) continue;
-
-            double dx = cCenter.Value.X - curCenter.Value.X;
-            double dy = cCenter.Value.Y - curCenter.Value.Y;
-
-            bool matches = dir switch
+            Control? bestHit = null;
+            double bestScore = double.MaxValue;
+            foreach (Control cand in pool)
             {
-                GamepadNavAction.Up => dy < -6,
-                GamepadNavAction.Down => dy > 6,
-                GamepadNavAction.Left => dx < -6,
-                GamepadNavAction.Right => dx > 6,
-                _ => false
-            };
-            if (!matches) continue;
+                if (ReferenceEquals(cand, current)) continue;
+                Point? cCenter = cand.TranslatePoint(new Point(cand.Bounds.Width / 2.0, cand.Bounds.Height / 2.0), this);
+                if (cCenter is null) continue;
 
-            double primary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dy) : Math.Abs(dx);
-            double secondary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dx) : Math.Abs(dy);
-            double score = primary + secondary * 2.2;
-            if (score < bestScore)
+                double dx = cCenter.Value.X - curCenter.Value.X;
+                double dy = cCenter.Value.Y - curCenter.Value.Y;
+
+                bool matches = dir switch
+                {
+                    GamepadNavAction.Up => dy < -6,
+                    GamepadNavAction.Down => dy > 6,
+                    GamepadNavAction.Left => dx < -6,
+                    GamepadNavAction.Right => dx > 6,
+                    _ => false
+                };
+                if (!matches) continue;
+
+                double primary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dy) : Math.Abs(dx);
+                double secondary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dx) : Math.Abs(dy);
+                double score = primary + secondary * 2.2;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestHit = cand;
+                }
+            }
+            return bestHit;
+        }
+
+        Control? best = null;
+        if (GetActiveGamepadFocusRoot() is null && IsBrowsePage(_activePage) && dir == GamepadNavAction.Up && !IsControlInsideBrowseToolbar(current))
+        {
+            best = FindBestCandidate(focusables.Where(c => !IsControlInsideBrowseToolbar(c)));
+            if (best is null && BrowseScrollViewer is not null && BrowseScrollViewer.Offset.Y > 8.0)
             {
-                bestScore = score;
-                best = cand;
+                BrowseScrollViewer.Offset = new Vector(BrowseScrollViewer.Offset.X, 0);
+                UpdateGamepadFocusRingPosition();
+                return;
             }
         }
+
+        best ??= FindBestCandidate(focusables);
 
         if (best is not null)
         {
@@ -7742,6 +7912,7 @@ public partial class MainWindow : Window
                 double delta = dir == GamepadNavAction.Up ? -240 : 240;
                 double nextY = Math.Clamp(scroller.Offset.Y + delta, 0, Math.Max(0, scroller.ScrollBarMaximum.Y));
                 scroller.Offset = new Vector(scroller.Offset.X, nextY);
+                UpdateGamepadFocusRingPosition();
             }
         }
     }
@@ -7772,7 +7943,7 @@ public partial class MainWindow : Window
             var synthGames = new List<InstalledGameState>();
             var synthCatalog = new List<CatalogGameItem>();
             string[] plats = ["N64", "PS2", "PS1", "PC"];
-            for (int i = 1; i <= 30; i++)
+            for (int i = 1; i <= 45; i++)
             {
                 string plat = plats[(i - 1) % plats.Length];
                 string gid = $"selftest_game_{i:D2}";
@@ -7819,7 +7990,7 @@ public partial class MainWindow : Window
             }
 
             _games = synthGames;
-            _catalog = synthCatalog;
+            _catalog = synthCatalog.ToList();
 
             // Seed real 2:3 synthetic artwork bitmaps for first 2 cards to verify centered cover rendering
             var synthArtDirs = new List<string>();
@@ -8341,12 +8512,14 @@ public partial class MainWindow : Window
                         && cardStack.Children.Count > 0
                         && cardStack.Children[0] is Border pb)
                     {
+                        Assert(cardStack.Children.Count == 1,
+                            $"Pure cover-art cards must have no title/version/console footer under cover (children={cardStack.Children.Count})");
                         Assert(pb.ClipToBounds
                             && pb.CornerRadius.TopLeft >= 8.0
                             && pb.CornerRadius.TopRight >= 8.0
-                            && pb.CornerRadius.BottomLeft == 0
-                            && pb.CornerRadius.BottomRight == 0,
-                            $"Card posterBox must clip with rounded top corners >= 8px (got {pb.CornerRadius}, ClipToBounds={pb.ClipToBounds})");
+                            && pb.CornerRadius.BottomLeft >= 8.0
+                            && pb.CornerRadius.BottomRight >= 8.0,
+                            $"Card posterBox must clip cleanly with 4 rounded corners >= 8px (got {pb.CornerRadius}, ClipToBounds={pb.ClipToBounds})");
                     }
                 }
 
@@ -8844,6 +9017,63 @@ public partial class MainWindow : Window
                     SwitchPage(PageLibrary);
                 }
                 Console.WriteLine("[self-test] Clean Catalog->Detail Download, Play update Yes/No, prompt queue, & stick/D-pad A/B nav (OK)");
+
+                // 11. Pure cover-art cards, Right-Stick scrolling, scroll-to-top toolbar gate, visible GamepadFocusRing & curated BuiltInGameMetadataCatalog
+                Assert(BuiltInGameMetadataCatalog.TryGet("pc-far-cry", out var fcMeta) && fcMeta?.Publisher == "Ubisoft",
+                    $"BuiltInGameMetadataCatalog far-cry publisher must be Ubisoft, got '{fcMeta?.Publisher}'");
+                Assert(BuiltInGameMetadataCatalog.TryGet("hungry-ghosts-j-en-translation", out var hgMeta) && hgMeta?.Developer == "Deep Space",
+                    $"BuiltInGameMetadataCatalog hungry-ghosts developer must be Deep Space, got '{hgMeta?.Developer}'");
+                Assert(BuiltInGameMetadataCatalog.TryGet("pc-kabus-22", out var kbMeta) && kbMeta?.Developer == "Son Işık (Motion Blur)",
+                    $"BuiltInGameMetadataCatalog kabus-22 UTF-8 developer mismatch, got '{kbMeta?.Developer}'");
+
+                SwitchPage(PageLibrary);
+                RenderLibraryCards();
+                UpdateLayout();
+                Assert(IsControlInsideBrowseToolbar(SwitchViewBtn) && IsControlInsideBrowseToolbar(LibrarySearchBox),
+                    "BrowseToolbarGrid must contain SwitchViewBtn and LibrarySearchBox");
+                Assert(BrowseToolbarGrid.FindAncestorOfType<ScrollViewer>() == BrowseScrollViewer,
+                    "BrowseToolbarGrid must live inside BrowseScrollViewer so user must scroll to top to access it");
+
+                Button? firstLibCard = LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault();
+                Assert(firstLibCard is not null
+                    && firstLibCard.Content is StackPanel firstLibStack
+                    && firstLibStack.Children.Count == 1
+                    && firstLibCard.GetVisualDescendants().OfType<TextBlock>().All(t => t.Text is not ("N64" or "PS2" or "PS1" or "PC") && !(t.Text?.StartsWith("v", StringComparison.Ordinal) ?? false)),
+                    "Library cover-art cards must not show footer title, console badge, or version under cover");
+
+                // Right stick scrolls down & locks out toolbar controls until scrolled all the way up
+                _catalog = synthCatalog.ToList();
+                LibrarySearchBox.Text = "";
+                SwitchPage(PageCatalog);
+                RenderDownloadsCards();
+                BrowseScrollViewer.Offset = Vector.Zero;
+                UpdateLayout();
+                HandleRightStickScroll(300);
+                UpdateLayout();
+                Assert(BrowseScrollViewer.Offset.Y > 8.0, $"Right stick scroll must scroll BrowseScrollViewer down (got {BrowseScrollViewer.Offset.Y})");
+                var scrolledDownFocusables = CollectActiveGamepadFocusables();
+                Assert(!scrolledDownFocusables.Contains(LibrarySearchBox) && !scrolledDownFocusables.Contains(SortTitleBtn) && !scrolledDownFocusables.Contains(SwitchViewBtn),
+                    "Browse toolbar filters/search/buttons must not be selectable while scrolled down");
+
+                HandleRightStickScroll(-1000);
+                UpdateLayout();
+                Assert(BrowseScrollViewer.Offset.Y <= 0.1, $"Right stick up must scroll back to top 0 (got {BrowseScrollViewer.Offset.Y})");
+                var topFocusables = CollectActiveGamepadFocusables();
+                Assert(topFocusables.Contains(LibrarySearchBox) && topFocusables.Contains(SwitchViewBtn),
+                    "Browse toolbar controls must become focusable once scrolled all the way to the top");
+
+                SwitchPage(PageLibrary);
+                UpdateLayout();
+
+                // Gamepad navigation must show unmistakable high-contrast FocusRing + active pill
+                HandleGamepadAction(GamepadNavAction.Down);
+                UpdateLayout();
+                UpdateGamepadFocusRingPosition();
+                Assert(_gamepadNavActive && GamepadFocusRing.IsVisible && GamepadFocusRing.Width > 20 && GamepadFocusRing.Height > 20,
+                    $"GamepadFocusRing must be visible and sized over focused control (vis={GamepadFocusRing.IsVisible}, w={GamepadFocusRing.Width}, h={GamepadFocusRing.Height})");
+                Assert(GamepadModePill.IsVisible, "GamepadModePill must be visible during controller navigation");
+                ClearGamepadVisualHighlight();
+                Console.WriteLine("[self-test] Pure cover cards, Right-Stick scroll, top-toolbar gate, visible FocusRing & metadata catalog (OK)");
             }
             finally
             {
