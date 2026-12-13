@@ -202,6 +202,10 @@ public partial class MainWindow : Window
     public MainWindow(string? explicitDataDir, int? explicitPort, bool headlessRender = false)
     {
         InitializeComponent();
+        if (!headlessRender && !Program.SelfTestArg && SteamShortcutService.IsRunningInsideGamingMode())
+        {
+            WindowState = WindowState.FullScreen;
+        }
         UpdateBanner.RenderTransform = _updateBannerTranslate;
         if (RootScaleHost is not null) RootScaleHost.LayoutTransform = _rootUiScaleTransform;
         _headlessRender = headlessRender;
@@ -598,6 +602,7 @@ public partial class MainWindow : Window
             _catalogNeedsLink = false;
             _catalogStatusError = null;
             LinkPinOverlay.IsVisible = false;
+        RestoreFocusAfterModalClosed();
             PairStatusText.Foreground = Brush.Parse("#6EE7B7");
             PairStatusText.Text = $"Linked to {buildAlias} ({buildHost}:{buildPort}).";
             PairStatusText.IsVisible = true;
@@ -622,13 +627,29 @@ public partial class MainWindow : Window
 
     private async void OnWindowOpened(object? sender, EventArgs e)
     {
-        if (!_headlessRender && !_runningSelfTest && SteamShortcutService.IsRunningInsideGamingMode()
-            && WindowState != WindowState.FullScreen)
+        if (!_headlessRender && !_runningSelfTest)
         {
-            WindowState = WindowState.FullScreen;
+            if (SteamShortcutService.IsRunningInsideGamingMode() && WindowState != WindowState.FullScreen)
+            {
+                WindowState = WindowState.FullScreen;
+            }
+            try
+            {
+                var screen = Screens?.ScreenFromWindow(this) ?? Screens?.Primary;
+                if (screen is not null)
+                {
+                    double osScale = screen.Scaling > 0.1 ? screen.Scaling : 1.0;
+                    double maxLogicalW = Math.Floor(screen.Bounds.Width / osScale);
+                    double maxLogicalH = Math.Floor(screen.Bounds.Height / osScale);
+                    if (maxLogicalW > 100 && Width > maxLogicalW) Width = maxLogicalW;
+                    if (maxLogicalH > 100 && Height > maxLogicalH) Height = maxLogicalH;
+                }
+            }
+            catch { }
         }
         LoadSettingsUi();
         ApplyUiScale();
+        ApplyResponsiveLayout(forcePanelWidthUpdate: true);
         RefreshLibrary();
         if (!_headlessRender && !_runningSelfTest)
         {
@@ -4390,7 +4411,7 @@ public partial class MainWindow : Window
             UpdatePromptInstallBtn.Content = "Download proton-latest";
             UpdatePromptCancelBtn.Content = "Not Now";
             UpdatePromptOverlay.IsVisible = true;
-            UpdatePromptInstallBtn.Focus();
+            SyncGamepadFocusForOpenModal(UpdatePromptInstallBtn);
         }
         catch (Exception ex)
         {
@@ -5107,12 +5128,28 @@ public partial class MainWindow : Window
         bool isFullscreenOrMaximized = true)
     {
         double safeOsScale = osScaling > 0.1 ? osScaling : 1.0;
-        int effPhysW = isFullscreenOrMaximized && physicalWidth > 0
-            ? physicalWidth
-            : (int)Math.Round((windowLogicalWidth > 0 ? windowLogicalWidth : physicalWidth / safeOsScale) * safeOsScale);
-        int effPhysH = isFullscreenOrMaximized && physicalHeight > 0
-            ? physicalHeight
-            : (int)Math.Round((windowLogicalHeight > 0 ? windowLogicalHeight : physicalHeight / safeOsScale) * safeOsScale);
+        int effPhysW;
+        int effPhysH;
+        if (isFullscreenOrMaximized && physicalWidth > 0 && physicalHeight > 0)
+        {
+            if (windowLogicalWidth > 100 && windowLogicalHeight > 100)
+            {
+                int winPhysW = (int)Math.Round(windowLogicalWidth * safeOsScale);
+                int winPhysH = (int)Math.Round(windowLogicalHeight * safeOsScale);
+                effPhysW = Math.Min(physicalWidth, winPhysW);
+                effPhysH = Math.Min(physicalHeight, winPhysH);
+            }
+            else
+            {
+                effPhysW = physicalWidth;
+                effPhysH = physicalHeight;
+            }
+        }
+        else
+        {
+            effPhysW = (int)Math.Round((windowLogicalWidth > 0 ? windowLogicalWidth : physicalWidth / safeOsScale) * safeOsScale);
+            effPhysH = (int)Math.Round((windowLogicalHeight > 0 ? windowLogicalHeight : physicalHeight / safeOsScale) * safeOsScale);
+        }
 
         double targetTotal = ComputeTargetTotalUiScale(mode, effPhysW, effPhysH);
         double layoutFactor = targetTotal / safeOsScale;
@@ -5460,7 +5497,7 @@ public partial class MainWindow : Window
         UpdatePromptInstallBtn.Content = "Yes, Add Shortcut";
         UpdatePromptCancelBtn.Content = "No";
         UpdatePromptOverlay.IsVisible = true;
-        UpdatePromptInstallBtn.Focus();
+        SyncGamepadFocusForOpenModal(UpdatePromptInstallBtn);
     }
 
     private void LoadProtonSettingsUi()
@@ -6058,7 +6095,7 @@ public partial class MainWindow : Window
         CancelUsbSudoBtn.IsEnabled = true;
         ConfirmUsbSudoBtn.IsEnabled = true;
         UsbSudoPasswordOverlay.IsVisible = true;
-        Dispatcher.UIThread.Post(() => UsbSudoPasswordBox.Focus(), DispatcherPriority.Loaded);
+        SyncGamepadFocusForOpenModal(UsbSudoPasswordBox);
     }
 
     private void OnCancelUsbSudoClicked(object? sender, RoutedEventArgs e)
@@ -6386,6 +6423,7 @@ public partial class MainWindow : Window
         LinkPinDisplayText.Text = $"{pin[..3]} {pin[3..]}";
         LinkPinStatusText.Text = $"Waiting for Golem Build to connect... (Handheld IP: {localIp}:{port})";
         LinkPinOverlay.IsVisible = true;
+        SyncGamepadFocusForOpenModal(CancelLinkPinBtn);
         _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
     }
 
@@ -6396,6 +6434,7 @@ public partial class MainWindow : Window
             _activePairingPin = null;
         }
         LinkPinOverlay.IsVisible = false;
+        RestoreFocusAfterModalClosed();
         _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: false);
         RestoreFocusAfterModalClosed();
     }
@@ -6809,9 +6848,9 @@ public partial class MainWindow : Window
             next();
             return;
         }
-        if (!_runningSelfTest && !_headlessRender && !_shuttingDown)
+        if (_gamepadNavActive || (!_runningSelfTest && !_headlessRender && !_shuttingDown))
         {
-            FocusDefaultGamepadControl(force: true);
+            RestoreFocusAfterModalClosed();
         }
     }
 
@@ -6839,7 +6878,7 @@ public partial class MainWindow : Window
             UpdatePromptCancelBtn.Content = "No, Play Now";
             UpdatePromptListText.Text = $"• Installed: {fromVer} → Latest: {toVer}{notes}\n• Your saves and custom controls remain intact.";
             UpdatePromptOverlay.IsVisible = true;
-            UpdatePromptInstallBtn.Focus(NavigationMethod.Directional);
+            SyncGamepadFocusForOpenModal(UpdatePromptInstallBtn);
         });
     }
 
@@ -6872,7 +6911,7 @@ public partial class MainWindow : Window
             UpdatePromptCancelBtn.Content = "Cancel";
             UpdatePromptListText.Text = $"Source: {sourceLabel}{sizeText}\n{romNote}";
             UpdatePromptOverlay.IsVisible = true;
-            UpdatePromptInstallBtn.Focus(NavigationMethod.Directional);
+            SyncGamepadFocusForOpenModal(UpdatePromptInstallBtn);
         });
     }
 
@@ -7383,7 +7422,7 @@ public partial class MainWindow : Window
             UpdatePromptCancelBtn.Content = "Not Now";
             UpdatePromptListText.Text = string.Join("\n", summaryLines);
             UpdatePromptOverlay.IsVisible = true;
-            UpdatePromptInstallBtn.Focus(NavigationMethod.Directional);
+            SyncGamepadFocusForOpenModal(UpdatePromptInstallBtn);
         });
 
         CancelPostUpdateBannerAutoDismiss();
@@ -7651,6 +7690,7 @@ public partial class MainWindow : Window
         CancelDownloadBtn.IsEnabled = true;
         DownloadControlButtonsPanel.IsVisible = showDownloadControls;
         UpdateProgressOverlay.IsVisible = true;
+        SyncGamepadFocusForOpenModal(showDownloadControls ? CancelDownloadBtn : null);
     }
 
     private void UpdateProgressOverlayState(string detail, double pct)
@@ -7732,14 +7772,7 @@ public partial class MainWindow : Window
         UpdateCompleteTitleText.Text = title;
         UpdateCompleteSummaryText.Text = summary;
         UpdateCompleteOverlay.IsVisible = true;
-        if (_gamepadNavActive)
-        {
-            SetGamepadFocus(UpdateCompleteOkBtn, bringIntoView: false, activateVisual: true);
-        }
-        else
-        {
-            UpdateCompleteOkBtn.Focus();
-        }
+        SyncGamepadFocusForOpenModal(UpdateCompleteOkBtn);
     }
 
     private async void OnTestPcLinkClicked(object? sender, RoutedEventArgs e)
@@ -7955,6 +7988,11 @@ public partial class MainWindow : Window
         }
 
         Control? modalRoot = GetActiveGamepadFocusRoot();
+        if (modalRoot is not null && !modalRoot.IsVisualAncestorOf(c))
+        {
+            GamepadFocusRing.IsVisible = false;
+            return;
+        }
         if (modalRoot is null && !IsControlVisibleInScrollViewport(c))
         {
             GamepadFocusRing.IsVisible = false;
@@ -8131,9 +8169,40 @@ public partial class MainWindow : Window
         return null;
     }
 
+    private void SyncGamepadFocusForOpenModal(Control? preferredControl = null)
+    {
+        if (_gamepadNavActive)
+        {
+            Control? target = preferredControl is not null
+                && preferredControl.IsEffectivelyVisible
+                && preferredControl.IsEffectivelyEnabled
+                ? preferredControl
+                : GetDefaultGamepadFocusControl();
+
+            if (target is not null)
+            {
+                SetGamepadFocus(target, bringIntoView: false, activateVisual: true);
+            }
+            else if (GamepadFocusRing is not null)
+            {
+                GamepadFocusRing.IsVisible = false;
+            }
+            Dispatcher.UIThread.Post(UpdateGamepadFocusRingPosition, DispatcherPriority.Render);
+        }
+        else if (preferredControl is not null)
+        {
+            preferredControl.Focus(NavigationMethod.Directional);
+        }
+    }
+
     private void ActivateInitialLaunchHighlight(bool bypassSelfTestGuard = false)
     {
         if (_shuttingDown || (!bypassSelfTestGuard && (_headlessRender || _runningSelfTest))) return;
+        if (GetActiveGamepadFocusRoot() is not null)
+        {
+            SyncGamepadFocusForOpenModal(GetDefaultGamepadFocusControl());
+            return;
+        }
         _gamepadNavActive = true;
         FocusDefaultGamepadControl(force: true);
         UpdateGamepadFocusRingPosition();
@@ -10223,6 +10292,115 @@ public partial class MainWindow : Window
                 ClearGamepadVisualHighlight();
                 _savedPageFocus.Clear();
                 Console.WriteLine("[self-test] Initial visible first-card highlight & cross-menu highlight persistence (OK)");
+
+                // 17. Gaming Mode 1024x640 right-edge fit, modal focus ring isolation, & update downgrade guard
+                double origTestW = Width;
+                double origTestH = Height;
+                bool origBannerVis = UpdateBanner.IsVisible;
+                bool origBannerInstallVis = BannerInstallUpdateBtn.IsVisible;
+                try
+                {
+                    Width = 1024;
+                    Height = 640;
+                    SwitchPage(PageLibrary);
+                    UpdateBannerBadgeText.Text = "UPDATE AVAILABLE";
+                    UpdateBannerText.Text = "A new version of Golem Play is available. Would you like to download and install it?";
+                    BannerInstallUpdateBtn.Content = "Install App Update";
+                    BannerInstallUpdateBtn.IsVisible = true;
+                    UpdateBanner.IsVisible = true;
+                    UpdateUpdateAllButtonUi();
+                    RootScaleHost.Measure(new Size(1024, 640));
+                    RootScaleHost.Arrange(new Rect(0, 0, 1024, 640));
+                    ApplyResponsiveLayout(forcePanelWidthUpdate: true);
+                    RootScaleHost.Measure(new Size(1024, 640));
+                    RootScaleHost.Arrange(new Rect(0, 0, 1024, 640));
+
+                    Point gearPos = SettingsGearBtn.TranslatePoint(new Point(0, 0), RootScaleHost)
+                        ?? throw new InvalidOperationException("No SettingsGearBtn transform");
+                    Point refreshPos = RefreshLibraryBtn.TranslatePoint(new Point(0, 0), RootScaleHost)
+                        ?? throw new InvalidOperationException("No RefreshLibraryBtn transform");
+                    Point dismissPos = BannerDismissBtn.TranslatePoint(new Point(0, 0), RootScaleHost)
+                        ?? throw new InvalidOperationException("No BannerDismissBtn transform");
+
+                    Assert(gearPos.X + SettingsGearBtn.Bounds.Width <= 1024.5 && refreshPos.X + RefreshLibraryBtn.Bounds.Width <= 1024.5,
+                        $"Toolbar buttons overflowed 1024px right edge: refreshRight={refreshPos.X + RefreshLibraryBtn.Bounds.Width:F1}, gearRight={gearPos.X + SettingsGearBtn.Bounds.Width:F1}");
+                    Assert(dismissPos.X + BannerDismissBtn.Bounds.Width <= 1024.5,
+                        $"UpdateBanner dismiss button overflowed 1024px right edge: right={dismissPos.X + BannerDismissBtn.Bounds.Width:F1}");
+                }
+                finally
+                {
+                    UpdateBanner.IsVisible = origBannerVis;
+                    BannerInstallUpdateBtn.IsVisible = origBannerInstallVis;
+                    Width = origTestW;
+                    Height = origTestH;
+                    RootScaleHost.Measure(new Size(origTestW, origTestH));
+                    RootScaleHost.Arrange(new Rect(0, 0, origTestW, origTestH));
+                    ApplyResponsiveLayout(forcePanelWidthUpdate: true);
+                    UpdateLayout();
+                }
+
+                // Gamescope smaller logical viewport guard
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1920, 1200, 1.0, 1280, 800, true) - 1.25) < 0.01,
+                    "Gamescope smaller logical viewport (1280x800 on 1920x1200 panel) must scale to 1.25x, not 1.875x");
+
+                // Modal focus ring isolation check
+                _savedPageFocus.Clear();
+                SwitchPage(PageLibrary);
+                BrowseScrollViewer.Offset = Vector.Zero;
+                UpdateLayout();
+                ActivateInitialLaunchHighlight(bypassSelfTestGuard: true);
+                UpdateLayout();
+                Button? modalBgCard = LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault();
+                Assert(modalBgCard is not null && ReferenceEquals(_highlightedGamepadControl, modalBgCard),
+                    "Background Library card must be highlighted before modal opens");
+
+                ShowDownloadConfirmModal(new CatalogGameItem
+                {
+                    GameId = "n64-modal-focus-test",
+                    DisplayTitle = "Modal Isolation Test",
+                    Platform = "n64",
+                    PortVersion = "1.0.0",
+                    SourceKind = "GitHub",
+                    GitHubRepoFullName = "sheeshfr-mods/test-golem"
+                });
+                UpdateLayout();
+                UpdateGamepadFocusRingPosition();
+                Assert(UpdatePromptOverlay.IsVisible && ReferenceEquals(_highlightedGamepadControl, UpdatePromptInstallBtn) && GamepadFocusRing.IsVisible,
+                    "Opening prompt modal while gamepad nav is active must move GamepadFocusRing onto UpdatePromptInstallBtn");
+
+                // Even if background card was lingering as _highlightedGamepadControl, UpdateGamepadFocusRingPosition must hide ring while modal is open
+                _highlightedGamepadControl = modalBgCard;
+                UpdateGamepadFocusRingPosition();
+                Assert(!GamepadFocusRing.IsVisible,
+                    "UpdateGamepadFocusRingPosition must hide ring if highlighted control is behind an active modal");
+                _highlightedGamepadControl = UpdatePromptInstallBtn;
+
+                OnPromptCancelClicked(this, new RoutedEventArgs());
+                UpdateLayout();
+                UpdateGamepadFocusRingPosition();
+                Assert(!UpdatePromptOverlay.IsVisible
+                    && _highlightedGamepadControl is Button afterModalCard
+                    && afterModalCard.Parent == LibraryCardsWrap
+                    && Equals(afterModalCard.Tag, modalBgCard!.Tag)
+                    && GamepadFocusRing.IsVisible,
+                    "Closing prompt modal must restore visible GamepadFocusRing back to background Library card");
+
+                // Version downgrade guard check
+                var vCur = new LocalBuildInfo { Version = "0.1.50", BuildId = "20261213-010000", BuildUtc = "2026-12-13T01:00:00Z" };
+                var vOlderVerNewerDate = new PlayUpdateManifest { Version = "0.1.24", BuildId = "20261213-062421", BuildUtc = "2026-12-13T06:24:21Z" };
+                var vNewerVer = new PlayUpdateManifest { Version = "0.1.52", BuildId = "20261213-064000", BuildUtc = "2026-12-13T06:40:00Z" };
+                var vSameCur = new LocalBuildInfo { Version = "0.1.52", BuildId = "20261213-064000", BuildUtc = "2026-12-13T06:40:00Z" };
+                var vSameNewerBuild = new PlayUpdateManifest { Version = "0.1.52", BuildId = "20261213-070000", BuildUtc = "2026-12-13T07:00:00Z" };
+                Assert(!GolemPlayUpdaterService.IsNewerBuild(vOlderVerNewerDate, vCur),
+                    "IsNewerBuild must never downgrade v0.1.50 -> v0.1.24 even with newer BuildUtc");
+                Assert(GolemPlayUpdaterService.IsNewerBuild(vNewerVer, vCur),
+                    "IsNewerBuild must accept upgrade v0.1.50 -> v0.1.52");
+                Assert(GolemPlayUpdaterService.IsNewerBuild(vSameNewerBuild, vSameCur),
+                    "IsNewerBuild must accept newer build of same version");
+
+                ClearGamepadVisualHighlight();
+                _savedPageFocus.Clear();
+                Console.WriteLine("[self-test] 1024x640 right-edge fit, modal focus ring isolation & update downgrade guard (OK)");
             }
             finally
             {

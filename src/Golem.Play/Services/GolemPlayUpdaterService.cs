@@ -1203,6 +1203,20 @@ Remove-Item -Path $StageDir -Recurse -Force -ErrorAction SilentlyContinue
     public static bool IsNewerBuild(PlayUpdateManifest candidate, LocalBuildInfo current)
     {
         if (string.IsNullOrWhiteSpace(candidate.BuildId)) return false;
+
+        if (!string.IsNullOrWhiteSpace(candidate.Version) && !string.IsNullOrWhiteSpace(current.Version))
+        {
+            int verCmp = PortVersionService.CompareVersions(candidate.Version, current.Version);
+            if (verCmp < 0)
+            {
+                return false;
+            }
+            if (verCmp > 0)
+            {
+                return true;
+            }
+        }
+
         if (string.Equals(candidate.BuildId, current.BuildId, StringComparison.OrdinalIgnoreCase))
         {
             return false;

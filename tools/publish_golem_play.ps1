@@ -1,8 +1,8 @@
 ﻿param(
-    [string]$Version = "0.1.24",
+    [string]$Version = "",
     [string]$Tag = "golem-play-v0.1.0-beta",
     [string]$Repo = "sheeshfr-mods/golem",
-    [string]$Notes = "Instant LAN/Wired discovery & catalog sync (fixes 20s startup delay, unicast UDP replies, immediate LAN render before GitHub, paired direct probe), 'Connecting...' catalog status text, plus Golem Build device card polish, Working/Finished star sorting, and 000 000 PIN entry.",
+    [string]$Notes = "",
     [switch]$Upload
 )
 
@@ -10,6 +10,18 @@ $ErrorActionPreference = "Stop"
 
 $Root = "R:\Golem"
 $Csproj = Join-Path $Root "src\Golem.Play\Golem.Play.csproj"
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    [xml]$csprojXml = Get-Content -LiteralPath $Csproj -Raw
+    $verNode = $csprojXml.Project.PropertyGroup | ForEach-Object { $_.GolemPlayVersion } | Where-Object { $_ } | Select-Object -First 1
+    $verText = if ($verNode -is [System.Xml.XmlElement]) { $verNode.InnerText } else { "$verNode" }
+    if ([string]::IsNullOrWhiteSpace($verText)) {
+        throw "Could not read <GolemPlayVersion> from '$Csproj'."
+    }
+    $Version = $verText.Trim()
+}
+if ([string]::IsNullOrWhiteSpace($Notes)) {
+    $Notes = "Golem Play v$Version release"
+}
 $LinuxAssetsDir = Join-Path $Root "src\Golem.Play\LinuxAssets"
 $IconPng = Join-Path $Root "src\Assets\golem-play-icon.png"
 $LicenseFile = Join-Path $Root "LICENSE"
