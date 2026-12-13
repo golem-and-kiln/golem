@@ -246,8 +246,12 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
             long cleanCBytes = Math.Max(completeCode, authoredBytes);
             long totalData = GetLong(m, "total_data");
             long studioTotalFuncs = ResolveStudioTotalFuncs(root, totalFuncs);
-            bool codeDenomIncomplete = studioTotalFuncs > 0 && effectiveFuncs < studioTotalFuncs && effectiveCode >= totalCode;
             long cleanCFuncs = Math.Max(authoredFuncs, effectiveFuncs);
+            bool codeDenomIncomplete = studioTotalFuncs > 0
+                && cleanCFuncs < studioTotalFuncs
+                && (effectiveCode >= totalCode
+                    || (authoredBytes > 0 && authoredBytes >= totalCode)
+                    || totalCode < studioTotalFuncs * 16L);
             double cleanCPct = codeDenomIncomplete
                 ? HonestPct(cleanCFuncs, studioTotalFuncs, decimals: 2)
                 : HonestPct(cleanCBytes, totalCode, decimals: 2);

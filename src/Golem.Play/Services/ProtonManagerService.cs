@@ -66,8 +66,17 @@ public sealed class ProtonManagerService : IDisposable
         int index = 0;
         foreach (JsonElement rel in doc.RootElement.EnumerateArray())
         {
+            if (rel.TryGetProperty("draft", out var draftEl) && draftEl.ValueKind == JsonValueKind.True) continue;
+            if (rel.TryGetProperty("prerelease", out var preEl) && preEl.ValueKind == JsonValueKind.True) continue;
+
             string tag = rel.TryGetProperty("tag_name", out var tEl) ? tEl.GetString() ?? "" : "";
-            if (string.IsNullOrWhiteSpace(tag)) continue;
+            if (string.IsNullOrWhiteSpace(tag) || IsKnownBrokenProtonTag(tag)) continue;
+
+            string relBody = rel.TryGetProperty("body", out var bodyEl) && bodyEl.ValueKind == JsonValueKind.String
+                ? bodyEl.GetString() ?? ""
+                : "";
+            if (IsReleaseMarkedDoNotUse(relBody)) continue;
+
             if (!rel.TryGetProperty("assets", out var assetsEl) || assetsEl.ValueKind != JsonValueKind.Array) continue;
 
             JsonElement? x64Asset = null;
@@ -256,16 +265,154 @@ public sealed class ProtonManagerService : IDisposable
         return removed;
     }
 
+    public sealed class ProtonLaunchCandidate
+    {
+        public string Name { get; set; } = "";
+        public string ProtonScriptPath { get; set; } = "";
+        public bool IsManaged { get; set; }
+        public bool IsKnownBroken { get; set; }
+    }
+
+    private static readonly HashSet<string> s_knownBrokenProtonTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GE-Proton11-18",
+        "GE-Proton11-15"
+    };
+
+    public static string NormalizeProtonTag(string? tag)
+    {
+        string trimmed = (tag ?? "").Trim();
+        if (trimmed.EndsWith("-x86_64", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^7];
+        }
+        else if (trimmed.EndsWith("_x86_64", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^7];
+        }
+        return trimmed;
+    }
+
+    public static bool IsKnownBrokenProtonTag(string? tag)
+    {
+        string normalized = NormalizeProtonTag(tag);
+        return !string.IsNullOrWhiteSpace(normalized) && s_knownBrokenProtonTags.Contains(normalized);
+    }
+
+    public static bool IsReleaseMarkedDoNotUse(string? releaseBody)
+    {
+        if (string.IsNullOrWhiteSpace(releaseBody)) return false;
+        return releaseBody.Contains("do not use", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
-    /// Resolves the single managed GE-Proton runtime under ~/GolemPlay/proton/.
-    /// Always enforces one latest managed runtime rather than allowing multi-version switching.
+    /// Orders usable Proton runtimes for game launch:
+    /// 1) Healthy managed GE-Proton under ~/GolemPlay/proton/
+    /// 2) Healthy Valve Steam Proton builds (common/Proton*) and Steam compatibilitytools.d
+    /// 3) Known-broken managed GE-Proton only as last resort if nothing else exists on disk.
+    /// </summary>
+    public static List<ProtonLaunchCandidate> ResolveProtonCandidatesForLaunch(HandheldStorageManager storage)
+    {
+        var healthyManaged = new List<ProtonLaunchCandidate>();
+        var brokenManaged = new List<ProtonLaunchCandidate>();
+        var steamRuntimes = new List<ProtonLaunchCandidate>();
+        var compatRuntimes = new List<ProtonLaunchCandidate>();
+        var seenScripts = new HashSet<string>(StringComparer.Ordinal);
+
+        if (Directory.Exists(storage.ProtonRuntimesDir))
+        {
+            string? tracked = GetInstalledManagedTag(storage);
+            var managedNames = Directory.EnumerateDirectories(storage.ProtonRuntimesDir)
+                .Select(Path.GetFileName)
+                .Where(name => !string.IsNullOrWhiteSpace(name) && !name.StartsWith('.'))
+                .OrderByDescending(name => string.Equals(name, tracked, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(name => name, StringComparer.OrdinalIgnoreCase)
+                .ToList()!;
+
+            foreach (string name in managedNames)
+            {
+                string script = Path.Combine(storage.ProtonRuntimesDir, name, "proton");
+                if (!File.Exists(script) || !seenScripts.Add(script)) continue;
+                bool broken = IsKnownBrokenProtonTag(name);
+                var cand = new ProtonLaunchCandidate
+                {
+                    Name = name,
+                    ProtonScriptPath = script,
+                    IsManaged = true,
+                    IsKnownBroken = broken
+                };
+                if (broken) brokenManaged.Add(cand);
+                else healthyManaged.Add(cand);
+            }
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (string steamRoot in EnumerateSteamRoots())
+            {
+                string commonDir = Path.Combine(steamRoot, "steamapps", "common");
+                if (Directory.Exists(commonDir))
+                {
+                    foreach (string dir in Directory.EnumerateDirectories(commonDir, "Proton*")
+                                 .OrderByDescending(d =>
+                                 {
+                                     string n = Path.GetFileName(d);
+                                     if (n.Contains("Experimental", StringComparison.OrdinalIgnoreCase)) return "ZZ_Exp";
+                                     if (n.Contains("Hotfix", StringComparison.OrdinalIgnoreCase)) return "ZY_Hotfix";
+                                     return n;
+                                 }, StringComparer.OrdinalIgnoreCase))
+                    {
+                        string name = Path.GetFileName(dir);
+                        if (name.Contains("Runtime", StringComparison.OrdinalIgnoreCase)) continue;
+                        string script = Path.Combine(dir, "proton");
+                        if (!File.Exists(script) || !seenScripts.Add(script)) continue;
+                        steamRuntimes.Add(new ProtonLaunchCandidate
+                        {
+                            Name = name,
+                            ProtonScriptPath = script,
+                            IsManaged = false,
+                            IsKnownBroken = false
+                        });
+                    }
+                }
+
+                string compatDir = Path.Combine(steamRoot, "compatibilitytools.d");
+                if (Directory.Exists(compatDir))
+                {
+                    foreach (string dir in Directory.EnumerateDirectories(compatDir)
+                                 .OrderByDescending(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+                    {
+                        string name = Path.GetFileName(dir);
+                        if (IsKnownBrokenProtonTag(name)) continue;
+                        string script = Path.Combine(dir, "proton");
+                        if (!File.Exists(script) || !seenScripts.Add(script)) continue;
+                        compatRuntimes.Add(new ProtonLaunchCandidate
+                        {
+                            Name = name,
+                            ProtonScriptPath = script,
+                            IsManaged = false,
+                            IsKnownBroken = false
+                        });
+                    }
+                }
+            }
+        }
+
+        var ordered = new List<ProtonLaunchCandidate>(healthyManaged.Count + steamRuntimes.Count + compatRuntimes.Count + brokenManaged.Count);
+        ordered.AddRange(healthyManaged);
+        ordered.AddRange(steamRuntimes);
+        ordered.AddRange(compatRuntimes);
+        ordered.AddRange(brokenManaged);
+        return ordered;
+    }
+
+    /// <summary>
+    /// Resolves the best Proton runtime script for launching a Windows PC port on Linux/SteamOS.
+    /// Prefers healthy managed GE-Proton, falling back to Valve Steam Proton if the managed build is missing or known-broken.
     /// </summary>
     public static string? ResolveProtonForLaunch(HandheldStorageManager storage)
     {
-        string? tag = GetInstalledManagedTag(storage);
-        if (string.IsNullOrWhiteSpace(tag)) return null;
-        string script = Path.Combine(storage.ProtonRuntimesDir, tag, "proton");
-        return File.Exists(script) ? script : null;
+        return ResolveProtonCandidatesForLaunch(storage).FirstOrDefault()?.ProtonScriptPath;
     }
 
     public static string? DiscoverSteamLinuxRuntimeSniper()

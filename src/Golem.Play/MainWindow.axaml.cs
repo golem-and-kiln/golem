@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using Avalonia;
@@ -143,6 +144,7 @@ public partial class MainWindow : Window
     private Action<HandheldTransferStatusUpdate>? _activeTransferProgressCallback;
     private readonly CancellationTokenSource _wiredMonitorCts = new();
     private CancellationTokenSource? _postUpdateBannerDismissCts;
+    private CancellationTokenSource? _smoothScrollCts;
     private CancellationTokenSource? _catalogLoadCts;
     private List<CatalogGameItem> _defaultGitHubCatalog = [];
     private readonly ConcurrentDictionary<string, byte> _attemptedCoverUpgradeIds = new(StringComparer.OrdinalIgnoreCase);
@@ -345,6 +347,7 @@ public partial class MainWindow : Window
         };
         PointerPressed += (_, _) =>
         {
+            CancelSmoothScroll();
             if (!_runningSelfTest && _gamepadNavActive)
             {
                 ClearGamepadVisualHighlight();
@@ -352,6 +355,7 @@ public partial class MainWindow : Window
         };
         if (DetailView is not null)
         {
+            SuppressNativeBringIntoViewInScrollViewer(DetailView);
             DetailView.ScrollChanged += (_, _) =>
             {
                 if (_gamepadNavActive) UpdateGamepadFocusRingPosition();
@@ -359,6 +363,7 @@ public partial class MainWindow : Window
         }
         if (SettingsScrollViewer is not null)
         {
+            SuppressNativeBringIntoViewInScrollViewer(SettingsScrollViewer);
             SettingsScrollViewer.ScrollChanged += (_, _) =>
             {
                 if (_gamepadNavActive) UpdateGamepadFocusRingPosition();
@@ -366,6 +371,7 @@ public partial class MainWindow : Window
         }
         if (BrowseScrollViewer is not null)
         {
+            SuppressNativeBringIntoViewInScrollViewer(BrowseScrollViewer);
             BrowseScrollViewer.SizeChanged += (_, _) => ApplyResponsiveLayout();
             BrowseScrollViewer.ScrollChanged += (_, _) =>
             {
@@ -798,6 +804,7 @@ public partial class MainWindow : Window
     {
         _shuttingDown = true;
         CancelPostUpdateBannerAutoDismiss();
+        CancelSmoothScroll();
         try { _romsRescanDebounceCts?.Cancel(); } catch { }
         try { _romsWatcher?.Dispose(); } catch { }
         try { _wiredMonitorCts.Cancel(); } catch { }
@@ -3655,6 +3662,7 @@ public partial class MainWindow : Window
 
     private void SwitchPage(int page, bool pushHistory = true)
     {
+        CancelSmoothScroll();
         if (_activePage == PageDetail && page != PageDetail)
         {
             CancelActiveCapture();
@@ -5286,20 +5294,29 @@ public partial class MainWindow : Window
     private void LoadProtonSettingsUi()
     {
         string? installedTag = ProtonManagerService.GetInstalledManagedTag(_storage);
+        bool installedIsBroken = ProtonManagerService.IsKnownBrokenProtonTag(installedTag);
         ProtonVersionText.Text = !string.IsNullOrWhiteSpace(installedTag)
-            ? $"Installed Version: {installedTag}"
+            ? (installedIsBroken
+                ? $"Installed Version: {installedTag} (known broken upstream — update recommended)"
+                : $"Installed Version: {installedTag}")
             : OperatingSystem.IsLinux()
                 ? "Installed Version: Not downloaded yet (auto-downloads latest on first Windows port launch)"
                 : "Installed Version: None (Windows uses native executables)";
 
         bool hasNewerPending = _pendingProtonUpdate is not null
-            && !string.Equals(_pendingProtonUpdate.TagName, installedTag, StringComparison.OrdinalIgnoreCase);
+            && (installedIsBroken
+                || !string.Equals(
+                    ProtonManagerService.NormalizeProtonTag(_pendingProtonUpdate.TagName),
+                    ProtonManagerService.NormalizeProtonTag(installedTag),
+                    StringComparison.OrdinalIgnoreCase));
         InstallProtonUpdateBtn.IsVisible = hasNewerPending;
         if (!hasNewerPending)
         {
-            ProtonUpdateStatusText.Text = !string.IsNullOrWhiteSpace(installedTag)
-                ? "Keeps a single latest GE-Proton runtime — downloads new, deletes old, and locks in the latest."
-                : "Checks GloriousEggroll GE-Proton releases and installs only the latest runtime.";
+            ProtonUpdateStatusText.Text = installedIsBroken
+                ? "This GE-Proton build has known upstream regressions. Click 'Check for Latest' to replace it (Valve Steam Proton is used as fallback until updated)."
+                : !string.IsNullOrWhiteSpace(installedTag)
+                    ? "Keeps a single latest GE-Proton runtime — downloads new, deletes old, and locks in the latest."
+                    : "Checks GloriousEggroll GE-Proton releases and installs only the latest runtime.";
         }
     }
 
@@ -5322,8 +5339,13 @@ public partial class MainWindow : Window
             }
 
             string? installedTag = ProtonManagerService.GetInstalledManagedTag(_storage);
+            bool installedIsBroken = ProtonManagerService.IsKnownBrokenProtonTag(installedTag);
             if (!string.IsNullOrWhiteSpace(installedTag)
-                && string.Equals(installedTag, latest.TagName, StringComparison.OrdinalIgnoreCase))
+                && !installedIsBroken
+                && string.Equals(
+                    ProtonManagerService.NormalizeProtonTag(installedTag),
+                    ProtonManagerService.NormalizeProtonTag(latest.TagName),
+                    StringComparison.OrdinalIgnoreCase))
             {
                 _pendingProtonUpdate = null;
                 InstallProtonUpdateBtn.IsVisible = false;
@@ -7765,7 +7787,7 @@ public partial class MainWindow : Window
         }
         if (bringIntoView)
         {
-            c.BringIntoView();
+            SmoothScrollControlIntoView(c);
         }
         if (activateVisual)
         {
@@ -7832,12 +7854,139 @@ public partial class MainWindow : Window
         return null;
     }
 
+    private void SuppressNativeBringIntoViewInScrollViewer(ScrollViewer? sv)
+    {
+        if (sv?.Content is Control contentCtrl)
+        {
+            contentCtrl.AddHandler(RequestBringIntoViewEvent, (_, ev) =>
+            {
+                if (_gamepadNavActive && !_runningSelfTest && !_headlessRender)
+                {
+                    ev.Handled = true;
+                }
+            }, RoutingStrategies.Bubble);
+        }
+    }
+
+    private void CancelSmoothScroll()
+    {
+        CancellationTokenSource? prev = Interlocked.Exchange(ref _smoothScrollCts, null);
+        if (prev is null) return;
+        try { prev.Cancel(); } catch { }
+        try { prev.Dispose(); } catch { }
+    }
+
+    internal static double? ComputeTargetScrollYForControl(ScrollViewer? sv, Control? c)
+    {
+        if (sv is null || c is null) return null;
+        double viewH = sv.Viewport.Height;
+        if (viewH <= 4.0) return null;
+        Point? topLeft = c.TranslatePoint(new Point(0, 0), sv);
+        if (topLeft is null) return null;
+
+        double currentY = sv.Offset.Y;
+        double maxY = Math.Max(0.0, Math.Max(sv.ScrollBarMaximum.Y, sv.Extent.Height - viewH));
+        double topRel = topLeft.Value.Y;
+        double bottomRel = topRel + c.Bounds.Height;
+        double margin = Math.Min(28.0, viewH * 0.10);
+
+        if (topRel >= margin && bottomRel <= viewH - margin)
+        {
+            return null;
+        }
+
+        double rawTarget = (topRel < margin || c.Bounds.Height > viewH - margin * 2.0)
+            ? currentY + topRel - margin
+            : currentY + (bottomRel + margin - viewH);
+        double clamped = Math.Clamp(rawTarget, 0.0, maxY);
+        return Math.Abs(clamped - currentY) < 0.75 ? null : clamped;
+    }
+
+    private void SmoothScrollControlIntoView(Control c, double durationMs = 180.0)
+    {
+        ScrollViewer? sv = c.FindAncestorOfType<ScrollViewer>();
+        double? targetY = ComputeTargetScrollYForControl(sv, c);
+        if (sv is not null && targetY.HasValue)
+        {
+            SmoothScrollViewerToY(sv, targetY.Value, durationMs);
+        }
+    }
+
+    private void SmoothScrollViewerToY(ScrollViewer sv, double targetY, double durationMs = 180.0)
+    {
+        CancelSmoothScroll();
+        double maxY = Math.Max(0.0, Math.Max(sv.ScrollBarMaximum.Y, sv.Extent.Height - sv.Viewport.Height));
+        double clampedTarget = Math.Clamp(targetY, 0.0, maxY);
+        double startY = sv.Offset.Y;
+
+        if (_runningSelfTest || _headlessRender || durationMs <= 0.0 || Math.Abs(clampedTarget - startY) < 0.75)
+        {
+            sv.Offset = new Vector(sv.Offset.X, clampedTarget);
+            UpdateGamepadFocusRingPosition();
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        CancellationTokenSource? old = Interlocked.Exchange(ref _smoothScrollCts, cts);
+        if (old is not null)
+        {
+            try { old.Cancel(); } catch { }
+            try { old.Dispose(); } catch { }
+        }
+
+        _ = AnimateSmoothScrollAsync(sv, startY, clampedTarget, durationMs, cts);
+    }
+
+    private async Task AnimateSmoothScrollAsync(
+        ScrollViewer sv,
+        double startY,
+        double targetY,
+        double durationMs,
+        CancellationTokenSource cts)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            while (!cts.Token.IsCancellationRequested && !_shuttingDown)
+            {
+                double t = Math.Clamp(sw.Elapsed.TotalMilliseconds / durationMs, 0.0, 1.0);
+                double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+                double nextY = startY + (targetY - startY) * eased;
+
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (cts.Token.IsCancellationRequested || _shuttingDown) return;
+                    sv.Offset = new Vector(sv.Offset.X, nextY);
+                    UpdateGamepadFocusRingPosition();
+                }, DispatcherPriority.Render);
+
+                if (t >= 1.0) break;
+                await Task.Delay(14, cts.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_smoothScrollCts, cts))
+            {
+                Interlocked.CompareExchange(ref _smoothScrollCts, null, cts);
+            }
+            try { cts.Dispose(); } catch { }
+        }
+    }
+
     private void HandleRightStickScroll(double deltaY)
     {
         if (_capturingEntry is not null) return;
         ScrollViewer? scroller = GetActiveRightStickScrollViewer();
         if (scroller is null) return;
 
+        CancelSmoothScroll();
         _gamepadNavActive = true;
         if (GamepadModePill is not null)
         {
@@ -7990,7 +8139,7 @@ public partial class MainWindow : Window
             case GamepadNavAction.PrevTab:
                 if (_activePage == PageDetail)
                 {
-                    DetailView.Offset = new Vector(DetailView.Offset.X, Math.Max(0, DetailView.Offset.Y - 260));
+                    SmoothScrollViewerToY(DetailView, Math.Max(0, DetailView.Offset.Y - 260));
                 }
                 else
                 {
@@ -8007,7 +8156,7 @@ public partial class MainWindow : Window
             case GamepadNavAction.NextTab:
                 if (_activePage == PageDetail)
                 {
-                    DetailView.Offset = new Vector(DetailView.Offset.X, DetailView.Offset.Y + 260);
+                    SmoothScrollViewerToY(DetailView, DetailView.Offset.Y + 260);
                 }
                 else
                 {
@@ -8081,19 +8230,9 @@ public partial class MainWindow : Window
 
         if (GetActiveGamepadFocusRoot() is null && !IsControlVisibleInScrollViewport(current))
         {
-            IEnumerable<Control> visiblePool = focusables.Where(IsControlVisibleInScrollViewport);
-            if (IsBrowsePage(_activePage) && !IsControlInsideBrowseToolbar(current))
-            {
-                var visibleNonToolbar = visiblePool.Where(c => !IsControlInsideBrowseToolbar(c) && c is not TextBox).ToList();
-                if (visibleNonToolbar.Count > 0) visiblePool = visibleNonToolbar;
-            }
-            else
-            {
-                var visibleNonTextBox = visiblePool.Where(c => c is not TextBox).ToList();
-                if (visibleNonTextBox.Count > 0) visiblePool = visibleNonTextBox;
-            }
-            Control? inView = (dir == GamepadNavAction.Up ? visiblePool.LastOrDefault() : visiblePool.FirstOrDefault()) ?? current;
-            SetGamepadFocus(inView, bringIntoView: true);
+            // When user scrolled the camera away with Right Stick and starts moving again,
+            // smoothly slide back to where focus is supposed to be instead of snapping or jumping elsewhere.
+            SetGamepadFocus(current, bringIntoView: true);
             return;
         }
 
@@ -8150,7 +8289,7 @@ public partial class MainWindow : Window
         {
             if (isBrowseCard)
             {
-                best = FindBestCandidate(focusables, requireSameRowBand: true);
+                best = FindBestCandidate(focusables.Where(c => !IsControlInsideBrowseToolbar(c)), requireSameRowBand: true);
                 if (best is not null) SetGamepadFocus(best, bringIntoView: true);
                 return;
             }
@@ -8171,8 +8310,7 @@ public partial class MainWindow : Window
             best = FindBestCandidate(focusables.Where(c => !IsControlInsideBrowseToolbar(c)), requireSameRowBand: false);
             if (best is null && BrowseScrollViewer is not null && BrowseScrollViewer.Offset.Y > 8.0)
             {
-                BrowseScrollViewer.Offset = new Vector(BrowseScrollViewer.Offset.X, 0);
-                UpdateGamepadFocusRingPosition();
+                SmoothScrollViewerToY(BrowseScrollViewer, 0);
                 return;
             }
         }
@@ -8207,8 +8345,7 @@ public partial class MainWindow : Window
             {
                 double delta = dir == GamepadNavAction.Up ? -240 : 240;
                 double nextY = Math.Clamp(scroller.Offset.Y + delta, 0, Math.Max(0, scroller.ScrollBarMaximum.Y));
-                scroller.Offset = new Vector(scroller.Offset.X, nextY);
-                UpdateGamepadFocusRingPosition();
+                SmoothScrollViewerToY(scroller, nextY);
             }
         }
     }
@@ -9427,7 +9564,7 @@ public partial class MainWindow : Window
                 SetGamepadFocus(lastRowCard!, bringIntoView: false);
                 HandleGamepadAction(GamepadNavAction.Right);
                 Assert(ReferenceEquals(_highlightedGamepadControl, lastRowCard),
-                    "Pressing Right at the end of a Browse card row must stay on the edge card (must not jump to toolbar)");
+                    $"Pressing Right at the end of a Browse card row must stay on the edge card (must not jump to toolbar) [last={lastRowCard?.Tag}, cur={_highlightedGamepadControl?.Name ?? _highlightedGamepadControl?.Tag}, offY={BrowseScrollViewer?.Offset.Y:F1}, count={LibraryCardsWrap.Children.Count}]");
 
                 ShowCancelledPopup("Update Cancelled", "• Update cancelled (existing files preserved).");
                 Assert(UpdateCompleteOverlay.IsVisible
@@ -9437,24 +9574,57 @@ public partial class MainWindow : Window
                     $"Cancelled popup must show CANCELLED badge with blue (#3B82F6) border, got badge='{UpdateCompleteBadgeText.Text}', border={UpdateCompleteBox.BorderBrush}");
                 OnUpdateCompleteOkClicked(this, new RoutedEventArgs());
 
-                ClearGamepadVisualHighlight();
-                Console.WriteLine("[self-test] Gamepad dedup, dominant-axis/snapback stick filter, R-stick curve, & same-row edge lock (OK)");
+                // Right-stick scroll away -> directional move must smoothly return camera to focused card without snapping/jumping away
+                SwitchPage(PageCatalog);
+                RenderDownloadsCards();
+                BrowseScrollViewer.Offset = Vector.Zero;
+                UpdateLayout();
+                Button? firstCatCardForSlide = DownloadsCardsWrap.Children.OfType<Button>().FirstOrDefault();
+                Assert(firstCatCardForSlide is not null, "Catalog must have cards for smooth camera return self-test");
+                SetGamepadFocus(firstCatCardForSlide!, bringIntoView: false);
+                HandleRightStickScroll(450);
+                UpdateLayout();
+                Assert(!IsControlVisibleInScrollViewport(firstCatCardForSlide!),
+                    "Right-stick scroll down must move first catalog card out of viewport");
+                double? slideTargetY = ComputeTargetScrollYForControl(BrowseScrollViewer, firstCatCardForSlide!);
+                Assert(slideTargetY.HasValue && slideTargetY.Value < BrowseScrollViewer.Offset.Y,
+                    $"ComputeTargetScrollYForControl must compute upward return target (offset={BrowseScrollViewer.Offset.Y}, target={slideTargetY})");
+                HandleGamepadAction(GamepadNavAction.Down);
+                UpdateLayout();
+                Assert(ReferenceEquals(_highlightedGamepadControl, firstCatCardForSlide)
+                    && IsControlVisibleInScrollViewport(firstCatCardForSlide!),
+                    "Starting to move again after right-stick scroll-away must return camera cleanly to focused card");
 
-                // 13. Proton launcher environment isolation & LD_PRELOAD overlay stripping
+                ClearGamepadVisualHighlight();
+                Console.WriteLine("[self-test] Gamepad dedup, dominant-axis/snapback stick filter, R-stick curve, slide-return & same-row edge lock (OK)");
+
+                // 13. Proton launcher environment isolation, broken-release filtering & LD_PRELOAD overlay stripping
+                Assert(ProtonManagerService.IsKnownBrokenProtonTag("GE-Proton11-18-x86_64")
+                    && ProtonManagerService.IsKnownBrokenProtonTag("GE-Proton11-15")
+                    && !ProtonManagerService.IsKnownBrokenProtonTag("GE-Proton10-25"),
+                    "ProtonManagerService must flag known-broken GE-Proton11-18/15 releases and allow healthy releases");
+                Assert(ProtonManagerService.IsReleaseMarkedDoNotUse("BUG: broken overlay. Do not use.")
+                    && !ProtonManagerService.IsReleaseMarkedDoNotUse("Updated Wine and DXVK"),
+                    "ProtonManagerService must filter releases marked 'do not use' upstream");
+
                 string cleanedPreload = GameLauncherService.FilterLdPreloadForProton("/home/deck/.local/share/Steam/steamrt32/gameoverlayrenderer.so:/usr/lib/libfoo.so");
                 Assert(cleanedPreload == "/usr/lib/libfoo.so", $"Expected 32-bit gameoverlayrenderer.so stripped from LD_PRELOAD, got '{cleanedPreload}'");
                 var pEnv = new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
                     ["LD_PRELOAD"] = "/home/deck/.local/share/Steam/steamrt32/gameoverlayrenderer.so",
+                    ["LD_LIBRARY_PATH"] = "/tmp/bad_host_libs",
+                    ["PYTHONHOME"] = "/tmp/bad_python",
                     ["AVALONIA_GLOBAL_SCALE_FACTOR"] = "1.875",
                     ["PRESSURE_VESSEL_APP_ID"] = "2787362241",
-                    ["SRT_LAUNCHER_SERVICE_ALR_FD"] = "42"
+                    ["PRESSURE_VESSEL_FILESYSTEMS_RW"] = "/tmp",
+                    ["SRT_LAUNCHER_SERVICE_ALR_FD"] = "42",
+                    ["SRT_DEBUG"] = "1"
                 };
                 GameLauncherService.ConfigureProtonEnvironment(
                     pEnv,
                     _storage.RootDir,
                     _storage.RootDir,
-                    "/home/deck/GolemPlay/proton/GE-Proton11-18-x86_64/proton",
+                    "/home/deck/GolemPlay/proton/GE-Proton10-25-x86_64/proton",
                     "/home/deck/.steam/steam/steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point",
                     Path.Combine(_storage.RootDir, "pfx"),
                     "/home/deck/.local/share/Steam",
@@ -9465,15 +9635,23 @@ public partial class MainWindow : Window
                     _storage.RootDir,
                     _storage.RootDir,
                     Path.Combine(_storage.RootDir, "logs"),
-                    developerMode: true);
-                Assert(!pEnv.ContainsKey("LD_PRELOAD") && !pEnv.ContainsKey("AVALONIA_GLOBAL_SCALE_FACTOR") && !pEnv.ContainsKey("PRESSURE_VESSEL_APP_ID") && !pEnv.ContainsKey("SRT_LAUNCHER_SERVICE_ALR_FD"),
-                    "ConfigureProtonEnvironment must strip overlay LD_PRELOAD, Avalonia scale & inherited pressure-vessel vars");
+                    developerMode: true,
+                    enableProtonLogFile: true);
+                Assert(!pEnv.ContainsKey("LD_PRELOAD")
+                    && !pEnv.ContainsKey("LD_LIBRARY_PATH")
+                    && !pEnv.ContainsKey("PYTHONHOME")
+                    && !pEnv.ContainsKey("AVALONIA_GLOBAL_SCALE_FACTOR")
+                    && !pEnv.ContainsKey("PRESSURE_VESSEL_APP_ID")
+                    && !pEnv.ContainsKey("PRESSURE_VESSEL_FILESYSTEMS_RW")
+                    && !pEnv.ContainsKey("SRT_LAUNCHER_SERVICE_ALR_FD")
+                    && !pEnv.ContainsKey("SRT_DEBUG"),
+                    "ConfigureProtonEnvironment must strip overlay LD_PRELOAD, PYTHONHOME, LD_LIBRARY_PATH, Avalonia scale & all PRESSURE_VESSEL_*/SRT_* vars");
                 Assert(pEnv["STEAM_COMPAT_INSTALL_PATH"] == _storage.RootDir
-                    && (pEnv["STEAM_COMPAT_TOOL_PATHS"]?.Contains("GE-Proton11-18-x86_64", StringComparison.Ordinal) ?? false)
-                    && pEnv["PROTON_LOG"] == "0"
+                    && (pEnv["STEAM_COMPAT_TOOL_PATHS"]?.Contains("GE-Proton10-25-x86_64", StringComparison.Ordinal) ?? false)
+                    && pEnv["PROTON_LOG"] == "1"
                     && pEnv.ContainsKey("STEAM_COMPAT_MOUNTS"),
-                    "ConfigureProtonEnvironment must populate STEAM_COMPAT_INSTALL_PATH, TOOL_PATHS, MOUNTS, and stream stdout via PROTON_LOG=0");
-                Console.WriteLine("[self-test] Proton Sniper environment isolation & LD_PRELOAD filtering (OK)");
+                    "ConfigureProtonEnvironment must populate STEAM_COMPAT_INSTALL_PATH, TOOL_PATHS, MOUNTS, and PROTON_LOG=1 when diagnostic capture enabled");
+                Console.WriteLine("[self-test] Proton Sniper environment isolation, broken-release filter & LD_PRELOAD filtering (OK)");
             }
             finally
             {

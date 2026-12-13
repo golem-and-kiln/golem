@@ -145,12 +145,16 @@ public sealed class GameLauncherService
             };
         }
 
+        List<ProtonManagerService.ProtonLaunchCandidate> protonCandidates = [];
         string? protonScript = null;
         string? protonLogDir = null;
+        string? prefixDir = null;
+        string? sniperEntry = null;
         if (useProton)
         {
-            protonScript = ProtonManagerService.ResolveProtonForLaunch(_storage);
-            if (string.IsNullOrWhiteSpace(protonScript))
+            protonCandidates = ProtonManagerService.ResolveProtonCandidatesForLaunch(_storage);
+            protonScript = protonCandidates.FirstOrDefault()?.ProtonScriptPath;
+            if (protonCandidates.Count == 0 || string.IsNullOrWhiteSpace(protonScript))
             {
                 return new LaunchResult
                 {
@@ -159,6 +163,11 @@ public sealed class GameLauncherService
                     Message = $"Proton runtime ('{_storage.Settings.SelectedProtonVersion}') is required to launch {game.GameTitle} on Linux/SteamOS."
                 };
             }
+            prefixDir = _storage.GetProtonPrefixDir(game.GameId);
+            Directory.CreateDirectory(prefixDir);
+            protonLogDir = Path.Combine(prefixDir, "golem_proton_logs");
+            try { Directory.CreateDirectory(protonLogDir); } catch { }
+            sniperEntry = ProtonManagerService.DiscoverSteamLinuxRuntimeSniper();
         }
 
         string memcardDir = _storage.GetGameMemcardDir(game.GameId);
@@ -205,118 +214,108 @@ public sealed class GameLauncherService
             if (!string.IsNullOrWhiteSpace(extra)) args.Add(extra);
         }
 
-        var psi = new ProcessStartInfo
-        {
-            WorkingDirectory = exeDir,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = false
-        };
+        static bool IsNonZeroId(string? v) =>
+            !string.IsNullOrWhiteSpace(v) && !string.Equals(v.Trim(), "0", StringComparison.Ordinal);
 
-        if (useProton)
-        {
-            string prefixDir = _storage.GetProtonPrefixDir(game.GameId);
-            Directory.CreateDirectory(prefixDir);
+        string? existingCompatAppId = Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
+        string? existingSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
+        string? existingSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
+        string compatResolved = IsNonZeroId(existingCompatAppId) ? existingCompatAppId!.Trim()
+            : (IsNonZeroId(existingSteamAppId) ? existingSteamAppId!.Trim()
+            : (IsNonZeroId(existingSteamGameId) ? existingSteamGameId!.Trim() : "0"));
 
-            string? sniperEntry = ProtonManagerService.DiscoverSteamLinuxRuntimeSniper();
-            if (!string.IsNullOrWhiteSpace(sniperEntry))
+        ProcessStartInfo BuildAttemptStartInfo(string? activeProtonScript, bool allowSniper, bool enableProtonLogFile)
+        {
+            var attemptPsi = new ProcessStartInfo
             {
-                psi.FileName = sniperEntry;
-                psi.ArgumentList.Add("--verb=waitforexitandrun");
-                psi.ArgumentList.Add("--");
-                psi.ArgumentList.Add(protonScript!);
-                psi.ArgumentList.Add("waitforexitandrun");
-                psi.ArgumentList.Add(winExe!);
+                WorkingDirectory = exeDir,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = false
+            };
+
+            if (useProton)
+            {
+                TryEnsureUnixExecutable(activeProtonScript);
+                string? effectiveSniper = allowSniper ? sniperEntry : null;
+                if (!string.IsNullOrWhiteSpace(effectiveSniper))
+                {
+                    TryEnsureUnixExecutable(effectiveSniper);
+                    attemptPsi.FileName = effectiveSniper;
+                    attemptPsi.ArgumentList.Add("--verb=waitforexitandrun");
+                    attemptPsi.ArgumentList.Add("--");
+                    attemptPsi.ArgumentList.Add(activeProtonScript!);
+                    attemptPsi.ArgumentList.Add("waitforexitandrun");
+                    attemptPsi.ArgumentList.Add(winExe!);
+                }
+                else
+                {
+                    attemptPsi.FileName = "python3";
+                    attemptPsi.ArgumentList.Add(activeProtonScript!);
+                    attemptPsi.ArgumentList.Add("waitforexitandrun");
+                    attemptPsi.ArgumentList.Add(winExe!);
+                }
+                foreach (string a in args) attemptPsi.ArgumentList.Add(a);
+
+                ConfigureProtonEnvironment(
+                    attemptPsi.Environment,
+                    exeDir,
+                    game.ActiveReleaseDir,
+                    activeProtonScript!,
+                    effectiveSniper,
+                    prefixDir!,
+                    ProtonManagerService.DiscoverSteamClientRoot(),
+                    compatResolved,
+                    existingSteamAppId,
+                    existingSteamGameId,
+                    romPath,
+                    _storage.RootDir,
+                    memcardDir,
+                    protonLogDir!,
+                    developerMode,
+                    enableProtonLogFile);
+
+                if (!attemptPsi.Environment.ContainsKey("DXVK_CONFIG_FILE"))
+                {
+                    string[] confCandidates =
+                    [
+                        Path.Combine(exeDir, "dxvk.conf"),
+                        Path.Combine(Directory.GetParent(exeDir)?.FullName ?? exeDir, "dxvk.conf"),
+                        Path.Combine(game.ActiveReleaseDir, "win-x64", "dxvk.conf"),
+                        Path.Combine(game.ActiveReleaseDir, "dxvk.conf")
+                    ];
+                    string? dxvkConf = confCandidates.FirstOrDefault(File.Exists);
+                    if (!string.IsNullOrWhiteSpace(dxvkConf))
+                    {
+                        attemptPsi.Environment["DXVK_CONFIG_FILE"] = dxvkConf;
+                    }
+                }
             }
             else
             {
-                psi.FileName = "python3";
-                psi.ArgumentList.Add(protonScript!);
-                psi.ArgumentList.Add("waitforexitandrun");
-                psi.ArgumentList.Add(winExe!);
+                TryEnsureUnixExecutable(targetExe);
+                attemptPsi.FileName = targetExe;
+                foreach (string a in args) attemptPsi.ArgumentList.Add(a);
             }
-            foreach (string a in args) psi.ArgumentList.Add(a);
 
-            static bool IsNonZeroId(string? v) =>
-                !string.IsNullOrWhiteSpace(v) && !string.Equals(v.Trim(), "0", StringComparison.Ordinal);
-
-            string? existingCompatAppId = Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
-            string? existingSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
-            string? existingSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
-            string compatResolved = IsNonZeroId(existingCompatAppId) ? existingCompatAppId!.Trim()
-                : (IsNonZeroId(existingSteamAppId) ? existingSteamAppId!.Trim()
-                : (IsNonZeroId(existingSteamGameId) ? existingSteamGameId!.Trim() : "0"));
-
-            protonLogDir = Path.Combine(prefixDir, "golem_proton_logs");
-            try { Directory.CreateDirectory(protonLogDir); } catch { }
-
-            ConfigureProtonEnvironment(
-                psi.Environment,
-                exeDir,
-                game.ActiveReleaseDir,
-                protonScript!,
-                sniperEntry,
-                prefixDir,
-                ProtonManagerService.DiscoverSteamClientRoot(),
-                compatResolved,
-                existingSteamAppId,
-                existingSteamGameId,
-                romPath,
-                _storage.RootDir,
-                memcardDir,
-                protonLogDir,
-                developerMode);
-
-            if (!psi.Environment.ContainsKey("DXVK_CONFIG_FILE"))
-            {
-                string[] confCandidates =
-                [
-                    Path.Combine(exeDir, "dxvk.conf"),
-                    Path.Combine(Directory.GetParent(exeDir)?.FullName ?? exeDir, "dxvk.conf"),
-                    Path.Combine(game.ActiveReleaseDir, "win-x64", "dxvk.conf"),
-                    Path.Combine(game.ActiveReleaseDir, "dxvk.conf")
-                ];
-                string? dxvkConf = confCandidates.FirstOrDefault(File.Exists);
-                if (!string.IsNullOrWhiteSpace(dxvkConf))
-                {
-                    psi.Environment["DXVK_CONFIG_FILE"] = dxvkConf;
-                }
-            }
+            attemptPsi.Environment["SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"] = "1";
+            attemptPsi.Environment["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0";
+            attemptPsi.Environment["GOLEM_NO_CRASH_DIALOG"] = "1";
+            attemptPsi.Environment["GOLEM_BUG_REPORT_ENABLED"] = enableBugReporting ? "1" : "0";
+            return attemptPsi;
         }
-        else
-        {
-            psi.FileName = targetExe;
-            foreach (string a in args) psi.ArgumentList.Add(a);
-        }
-
-        psi.Environment["SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"] = "1";
-        psi.Environment["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0";
-        psi.Environment["GOLEM_NO_CRASH_DIALOG"] = "1";
-        psi.Environment["GOLEM_BUG_REPORT_ENABLED"] = enableBugReporting ? "1" : "0";
 
         string logPath = _storage.GetGameLogPath(game.GameId);
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
-        AppendLogLine(logPath, $"[Launch] WorkDir={exeDir} | ExeExists={File.Exists(targetExe)} | ProtonScript={protonScript ?? "<none>"} | Runner={psi.FileName}");
         if (useProton)
         {
             DisableBundledWindowsDxvkForProton(exeDir, line => AppendLogLine(logPath, line));
-            if (psi.Environment.TryGetValue("DXVK_CONFIG_FILE", out string? cfgPath))
-            {
-                AppendLogLine(logPath, $"[Proton] DXVK_CONFIG_FILE={cfgPath}");
-            }
-            psi.Environment.TryGetValue("STEAM_COMPAT_INSTALL_PATH", out string? pInstall);
-            psi.Environment.TryGetValue("STEAM_COMPAT_TOOL_PATHS", out string? pTools);
-            psi.Environment.TryGetValue("STEAM_COMPAT_DATA_PATH", out string? pData);
-            psi.Environment.TryGetValue("STEAM_COMPAT_MOUNTS", out string? pMounts);
-            AppendLogLine(logPath, $"[ProtonEnv] INSTALL={pInstall ?? "<unset>"} | TOOLS={pTools ?? "<unset>"} | DATA={pData ?? "<unset>"} | MOUNTS={pMounts ?? "<unset>"}");
-            AppendLogLine(logPath, $"[ProtonArgs] {string.Join(" ", psi.ArgumentList.Select(a => a.Contains(' ') ? $"\"{a}\"" : a))}");
+            AppendLogLine(logPath, $"[ProtonCandidates] {string.Join(", ", protonCandidates.Select(c => c.IsKnownBroken ? $"{c.Name}(known-broken)" : c.Name))}");
         }
         string? envSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
         string? envSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
-        string? envCompatAppId = psi.Environment.TryGetValue("STEAM_COMPAT_APP_ID", out var cid)
-            ? cid
-            : Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
+        string? envCompatAppId = existingCompatAppId;
         string? sdlGcConfig = Environment.GetEnvironmentVariable("SDL_GAMECONTROLLERCONFIG");
         AppendLogLine(
             logPath,
@@ -341,51 +340,177 @@ public sealed class GameLauncherService
             });
         }
         var outputTail = new List<string>(16);
+        ProtonManagerService.ProtonLaunchCandidate? lastProtonCandidate = useProton ? protonCandidates[0] : null;
+        bool usedFallbackRunner = false;
         try
         {
-            using var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            var logGate = new object();
-            proc.OutputDataReceived += (_, e) =>
+            async Task<(int ExitCode, TimeSpan Elapsed, bool Started, string? ErrorMessage)> RunProcessAttemptAsync(
+                string label,
+                ProcessStartInfo attemptPsi,
+                ProtonManagerService.ProtonLaunchCandidate? cand)
             {
-                if (string.IsNullOrEmpty(e.Data)) return;
-                lock (logGate)
-                {
-                    AppendLogLine(logPath, e.Data);
-                    if (outputTail.Count >= 12) outputTail.RemoveAt(0);
-                    outputTail.Add(e.Data);
-                }
-            };
-            proc.ErrorDataReceived += (_, e) =>
-            {
-                if (string.IsNullOrEmpty(e.Data)) return;
-                lock (logGate)
-                {
-                    AppendLogLine(logPath, $"[stderr] {e.Data}");
-                    if (outputTail.Count >= 12) outputTail.RemoveAt(0);
-                    outputTail.Add(e.Data);
-                }
-            };
+                if (cand is not null) lastProtonCandidate = cand;
+                lock (outputTail) outputTail.Clear();
+                DateTime attemptStartUtc = DateTime.UtcNow;
 
-            if (!proc.Start())
-            {
-                return new LaunchResult
+                AppendLogLine(logPath, $"[Launch:{label}] WorkDir={exeDir} | ExeExists={File.Exists(targetExe)} | ProtonScript={cand?.ProtonScriptPath ?? "<none>"} | Runner={attemptPsi.FileName}");
+                if (useProton)
                 {
-                    Success = false,
-                    ProcessAttempted = processAttempted,
-                    LaunchMode = launchMode,
-                    ExitCode = exitCode,
-                    ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
-                    Message = "Process failed to start."
+                    if (attemptPsi.Environment.TryGetValue("DXVK_CONFIG_FILE", out string? cfgPath))
+                    {
+                        AppendLogLine(logPath, $"[Proton] DXVK_CONFIG_FILE={cfgPath}");
+                    }
+                    attemptPsi.Environment.TryGetValue("STEAM_COMPAT_INSTALL_PATH", out string? pInstall);
+                    attemptPsi.Environment.TryGetValue("STEAM_COMPAT_TOOL_PATHS", out string? pTools);
+                    attemptPsi.Environment.TryGetValue("STEAM_COMPAT_DATA_PATH", out string? pData);
+                    attemptPsi.Environment.TryGetValue("STEAM_COMPAT_MOUNTS", out string? pMounts);
+                    attemptPsi.Environment.TryGetValue("PROTON_LOG", out string? pLogFlag);
+                    AppendLogLine(logPath, $"[ProtonEnv] PROTON_LOG={pLogFlag ?? "0"} | INSTALL={pInstall ?? "<unset>"} | TOOLS={pTools ?? "<unset>"} | DATA={pData ?? "<unset>"} | MOUNTS={pMounts ?? "<unset>"}");
+                    AppendLogLine(logPath, $"[ProtonArgs] {string.Join(" ", attemptPsi.ArgumentList.Select(a => a.Contains(' ') ? $"\"{a}\"" : a))}");
+                }
+
+                using var proc = new Process { StartInfo = attemptPsi, EnableRaisingEvents = true };
+                var logGate = new object();
+                proc.OutputDataReceived += (_, e) =>
+                {
+                    if (string.IsNullOrEmpty(e.Data)) return;
+                    lock (logGate)
+                    {
+                        AppendLogLine(logPath, e.Data);
+                        lock (outputTail)
+                        {
+                            if (outputTail.Count >= 12) outputTail.RemoveAt(0);
+                            outputTail.Add(e.Data);
+                        }
+                    }
                 };
+                proc.ErrorDataReceived += (_, e) =>
+                {
+                    if (string.IsNullOrEmpty(e.Data)) return;
+                    lock (logGate)
+                    {
+                        AppendLogLine(logPath, $"[stderr] {e.Data}");
+                        lock (outputTail)
+                        {
+                            if (outputTail.Count >= 12) outputTail.RemoveAt(0);
+                            outputTail.Add(e.Data);
+                        }
+                    }
+                };
+
+                if (!proc.Start())
+                {
+                    return (-1, DateTime.UtcNow - attemptStartUtc, false, "Process failed to start.");
+                }
+
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+
+                await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+                int code = proc.ExitCode;
+                TimeSpan elapsed = DateTime.UtcNow - attemptStartUtc;
+                AppendLogLine(logPath, $"=== Attempt End ({label}) {DateTime.UtcNow:O} | ExitCode={code} | Elapsed={elapsed.TotalSeconds:F2}s ===");
+                return (code, elapsed, true, null);
             }
 
-            proc.BeginOutputReadLine();
-            proc.BeginErrorReadLine();
+            if (!useProton)
+            {
+                var primary = await RunProcessAttemptAsync("Native", BuildAttemptStartInfo(null, allowSniper: false, enableProtonLogFile: false), null).ConfigureAwait(false);
+                exitCode = primary.ExitCode;
+                if (!primary.Started)
+                {
+                    return new LaunchResult
+                    {
+                        Success = false,
+                        ProcessAttempted = processAttempted,
+                        LaunchMode = launchMode,
+                        ExitCode = exitCode,
+                        ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
+                        Message = primary.ErrorMessage ?? "Process failed to start."
+                    };
+                }
+            }
+            else
+            {
+                ProtonManagerService.ProtonLaunchCandidate primaryCand = protonCandidates[0];
+                var attempt = await RunProcessAttemptAsync(
+                    "Primary",
+                    BuildAttemptStartInfo(primaryCand.ProtonScriptPath, allowSniper: true, enableProtonLogFile: primaryCand.IsKnownBroken),
+                    primaryCand).ConfigureAwait(false);
+                exitCode = attempt.ExitCode;
 
-            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-            exitCode = proc.ExitCode;
+                bool IsSilentEarlyFailure((int ExitCode, TimeSpan Elapsed, bool Started, string? ErrorMessage) r)
+                {
+                    if (ct.IsCancellationRequested || r.ExitCode == 0 || r.Elapsed.TotalSeconds >= 10.0) return false;
+                    lock (outputTail) return !HasMeaningfulOutputTail(outputTail);
+                }
 
-            AppendLogLine(logPath, $"=== Session End {DateTime.UtcNow:O} | ExitCode={exitCode} ===");
+                // Recovery A: If primary runtime failed silently in <10s, fall back to the next Proton runtime (with PROTON_LOG=1)
+                if (IsSilentEarlyFailure(attempt))
+                {
+                    ProtonManagerService.ProtonLaunchCandidate? altCand = protonCandidates
+                        .Skip(1)
+                        .FirstOrDefault(c => !c.IsKnownBroken)
+                        ?? protonCandidates.Skip(1).FirstOrDefault();
+                    if (altCand is not null)
+                    {
+                        usedFallbackRunner = true;
+                        onStatus?.Invoke($"Retrying {game.GameTitle} with {altCand.Name}...");
+                        AppendLogLine(logPath, $"[ProtonRecovery:A] Primary '{primaryCand.Name}' exited silently (code {attempt.ExitCode} in {attempt.Elapsed.TotalSeconds:F1}s); trying '{altCand.Name}' with PROTON_LOG=1.");
+                        attempt = await RunProcessAttemptAsync(
+                            "FallbackRuntime",
+                            BuildAttemptStartInfo(altCand.ProtonScriptPath, allowSniper: true, enableProtonLogFile: true),
+                            altCand).ConfigureAwait(false);
+                        exitCode = attempt.ExitCode;
+                    }
+                }
+
+                // Recovery B: Reset only the Wine prefix (pfx + version; preserves Saves/ROMs/Settings) and retry best runtime
+                if (IsSilentEarlyFailure(attempt))
+                {
+                    ProtonManagerService.ProtonLaunchCandidate repairCand = protonCandidates.FirstOrDefault(c => !c.IsKnownBroken) ?? primaryCand;
+                    if (TryResetCorruptedProtonPrefix(prefixDir!, msg => AppendLogLine(logPath, msg)))
+                    {
+                        usedFallbackRunner = true;
+                        onStatus?.Invoke($"Repairing Wine prefix and retrying {game.GameTitle}...");
+                        AppendLogLine(logPath, $"[ProtonRecovery:B] Retrying '{repairCand.Name}' after Wine prefix reset (PROTON_LOG=1).");
+                        attempt = await RunProcessAttemptAsync(
+                            "PrefixReset",
+                            BuildAttemptStartInfo(repairCand.ProtonScriptPath, allowSniper: true, enableProtonLogFile: true),
+                            repairCand).ConfigureAwait(false);
+                        exitCode = attempt.ExitCode;
+                    }
+                }
+
+                // Recovery C: If Sniper container launch still exited silently in <10s, retry directly via python3
+                if (IsSilentEarlyFailure(attempt) && !string.IsNullOrWhiteSpace(sniperEntry))
+                {
+                    ProtonManagerService.ProtonLaunchCandidate directCand = lastProtonCandidate ?? primaryCand;
+                    usedFallbackRunner = true;
+                    onStatus?.Invoke($"Retrying {game.GameTitle} directly via Proton (bypassing Sniper)...");
+                    AppendLogLine(logPath, $"[ProtonRecovery:C] SteamLinuxRuntime_sniper exited silently; retrying '{directCand.Name}' directly via python3 (PROTON_LOG=1).");
+                    attempt = await RunProcessAttemptAsync(
+                        "DirectPython",
+                        BuildAttemptStartInfo(directCand.ProtonScriptPath, allowSniper: false, enableProtonLogFile: true),
+                        directCand).ConfigureAwait(false);
+                    exitCode = attempt.ExitCode;
+                }
+
+                if (!attempt.Started && exitCode != 0)
+                {
+                    return new LaunchResult
+                    {
+                        Success = false,
+                        ProcessAttempted = processAttempted,
+                        LaunchMode = launchMode,
+                        ExitCode = exitCode,
+                        ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
+                        Message = attempt.ErrorMessage ?? "Process failed to start."
+                    };
+                }
+            }
+
+            AppendLogLine(logPath, $"=== Session End {DateTime.UtcNow:O} | ExitCode={exitCode}{(usedFallbackRunner ? $" | FinalRunner={lastProtonCandidate?.Name}" : "")} ===");
         }
         catch (Exception ex)
         {
@@ -473,6 +598,9 @@ public sealed class GameLauncherService
         }
 
         string tailDetail = outputTail.Count > 0 ? $"\n\nLast output:\n{string.Join("\n", outputTail)}" : "";
+        string brokenProtonHint = (exitCode != 0 && useProton && lastProtonCandidate?.IsKnownBroken == true)
+            ? "\n\nNote: The installed GE-Proton release is known to be broken upstream. Open Settings -> Proton Compatibility -> Check for Proton Update (or run Steam Proton)."
+            : "";
         return new LaunchResult
         {
             Success = exitCode == 0,
@@ -483,7 +611,7 @@ public sealed class GameLauncherService
             ExtraCrashLogPaths = crashLogs,
             Message = exitCode == 0
                 ? $"Exited cleanly ({launchMode})."
-                : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}"
+                : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}{brokenProtonHint}"
         };
     }
 
@@ -692,7 +820,8 @@ public sealed class GameLauncherService
         string storageRoot,
         string memcardDir,
         string protonLogDir,
-        bool developerMode)
+        bool developerMode,
+        bool enableProtonLogFile = false)
     {
         env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = steamClientRoot;
         env["STEAM_COMPAT_DATA_PATH"] = prefixDir;
@@ -737,21 +866,30 @@ public sealed class GameLauncherService
             env["SteamGameId"] = compatAppId;
         }
 
-        // Stream Proton/Wine/game stderr & stdout directly to pipes so port.log + crash capture never go blind.
-        env["PROTON_LOG"] = "0";
+        // Stream Proton/Wine/game stderr & stdout directly to pipes so port.log + crash capture never go blind;
+        // fallback recovery attempts enable PROTON_LOG=1 into protonLogDir for deep diagnostics.
+        env["PROTON_LOG"] = enableProtonLogFile ? "1" : "0";
         if (!string.IsNullOrWhiteSpace(protonLogDir))
         {
             env["PROTON_LOG_DIR"] = protonLogDir;
         }
         env["WINEDEBUG"] = developerMode ? "err+all,fixme-all" : "err+all";
 
-        // Strip Golem Play UI scaling & inherited parent container vars that break nested Sniper/Proton spawns.
+        // Strip Golem Play UI scaling & all inherited container/runtime vars that break nested Sniper/Proton spawns.
         env.Remove("AVALONIA_GLOBAL_SCALE_FACTOR");
         env.Remove("AVALONIA_SCREEN_SCALE_FACTORS");
-        env.Remove("PRESSURE_VESSEL_APP_ID");
-        env.Remove("SRT_LAUNCHER_SERVICE_ALR_FD");
-        env.Remove("PRESSURE_VESSEL_RUNTIME");
-        env.Remove("PRESSURE_VESSEL_RUNTIME_BASE");
+        env.Remove("PYTHONHOME");
+        env.Remove("PYTHONPATH");
+        env.Remove("STEAM_RUNTIME");
+        env.Remove("STEAM_RUNTIME_LIBRARY_PATH");
+        env.Remove("LD_LIBRARY_PATH");
+        foreach (string k in env.Keys
+                     .Where(k => k.StartsWith("PRESSURE_VESSEL_", StringComparison.Ordinal)
+                                 || k.StartsWith("SRT_", StringComparison.Ordinal))
+                     .ToList())
+        {
+            env.Remove(k);
+        }
 
         string? inheritedLdPreload = env.TryGetValue("LD_PRELOAD", out string? envLd)
             ? envLd
@@ -765,6 +903,63 @@ public sealed class GameLauncherService
         {
             env["LD_PRELOAD"] = filteredLdPreload;
         }
+    }
+
+    private static void TryEnsureUnixExecutable(string? path)
+    {
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        try
+        {
+            UnixFileMode mode = File.GetUnixFileMode(path);
+            UnixFileMode target = mode | UnixFileMode.UserExecute;
+            if (mode != target)
+            {
+                File.SetUnixFileMode(path, target);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static bool TryResetCorruptedProtonPrefix(string prefixDir, Action<string> log)
+    {
+        bool removedAny = false;
+        try
+        {
+            string pfxPath = Path.Combine(prefixDir, "pfx");
+            if (Directory.Exists(pfxPath))
+            {
+                Directory.Delete(pfxPath, recursive: true);
+                removedAny = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            log($"[ProtonRecovery] Warning deleting pfx: {ex.Message}");
+        }
+
+        foreach (string marker in new[] { "version", "tracked_files", "config_info" })
+        {
+            try
+            {
+                string markerPath = Path.Combine(prefixDir, marker);
+                if (File.Exists(markerPath))
+                {
+                    File.Delete(markerPath);
+                    removedAny = true;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        if (removedAny)
+        {
+            log($"[ProtonRecovery] Cleared corrupted Wine prefix metadata under '{prefixDir}' (Saves/ROMs/Settings preserved).");
+        }
+        return removedAny;
     }
 
     private static bool HasMeaningfulOutputTail(IReadOnlyList<string> lines)

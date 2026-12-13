@@ -884,10 +884,36 @@ def synthesize_baseline(repo: Path, platform: str, sym_info: dict[str, Any]) -> 
         else:
             segs = elf_sum.get("segments", [])
             if isinstance(segs, list) and segs:
-                total_code = int(segs[0].get("file_size", 0))
-                total_data = sum(int(s.get("mem_size", 0)) for s in segs[1:])
+                rwx_bytes = sum(
+                    int(s.get("file_size", 0) or 0)
+                    for s in segs
+                    if isinstance(s, dict) and "X" in str(s.get("flags", "")).upper()
+                )
+                non_exec_data = sum(
+                    int(s.get("mem_size", 0) or 0)
+                    for s in segs
+                    if isinstance(s, dict) and "X" not in str(s.get("flags", "")).upper()
+                )
+                if rwx_bytes > 0:
+                    total_code = rwx_bytes
+                    total_data = non_exec_data
+                else:
+                    nonzero_segs = [
+                        s for s in segs
+                        if isinstance(s, dict) and int(s.get("file_size", 0) or 0) > 0
+                    ]
+                    if nonzero_segs:
+                        largest = max(nonzero_segs, key=lambda s: int(s.get("file_size", 0) or 0))
+                        total_code = int(largest.get("file_size", 0) or 0)
+                        total_data = sum(
+                            int(s.get("mem_size", 0) or 0)
+                            for s in segs
+                            if isinstance(s, dict) and s is not largest
+                        )
+                    else:
+                        total_code = int(elf_sum.get("size_bytes", 0) or 0)
             else:
-                total_code = int(elf_sum.get("size_bytes", 0))
+                total_code = int(elf_sum.get("size_bytes", 0) or 0)
     else:
         game_title = game_title or (repo.parent.name if repo.name.lower() in ("decomp",) or repo.name.endswith("-decomp") else repo.name)
         binary_id = binary_id or platform.upper()
