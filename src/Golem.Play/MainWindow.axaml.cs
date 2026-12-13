@@ -75,10 +75,21 @@ public partial class MainWindow : Window
     private CatalogGameItem? _selectedCatalogItem;
     private (InstalledGameState Game, CatalogGameItem Catalog, bool ForceProton)? _pendingPlayUpdatePrompt;
     private readonly Queue<Action> _queuedPromptModals = new();
+    private sealed class SavedPageFocus
+    {
+        public WeakReference<Control>? ControlRef { get; set; }
+        public string? ControlName { get; set; }
+        public string? CardGameId { get; set; }
+        public int CardIndex { get; set; } = -1;
+        public string? DetailGameId { get; set; }
+    }
+
     private WeakReference<Control>? _lastGamepadFocusedControl;
     private Control? _highlightedGamepadControl;
-    private string? _lastFocusedBrowseGameId;
+    private readonly Dictionary<int, SavedPageFocus> _savedPageFocus = new();
+    private Vector _savedSettingsScrollOffset;
     private bool _gamepadNavActive;
+    private bool _suppressNativeBringIntoView;
     private DateTime _lastGamepadNavActionUtc = DateTime.MinValue;
     private GamepadNavAction? _lastGamepadNavAction;
     private bool _downloadingProton;
@@ -619,7 +630,16 @@ public partial class MainWindow : Window
         LoadSettingsUi();
         ApplyUiScale();
         RefreshLibrary();
+        if (!_headlessRender && !_runningSelfTest)
+        {
+            _gamepadNavActive = true;
+        }
         SwitchPage(PageLibrary); // Always open on Library first
+        if (!_headlessRender && !_runningSelfTest)
+        {
+            ActivateInitialLaunchHighlight();
+            Dispatcher.UIThread.Post(() => ActivateInitialLaunchHighlight(), DispatcherPriority.Loaded);
+        }
 
         if (_headlessRender)
         {
@@ -1123,22 +1143,31 @@ public partial class MainWindow : Window
 
         ApplyCardMetricsToWrap(LibraryCardsWrap);
 
+        _savedPageFocus.TryGetValue(PageLibrary, out SavedPageFocus? savedPageFocus);
+        string? savedCardId = savedPageFocus?.CardGameId;
+        int savedCardIdx = savedPageFocus?.CardIndex ?? -1;
+        bool hadNonToolbarFocus = _highlightedGamepadControl is null
+            || _highlightedGamepadControl.Parent == LibraryCardsWrap
+            || !IsControlInsideBrowseToolbar(_highlightedGamepadControl);
         bool shouldRestore = _activePage == PageLibrary
             && LibraryCardsWrap.Children.Count > 0
             && (hadCardFocus
                 || (_gamepadNavActive
-                    && _lastFocusedBrowseGameId is not null
+                    && hadNonToolbarFocus
                     && !IsAnyPromptOrTransferModalOpen()
-                    && (_highlightedGamepadControl is null || !ReferenceEquals(GetCurrentGamepadFocusedControl(), _highlightedGamepadControl))));
+                    && (_highlightedGamepadControl is null
+                        || _highlightedGamepadControl.Parent != LibraryCardsWrap
+                        || !ReferenceEquals(GetCurrentGamepadFocusedControl(), _highlightedGamepadControl))));
         if (shouldRestore)
         {
-            string? targetId = prevCardId ?? _lastFocusedBrowseGameId;
+            string? targetId = prevCardId ?? savedCardId;
             Button? restored = !string.IsNullOrWhiteSpace(targetId)
                 ? LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault(b => string.Equals(b.Tag as string, targetId, StringComparison.OrdinalIgnoreCase))
                 : null;
-            if (restored is null && prevCardIdx >= 0)
+            int idxFallback = prevCardIdx >= 0 ? prevCardIdx : savedCardIdx;
+            if (restored is null && idxFallback >= 0)
             {
-                restored = LibraryCardsWrap.Children[Math.Clamp(prevCardIdx, 0, LibraryCardsWrap.Children.Count - 1)] as Button;
+                restored = LibraryCardsWrap.Children[Math.Clamp(idxFallback, 0, LibraryCardsWrap.Children.Count - 1)] as Button;
             }
             restored ??= LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault();
             if (restored is not null)
@@ -1245,6 +1274,10 @@ public partial class MainWindow : Window
 
     private void OpenGameDetail(InstalledGameState game, string? scrollToSection = null)
     {
+        if (IsBrowsePage(_activePage))
+        {
+            SaveBrowseCardFocus(_activePage, game.GameId);
+        }
         CancelActiveCapture();
         _selectedCatalogItem = null;
         _selectedGame = game;
@@ -1281,6 +1314,10 @@ public partial class MainWindow : Window
 
     private void OpenCatalogGameDetail(CatalogGameItem item)
     {
+        if (IsBrowsePage(_activePage))
+        {
+            SaveBrowseCardFocus(_activePage, item.GameId);
+        }
         CancelActiveCapture();
         _selectedGame = null;
         _selectedCatalogItem = item;
@@ -3013,22 +3050,31 @@ public partial class MainWindow : Window
 
         ApplyCardMetricsToWrap(DownloadsCardsWrap);
 
+        _savedPageFocus.TryGetValue(PageCatalog, out SavedPageFocus? savedCatFocus);
+        string? savedCatId = savedCatFocus?.CardGameId;
+        int savedCatIdx = savedCatFocus?.CardIndex ?? -1;
+        bool hadNonToolbarFocus = _highlightedGamepadControl is null
+            || _highlightedGamepadControl.Parent == DownloadsCardsWrap
+            || !IsControlInsideBrowseToolbar(_highlightedGamepadControl);
         bool shouldRestore = _activePage == PageCatalog
             && DownloadsCardsWrap.Children.Count > 0
             && (hadCardFocus
                 || (_gamepadNavActive
-                    && _lastFocusedBrowseGameId is not null
+                    && hadNonToolbarFocus
                     && !IsAnyPromptOrTransferModalOpen()
-                    && (_highlightedGamepadControl is null || !ReferenceEquals(GetCurrentGamepadFocusedControl(), _highlightedGamepadControl))));
+                    && (_highlightedGamepadControl is null
+                        || _highlightedGamepadControl.Parent != DownloadsCardsWrap
+                        || !ReferenceEquals(GetCurrentGamepadFocusedControl(), _highlightedGamepadControl))));
         if (shouldRestore)
         {
-            string? targetId = prevCardId ?? _lastFocusedBrowseGameId;
+            string? targetId = prevCardId ?? savedCatId;
             Button? restored = !string.IsNullOrWhiteSpace(targetId)
                 ? DownloadsCardsWrap.Children.OfType<Button>().FirstOrDefault(b => string.Equals(b.Tag as string, targetId, StringComparison.OrdinalIgnoreCase))
                 : null;
-            if (restored is null && prevCardIdx >= 0)
+            int idxFallback = prevCardIdx >= 0 ? prevCardIdx : savedCatIdx;
+            if (restored is null && idxFallback >= 0)
             {
-                restored = DownloadsCardsWrap.Children[Math.Clamp(prevCardIdx, 0, DownloadsCardsWrap.Children.Count - 1)] as Button;
+                restored = DownloadsCardsWrap.Children[Math.Clamp(idxFallback, 0, DownloadsCardsWrap.Children.Count - 1)] as Button;
             }
             restored ??= DownloadsCardsWrap.Children.OfType<Button>().FirstOrDefault();
             if (restored is not null)
@@ -3679,14 +3725,23 @@ public partial class MainWindow : Window
     private void SwitchPage(int page, bool pushHistory = true)
     {
         CancelSmoothScroll();
-        if (_activePage == PageDetail && page != PageDetail)
+        int leavingPage = _activePage;
+        if (leavingPage != page && GetActiveGamepadFocusRoot() is null)
+        {
+            SavePageFocus(leavingPage, _highlightedGamepadControl);
+        }
+        if (leavingPage == PageDetail && page != PageDetail)
         {
             CancelActiveCapture();
         }
 
-        if (IsBrowsePage(_activePage) && _activePage != page)
+        if (IsBrowsePage(leavingPage) && leavingPage != page)
         {
             SaveCurrentBrowseScrollOffset();
+        }
+        else if (leavingPage == PageSettings && leavingPage != page && SettingsScrollViewer is not null)
+        {
+            _savedSettingsScrollOffset = SettingsScrollViewer.Offset;
         }
 
         if (IsBrowsePage(page))
@@ -3727,10 +3782,32 @@ public partial class MainWindow : Window
                 }, DispatcherPriority.Loaded);
             }
         }
-
-        if (!_runningSelfTest && !_headlessRender && !_shuttingDown && !IsAnyPromptOrTransferModalOpen())
+        else if (page == PageSettings && SettingsScrollViewer is not null)
         {
-            Dispatcher.UIThread.Post(() => FocusDefaultGamepadControl(), DispatcherPriority.Loaded);
+            Vector restoreSettings = _savedSettingsScrollOffset;
+            SettingsScrollViewer.Offset = restoreSettings;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_activePage == PageSettings && SettingsScrollViewer is not null)
+                {
+                    SettingsScrollViewer.Offset = restoreSettings;
+                }
+            }, DispatcherPriority.Loaded);
+        }
+
+        if ((!_headlessRender || _runningSelfTest) && !_shuttingDown && !IsAnyPromptOrTransferModalOpen())
+        {
+            FocusDefaultGamepadControl(force: true);
+            if (!_runningSelfTest)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_activePage == page && !_shuttingDown && !IsAnyPromptOrTransferModalOpen())
+                    {
+                        FocusDefaultGamepadControl(force: true);
+                    }
+                }, DispatcherPriority.Loaded);
+            }
         }
     }
 
@@ -5990,6 +6067,7 @@ public partial class MainWindow : Window
         UsbSudoErrorText.Text = "";
         UsbSudoErrorText.IsVisible = false;
         UsbSudoPasswordOverlay.IsVisible = false;
+        RestoreFocusAfterModalClosed();
     }
 
     private void OnUsbSudoPasswordKeyDown(object? sender, KeyEventArgs e)
@@ -6319,6 +6397,7 @@ public partial class MainWindow : Window
         }
         LinkPinOverlay.IsVisible = false;
         _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: false);
+        RestoreFocusAfterModalClosed();
     }
 
     private void OnUnpairPcClicked(object? sender, RoutedEventArgs e)
@@ -7587,6 +7666,15 @@ public partial class MainWindow : Window
     {
         DownloadControlButtonsPanel.IsVisible = false;
         UpdateProgressOverlay.IsVisible = false;
+        RestoreFocusAfterModalClosed();
+    }
+
+    private void RestoreFocusAfterModalClosed()
+    {
+        if (!_shuttingDown && !IsAnyPromptOrTransferModalOpen())
+        {
+            FocusDefaultGamepadControl(force: true);
+        }
     }
 
     private enum PopupModalTone
@@ -7644,7 +7732,14 @@ public partial class MainWindow : Window
         UpdateCompleteTitleText.Text = title;
         UpdateCompleteSummaryText.Text = summary;
         UpdateCompleteOverlay.IsVisible = true;
-        UpdateCompleteOkBtn.Focus();
+        if (_gamepadNavActive)
+        {
+            SetGamepadFocus(UpdateCompleteOkBtn, bringIntoView: false, activateVisual: true);
+        }
+        else
+        {
+            UpdateCompleteOkBtn.Focus();
+        }
     }
 
     private async void OnTestPcLinkClicked(object? sender, RoutedEventArgs e)
@@ -7811,7 +7906,7 @@ public partial class MainWindow : Window
 
         if (_activePage == PageLibrary)
         {
-            if (LibraryCardsWrap.Children.FirstOrDefault(c => c is Button b && IsGamepadInteractiveControl(b)) is Control firstCard)
+            if (LibraryCardsWrap.Children.FirstOrDefault(c => c is Button b && IsCardInteractiveOrPendingLayout(b)) is Control firstCard)
             {
                 return firstCard;
             }
@@ -7820,7 +7915,7 @@ public partial class MainWindow : Window
 
         if (_activePage == PageCatalog)
         {
-            if (DownloadsCardsWrap.Children.FirstOrDefault(c => c is Button b && IsGamepadInteractiveControl(b)) is Control firstCatCard)
+            if (DownloadsCardsWrap.Children.FirstOrDefault(c => c is Button b && IsCardInteractiveOrPendingLayout(b)) is Control firstCatCard)
             {
                 return firstCatCard;
             }
@@ -7892,11 +7987,9 @@ public partial class MainWindow : Window
         _highlightedGamepadControl = c;
         c.Classes.Set("gpSelected", true);
         _lastGamepadFocusedControl = new WeakReference<Control>(c);
-        if ((c.Parent == LibraryCardsWrap || c.Parent == DownloadsCardsWrap)
-            && c.Tag is string cardGid
-            && !string.IsNullOrWhiteSpace(cardGid))
+        if (GetActiveGamepadFocusRoot() is null)
         {
-            _lastFocusedBrowseGameId = cardGid;
+            SavePageFocus(_activePage, c);
         }
         if (c is TextBox)
         {
@@ -7908,7 +8001,15 @@ public partial class MainWindow : Window
         }
         else
         {
-            c.Focus(NavigationMethod.Directional);
+            _suppressNativeBringIntoView = true;
+            try
+            {
+                c.Focus(NavigationMethod.Directional);
+            }
+            finally
+            {
+                _suppressNativeBringIntoView = false;
+            }
         }
         if (bringIntoView)
         {
@@ -7946,8 +8047,123 @@ public partial class MainWindow : Window
         return null;
     }
 
+    private void SaveBrowseCardFocus(int page, string? gameId)
+    {
+        if (!IsBrowsePage(page) || string.IsNullOrWhiteSpace(gameId)) return;
+        WrapPanel wrap = page == PageCatalog ? DownloadsCardsWrap : LibraryCardsWrap;
+        Button? card = wrap.Children.OfType<Button>()
+            .FirstOrDefault(b => string.Equals(b.Tag as string, gameId, StringComparison.OrdinalIgnoreCase));
+        int idx = card is not null ? wrap.Children.IndexOf(card) : -1;
+        _savedPageFocus[page] = new SavedPageFocus
+        {
+            ControlRef = card is not null ? new WeakReference<Control>(card) : null,
+            CardGameId = gameId,
+            CardIndex = idx
+        };
+    }
+
+    private void SavePageFocus(int page, Control? c)
+    {
+        if (c is null) return;
+        if (page == PageLibrary && c.Parent == DownloadsCardsWrap) return;
+        if (page == PageCatalog && c.Parent == LibraryCardsWrap) return;
+
+        bool isBrowseCard = (c.Parent == LibraryCardsWrap || c.Parent == DownloadsCardsWrap)
+            && c.Tag is string cardGid
+            && !string.IsNullOrWhiteSpace(cardGid);
+        if (isBrowseCard)
+        {
+            WrapPanel wrap = (WrapPanel)c.Parent!;
+            _savedPageFocus[page] = new SavedPageFocus
+            {
+                ControlRef = new WeakReference<Control>(c),
+                CardGameId = c.Tag as string,
+                CardIndex = wrap.Children.IndexOf(c)
+            };
+            return;
+        }
+
+        _savedPageFocus[page] = new SavedPageFocus
+        {
+            ControlRef = new WeakReference<Control>(c),
+            ControlName = c.Name,
+            DetailGameId = page == PageDetail ? (_selectedGame?.GameId ?? _selectedCatalogItem?.GameId) : null
+        };
+    }
+
+    private static bool IsCardInteractiveOrPendingLayout(Button b)
+        => b.Focusable && b.IsEffectivelyEnabled && b.IsEffectivelyVisible;
+
+    private Control? ResolveSavedPageFocusControl(int page)
+    {
+        if (!_savedPageFocus.TryGetValue(page, out SavedPageFocus? saved)) return null;
+
+        if (IsBrowsePage(page))
+        {
+            WrapPanel wrap = page == PageCatalog ? DownloadsCardsWrap : LibraryCardsWrap;
+            if (!string.IsNullOrWhiteSpace(saved.CardGameId))
+            {
+                Button? card = wrap.Children.OfType<Button>()
+                    .FirstOrDefault(b => string.Equals(b.Tag as string, saved.CardGameId, StringComparison.OrdinalIgnoreCase)
+                                         && IsCardInteractiveOrPendingLayout(b));
+                if (card is not null) return card;
+                if (saved.CardIndex >= 0 && wrap.Children.Count > 0)
+                {
+                    int clamped = Math.Clamp(saved.CardIndex, 0, wrap.Children.Count - 1);
+                    if (wrap.Children[clamped] is Button fallbackCard && IsCardInteractiveOrPendingLayout(fallbackCard))
+                    {
+                        return fallbackCard;
+                    }
+                }
+                return null;
+            }
+        }
+
+        if (page == PageDetail)
+        {
+            string? activeDetailId = _selectedGame?.GameId ?? _selectedCatalogItem?.GameId;
+            if (!string.Equals(saved.DetailGameId, activeDetailId, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
+
+        if (saved.ControlRef is not null
+            && saved.ControlRef.TryGetTarget(out Control? target)
+            && target.Focusable
+            && target.IsEffectivelyEnabled
+            && target.IsEffectivelyVisible)
+        {
+            return target;
+        }
+
+        return null;
+    }
+
+    private void ActivateInitialLaunchHighlight(bool bypassSelfTestGuard = false)
+    {
+        if (_shuttingDown || (!bypassSelfTestGuard && (_headlessRender || _runningSelfTest))) return;
+        _gamepadNavActive = true;
+        FocusDefaultGamepadControl(force: true);
+        UpdateGamepadFocusRingPosition();
+        if (!bypassSelfTestGuard)
+        {
+            Dispatcher.UIThread.Post(UpdateGamepadFocusRingPosition, DispatcherPriority.Render);
+        }
+    }
+
     private void FocusDefaultGamepadControl(bool force = false)
     {
+        if (GetActiveGamepadFocusRoot() is not null)
+        {
+            Control? modalDef = GetDefaultGamepadFocusControl();
+            if (modalDef is not null)
+            {
+                SetGamepadFocus(modalDef, bringIntoView: false, activateVisual: _gamepadNavActive);
+            }
+            return;
+        }
+
         if (!force && FocusManager?.GetFocusedElement() is Control cur && IsGamepadInteractiveControl(cur))
         {
             if (cur is TextBox) return;
@@ -7957,6 +8173,14 @@ public partial class MainWindow : Window
                 SetGamepadFocus(cur, bringIntoView: false, activateVisual: _gamepadNavActive);
                 return;
             }
+        }
+
+        Control? saved = ResolveSavedPageFocusControl(_activePage);
+        if (saved is not null)
+        {
+            bool ensureVisible = !IsBrowsePage(_activePage) && !IsControlVisibleInScrollViewport(saved);
+            SetGamepadFocus(saved, bringIntoView: ensureVisible, activateVisual: _gamepadNavActive);
+            return;
         }
 
         Control? def = GetDefaultGamepadFocusControl();
@@ -7985,7 +8209,7 @@ public partial class MainWindow : Window
         {
             contentCtrl.AddHandler(RequestBringIntoViewEvent, (_, ev) =>
             {
-                if (_gamepadNavActive && !_runningSelfTest && !_headlessRender)
+                if (_suppressNativeBringIntoView || (_gamepadNavActive && !_runningSelfTest && !_headlessRender))
                 {
                     ev.Handled = true;
                 }
@@ -9932,6 +10156,91 @@ public partial class MainWindow : Window
                 {
                     try { if (Directory.Exists(lockTestDir)) Directory.Delete(lockTestDir, recursive: true); } catch { }
                 }
+
+                // 16. Initial visible launch highlight + cross-menu highlight position persistence
+                _savedPageFocus.Clear();
+                ClearGamepadVisualHighlight();
+                SwitchPage(PageLibrary);
+                RenderLibraryCards();
+                BrowseScrollViewer.Offset = Vector.Zero;
+                UpdateLayout();
+                ActivateInitialLaunchHighlight(bypassSelfTestGuard: true);
+                UpdateLayout();
+                UpdateGamepadFocusRingPosition();
+                Button? libFirstCard = LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault();
+                Button? libSecondCard = LibraryCardsWrap.Children.OfType<Button>().Skip(1).FirstOrDefault();
+                Assert(libFirstCard is not null && libSecondCard is not null,
+                    "Need at least 2 Library cards for initial highlight and focus memory self-test");
+                Assert(_gamepadNavActive
+                    && ReferenceEquals(_highlightedGamepadControl, libFirstCard)
+                    && GamepadFocusRing.IsVisible,
+                    $"App launch must visibly highlight first Library card immediately (active={_gamepadNavActive}, vis={GamepadFocusRing.IsVisible})");
+
+                HandleGamepadAction(GamepadNavAction.Right);
+                UpdateLayout();
+                Assert(ReferenceEquals(_highlightedGamepadControl, libSecondCard),
+                    "Pressing Right from visible initial highlight must advance to 2nd Library card");
+
+                InstalledGameState? libSecondGame = _games.FirstOrDefault(g =>
+                    string.Equals(g.GameId, libSecondCard!.Tag as string, StringComparison.OrdinalIgnoreCase));
+                Assert(libSecondGame is not null, "Second Library card must map to InstalledGameState");
+                OpenGameDetail(libSecondGame!);
+                UpdateLayout();
+                Assert(_activePage == PageDetail && ReferenceEquals(_highlightedGamepadControl, PlayPrimaryBtn),
+                    "Entering Detail page must transition highlight onto PlayPrimaryBtn");
+
+                NavigateBack();
+                UpdateLayout();
+                UpdateGamepadFocusRingPosition();
+                Assert(_activePage == PageLibrary
+                    && _highlightedGamepadControl is Button backLibBtn
+                    && backLibBtn.Parent == LibraryCardsWrap
+                    && Equals(backLibBtn.Tag, libSecondCard!.Tag)
+                    && GamepadFocusRing.IsVisible,
+                    "Going Back from Detail to Library must restore visible highlight onto 2nd Library card");
+
+                SwitchPage(PageCatalog);
+                RenderDownloadsCards();
+                BrowseScrollViewer.Offset = Vector.Zero;
+                UpdateLayout();
+                Button? catSecondCard = DownloadsCardsWrap.Children.OfType<Button>().Skip(1).FirstOrDefault();
+                Assert(catSecondCard is not null, "Need at least 2 Catalog cards for Catalog focus memory self-test");
+                HandleGamepadAction(GamepadNavAction.Right);
+                UpdateLayout();
+                Assert(ReferenceEquals(_highlightedGamepadControl, catSecondCard),
+                    "Pressing Right in Catalog must advance to 2nd Catalog card");
+
+                SwitchPage(PageSettings);
+                UpdateLayout();
+                SetGamepadFocus(AutoUpdateToggle, bringIntoView: false);
+                UpdateLayout();
+                Assert(ReferenceEquals(_highlightedGamepadControl, AutoUpdateToggle),
+                    "Settings focus must highlight AutoUpdateToggle");
+
+                SwitchPage(PageCatalog);
+                UpdateLayout();
+                Assert(_highlightedGamepadControl is Button restoredCatBtn
+                    && restoredCatBtn.Parent == DownloadsCardsWrap
+                    && Equals(restoredCatBtn.Tag, catSecondCard!.Tag)
+                    && GamepadFocusRing.IsVisible,
+                    "Returning to Catalog must restore visible highlight onto 2nd Catalog card");
+
+                SwitchPage(PageLibrary);
+                UpdateLayout();
+                Assert(_highlightedGamepadControl is Button restoredLibBtn
+                    && restoredLibBtn.Parent == LibraryCardsWrap
+                    && Equals(restoredLibBtn.Tag, libSecondCard!.Tag)
+                    && GamepadFocusRing.IsVisible,
+                    "Switching back to Library must still keep saved 2nd Library card highlighted");
+
+                SwitchPage(PageSettings);
+                UpdateLayout();
+                Assert(ReferenceEquals(_highlightedGamepadControl, AutoUpdateToggle) && GamepadFocusRing.IsVisible,
+                    "Returning to Settings must restore visible highlight onto AutoUpdateToggle");
+
+                ClearGamepadVisualHighlight();
+                _savedPageFocus.Clear();
+                Console.WriteLine("[self-test] Initial visible first-card highlight & cross-menu highlight persistence (OK)");
             }
             finally
             {
