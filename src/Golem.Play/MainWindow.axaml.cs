@@ -803,6 +803,7 @@ public partial class MainWindow : Window
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         _shuttingDown = true;
+        Services.GameLauncherService.TerminateActiveGameIfRunning();
         CancelPostUpdateBannerAutoDismiss();
         CancelSmoothScroll();
         try { _romsRescanDebounceCts?.Cancel(); } catch { }
@@ -819,6 +820,21 @@ public partial class MainWindow : Window
         _updater.Dispose();
         _gitHubCatalog.Dispose();
         _protonManager.Dispose();
+
+        if (!_headlessRender && !_runningSelfTest && string.IsNullOrWhiteSpace(Program.PendingLinuxExecPath))
+        {
+            var exitWatchdog = new Thread(() =>
+            {
+                Thread.Sleep(1500);
+                Program.ReleaseSingleInstanceLock();
+                Environment.Exit(0);
+            })
+            {
+                IsBackground = true,
+                Name = "GolemPlayCloseWatchdog"
+            };
+            exitWatchdog.Start();
+        }
     }
 
     private void RefreshLibrary()
@@ -9842,6 +9858,47 @@ public partial class MainWindow : Window
                 finally
                 {
                     try { if (Directory.Exists(saveTestRoot)) Directory.Delete(saveTestRoot, recursive: true); } catch { }
+                }
+
+                // 15. Single-instance lock / double-tap prevention & Linux launcher script guard
+                string lockTestDir = Path.Combine(Path.GetTempPath(), $"golem_lock_test_{Guid.NewGuid():N}");
+                try
+                {
+                    Assert(Services.SingleInstanceService.IsDoubleTapDuplicate(DateTime.UtcNow.AddMilliseconds(-500), DateTime.UtcNow, TimeSpan.FromSeconds(2.5))
+                        && !Services.SingleInstanceService.IsDoubleTapDuplicate(DateTime.UtcNow.AddSeconds(-5), DateTime.UtcNow, TimeSpan.FromSeconds(2.5)),
+                        "IsDoubleTapDuplicate must treat <2.5s overlap as double-tap and >=5s as stale");
+
+                    var firstLock = Services.SingleInstanceService.AcquireOrReplace(lockTestDir, TimeSpan.FromSeconds(10));
+                    Assert(firstLock.Acquired && firstLock.Handle is not null
+                        && File.Exists(Path.Combine(lockTestDir, Services.SingleInstanceService.InstanceMetaFileName)),
+                        $"First SingleInstanceService acquisition must succeed and write instance metadata ({firstLock.Reason})");
+
+                    var dupLock = Services.SingleInstanceService.AcquireOrReplace(lockTestDir, TimeSpan.FromSeconds(10));
+                    Assert(!dupLock.Acquired,
+                        $"Second immediate SingleInstanceService acquisition must be rejected cleanly ({dupLock.Reason})");
+
+                    firstLock.Handle!.Dispose();
+                    var reacquiredLock = Services.SingleInstanceService.AcquireOrReplace(lockTestDir, TimeSpan.FromSeconds(10));
+                    Assert(reacquiredLock.Acquired && reacquiredLock.Handle is not null,
+                        $"SingleInstanceService must reacquire cleanly after Dispose() ({reacquiredLock.Reason})");
+                    reacquiredLock.Handle!.Dispose();
+
+                    string? launchScript = new[]
+                    {
+                        Path.Combine(AppContext.BaseDirectory, "LinuxAssets", "launch_golem_play.sh"),
+                        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "LinuxAssets", "launch_golem_play.sh"))
+                    }.FirstOrDefault(File.Exists);
+                    Assert(!string.IsNullOrWhiteSpace(launchScript), "launch_golem_play.sh must exist in LinuxAssets");
+                    string launchRaw = File.ReadAllText(launchScript!);
+                    Assert(!launchRaw.Contains('\r')
+                        && launchRaw.Contains("exec \"$DIR/Golem.Play\"", StringComparison.Ordinal)
+                        && launchRaw.Contains("pgrep", StringComparison.Ordinal),
+                        "launch_golem_play.sh must stay LF-only and enforce single-instance guard before exec");
+                    Console.WriteLine("[self-test] Single-instance lock, double-tap rejection & launch_golem_play.sh guard (OK)");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(lockTestDir)) Directory.Delete(lockTestDir, recursive: true); } catch { }
                 }
             }
             finally

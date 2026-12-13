@@ -21,6 +21,10 @@ public sealed class LaunchResult
 
 public sealed class GameLauncherService
 {
+    private static readonly object _activeChildLock = new();
+    private static Process? _activeChildProcess;
+    private static int _activeChildPid;
+
     private readonly HandheldStorageManager _storage;
     private readonly GamepadInputService _gamepad;
 
@@ -28,6 +32,46 @@ public sealed class GameLauncherService
     {
         _storage = storage;
         _gamepad = gamepad;
+    }
+
+    public static void TerminateActiveGameIfRunning()
+    {
+        Process? proc;
+        int pid;
+        lock (_activeChildLock)
+        {
+            proc = _activeChildProcess;
+            pid = _activeChildPid;
+            _activeChildProcess = null;
+            _activeChildPid = 0;
+        }
+
+        if (proc is not null)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+            }
+            return;
+        }
+
+        if (pid > 0)
+        {
+            try
+            {
+                using Process p = Process.GetProcessById(pid);
+                if (!p.HasExited) p.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+            }
+        }
     }
 
     public static bool RequiresProton(InstalledGameState game, bool forceProton)
@@ -436,10 +480,30 @@ public sealed class GameLauncherService
                     return (-1, DateTime.UtcNow - attemptStartUtc, false, "Process failed to start.");
                 }
 
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
+                lock (_activeChildLock)
+                {
+                    _activeChildProcess = proc;
+                    try { _activeChildPid = proc.Id; } catch { _activeChildPid = 0; }
+                }
 
-                await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+
+                    await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_activeChildLock)
+                    {
+                        if (ReferenceEquals(_activeChildProcess, proc))
+                        {
+                            _activeChildProcess = null;
+                            _activeChildPid = 0;
+                        }
+                    }
+                }
                 int code = proc.ExitCode;
                 TimeSpan elapsed = DateTime.UtcNow - attemptStartUtc;
                 AppendLogLine(logPath, $"=== Attempt End ({label}) {DateTime.UtcNow:O} | ExitCode={code} | Elapsed={elapsed.TotalSeconds:F2}s ===");

@@ -67,13 +67,16 @@ public sealed class HandheldStorageManager
 
     public PlaySettings Settings { get; private set; }
 
-    public HandheldStorageManager(string? explicitRoot = null)
-    {
-        RootDir = !string.IsNullOrWhiteSpace(explicitRoot)
+    public static string ResolveRootDir(string? explicitRoot = null)
+        => !string.IsNullOrWhiteSpace(explicitRoot)
             ? Path.GetFullPath(explicitRoot)
             : OperatingSystem.IsLinux()
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "GolemPlay")
                 : Path.Combine(AppContext.BaseDirectory, "GolemPlayData");
+
+    public HandheldStorageManager(string? explicitRoot = null)
+    {
+        RootDir = ResolveRootDir(explicitRoot);
 
         RomsDir = Path.Combine(RootDir, "ROMs");
         ReleasesDir = Path.Combine(RootDir, "releases");

@@ -78,4 +78,56 @@ if [ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ] || [ "${SteamGamepadUI:-0}" = "1" ] |
   fi
 fi
 
+_ISOLATED_MODE=0
+_FORCE_REPLACE=0
+for _arg in "$@"; do
+  case "$_arg" in
+    --self-test|--render-png|--data-dir) _ISOLATED_MODE=1 ;;
+    --post-update) _FORCE_REPLACE=1 ;;
+  esac
+done
+
+if [ "$_ISOLATED_MODE" -eq 0 ] && command -v pgrep >/dev/null 2>&1; then
+  _UID=$(id -u 2>/dev/null || echo "")
+  _EXISTING_PIDS=""
+  if [ -n "$_UID" ]; then
+    _EXISTING_PIDS=$(pgrep -u "$_UID" -x Golem.Play 2>/dev/null || true)
+  else
+    _EXISTING_PIDS=$(pgrep -x Golem.Play 2>/dev/null || true)
+  fi
+
+  for _pid in $_EXISTING_PIDS; do
+    [ "$_pid" = "$$" ] && continue
+    [ -r "/proc/$_pid/cmdline" ] || continue
+    _CMD=$(tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null || true)
+    case " $_CMD " in
+      *" --self-test "*|*" --render-png "*|*" --data-dir "*) continue ;;
+    esac
+
+    _AGE=999
+    if command -v ps >/dev/null 2>&1; then
+      _AGE_RAW=$(ps -o etimes= -p "$_pid" 2>/dev/null | tr -d '[:space:]' || true)
+      case "$_AGE_RAW" in
+        ''|*[!0-9]*) ;;
+        *) _AGE="$_AGE_RAW" ;;
+      esac
+    fi
+
+    if [ "$_FORCE_REPLACE" -eq 0 ] && [ "$_AGE" -lt 3 ]; then
+      exit 0
+    fi
+
+    kill -TERM "$_pid" 2>/dev/null || true
+    _i=0
+    while [ "$_i" -lt 12 ] && kill -0 "$_pid" 2>/dev/null; do
+      sleep 0.1
+      _i=$((_i + 1))
+    done
+    if kill -0 "$_pid" 2>/dev/null; then
+      kill -KILL "$_pid" 2>/dev/null || true
+      sleep 0.15
+    fi
+  done
+fi
+
 exec "$DIR/Golem.Play" "$@"

@@ -875,7 +875,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         {
             try
             {
-                using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+                using var stopCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
                 await _app.StopAsync(stopCts.Token).ConfigureAwait(false);
             }
             catch { }
@@ -887,7 +887,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     {
         try
         {
-            Task.Run(() => DisposeAsync().AsTask()).Wait(TimeSpan.FromSeconds(2));
+            Task.Run(() => DisposeAsync().AsTask()).Wait(TimeSpan.FromMilliseconds(600));
         }
         catch
         {

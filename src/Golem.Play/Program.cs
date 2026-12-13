@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia;
+using Golem.Play.Services;
+using Golem.Sync;
 
 namespace Golem.Play;
 
@@ -21,6 +23,16 @@ public static class Program
     public static bool ShowLinkPinArg { get; private set; }
     public static string? PendingLinuxExecPath { get; set; }
     public static string[]? PendingLinuxExecArgs { get; set; }
+    public static Action? RequestShutdownCallback { get; set; }
+
+    private static IDisposable? _singleInstanceLock;
+    private static int _terminationRequested;
+
+    public static void ReleaseSingleInstanceLock()
+    {
+        IDisposable? handle = Interlocked.Exchange(ref _singleInstanceLock, null);
+        try { handle?.Dispose(); } catch { }
+    }
 
     [DllImport("libc", SetLastError = true, EntryPoint = "execv")]
     private static extern int PosixExecv(IntPtr path, IntPtr[] argv);
@@ -83,13 +95,92 @@ public static class Program
             }
         }
 
+        if (!SelfTestArg && string.IsNullOrWhiteSpace(RenderPngPathArg) && string.IsNullOrWhiteSpace(ExplicitDataDir))
+        {
+            string defaultRoot = HandheldStorageManager.ResolveRootDir(null);
+            SingleInstanceAcquireResult acq = SingleInstanceService.AcquireOrReplace(
+                defaultRoot,
+                replaceEvenIfRecent: PostUpdateArg);
+            if (!acq.Acquired)
+            {
+                return 0;
+            }
+            _singleInstanceLock = acq.Handle;
+        }
+
+        IDisposable? sigTermReg = null;
+        IDisposable? sigIntReg = null;
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                sigTermReg = PosixSignalRegistration.Create(PosixSignal.SIGTERM, OnTerminationSignal);
+                sigIntReg = PosixSignalRegistration.Create(PosixSignal.SIGINT, OnTerminationSignal);
+            }
+            catch
+            {
+            }
+        }
+
         int exitCode = BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        try { sigTermReg?.Dispose(); } catch { }
+        try { sigIntReg?.Dispose(); } catch { }
+        ReleaseSingleInstanceLock();
+
         if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(PendingLinuxExecPath))
         {
+            TryEnsureExecutable(PendingLinuxExecPath);
             TryExecReplaceOnLinux(PendingLinuxExecPath, PendingLinuxExecArgs ?? []);
         }
         Environment.Exit(exitCode);
         return exitCode;
+    }
+
+    private static void OnTerminationSignal(PosixSignalContext ctx)
+    {
+        ctx.Cancel = true;
+        if (Interlocked.Exchange(ref _terminationRequested, 1) != 0)
+        {
+            return;
+        }
+
+        PendingLinuxExecPath = null;
+        GameLauncherService.TerminateActiveGameIfRunning();
+
+        var watchdog = new Thread(() =>
+        {
+            Thread.Sleep(1200);
+            ReleaseSingleInstanceLock();
+            Environment.Exit(0);
+        })
+        {
+            IsBackground = true,
+            Name = "GolemPlaySigExitWatchdog"
+        };
+        watchdog.Start();
+
+        try
+        {
+            RequestShutdownCallback?.Invoke();
+        }
+        catch
+        {
+            ReleaseSingleInstanceLock();
+            Environment.Exit(0);
+        }
+    }
+
+    private static void TryEnsureExecutable(string path)
+    {
+        if (OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+        try
+        {
+            UnixFileMode mode = File.GetUnixFileMode(path);
+            File.SetUnixFileMode(path, mode | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+        }
+        catch
+        {
+        }
     }
 
     private static void TryExecReplaceOnLinux(string execPath, string[] extraArgs)
@@ -121,25 +212,19 @@ public static class Program
             }
         }
 
-        // Fallback if execv failed
+        // Fallback if execv failed (stay in Steam's process group so Steam can still reap on Exit Game)
         try
         {
-            var sb = new StringBuilder();
-            sb.Append($"nohup '{execPath.Replace("'", "'\"'\"'")}'");
-            foreach (string a in extraArgs)
-            {
-                sb.Append($" '{a.Replace("'", "'\"'\"'")}'");
-            }
-            sb.Append(" >/dev/null 2>&1 &");
             var psi = new ProcessStartInfo
             {
-                FileName = "setsid",
+                FileName = execPath,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
-            psi.ArgumentList.Add("/bin/bash");
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(sb.ToString());
+            foreach (string a in extraArgs)
+            {
+                psi.ArgumentList.Add(a);
+            }
             Process.Start(psi);
         }
         catch

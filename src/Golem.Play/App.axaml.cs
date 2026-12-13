@@ -68,6 +68,11 @@ public partial class App : Application
             }
 
             desktop.MainWindow = win;
+            Program.RequestShutdownCallback = () => Dispatcher.UIThread.Post(() =>
+            {
+                try { win.Close(); } catch { }
+                try { desktop.Shutdown(0); } catch { }
+            });
         }
 
         base.OnFrameworkInitializationCompleted();
