@@ -4285,6 +4285,49 @@ public partial class MainWindow : Window
         }
         Console.WriteLine("[self-test] Honest progress bounds check (OK)");
 
+        GolemBuildSyncService catalogSvc = _buildSyncService ?? new GolemBuildSyncService(_workspaceRegistry, _metadataService);
+        try
+        {
+            if (_buildSyncService is null)
+            {
+                catalogSvc.UpdateProjects(_resolvedProjects, _unifiedGames);
+            }
+
+            List<Golem.Sync.CatalogGameItem> syncCatalog = catalogSvc.BuildCatalog();
+            if (syncCatalog.Any(c => c.Title.Contains("Shadow Tower Abyss", StringComparison.OrdinalIgnoreCase)
+                || (c.DisplayTitle?.Contains("Shadow Tower Abyss", StringComparison.OrdinalIgnoreCase) ?? false)))
+            {
+                throw new InvalidOperationException("LAN catalog should exclude Shadow Tower Abyss while its PC port is not 100% complete.");
+            }
+
+            foreach (Golem.Sync.CatalogGameItem catItem in syncCatalog)
+            {
+                if (catItem.IsNativePc) continue;
+                Models.UnifiedGameEntry? matchUnified = _unifiedGames.FirstOrDefault(u =>
+                    string.Equals(u.GameKey, catItem.GameKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(u.RawTitle, catItem.Title, StringComparison.OrdinalIgnoreCase));
+                Models.ResolvedProjectRecord? matchProj = matchUnified?.Project ?? _resolvedProjects.FirstOrDefault(p =>
+                    string.Equals(p.Snapshot.Title, catItem.Title, StringComparison.OrdinalIgnoreCase));
+                bool isComplete = matchUnified?.PcPortComplete == true
+                    || (matchProj is not null && Views.HomeWorkspaceView.IsPcPortComplete(matchProj.Snapshot.PlatformId, matchProj.Snapshot));
+                if (!isComplete)
+                {
+                    double pct = matchUnified?.PcPortPercent ?? (matchProj is not null ? Views.HomeWorkspaceView.GetPcPortInfo(matchProj.Snapshot.PlatformId, matchProj.Snapshot).Percent : 0.0);
+                    throw new InvalidOperationException(
+                        $"LAN catalog included incomplete non-native port '{catItem.Title}' ({pct:0.0}%).");
+                }
+            }
+
+            Console.WriteLine($"[self-test] LAN catalog 100% PC port gate check (OK, {syncCatalog.Count} games: {string.Join(", ", syncCatalog.Select(c => $"{c.DisplayTitle} [{c.Platform}]"))})");
+        }
+        finally
+        {
+            if (_buildSyncService is null)
+            {
+                catalogSvc.Dispose();
+            }
+        }
+
         // Verify topbar Back button navigation stack (Home -> GameDetail -> Settings -> Back -> Back)
         _navHistory.Clear();
         bool origInit = _isInitialized;

@@ -635,7 +635,7 @@ public sealed class GolemBuildSyncService : IDisposable
                     string? portDir = proj?.Snapshot.PcPortDir ?? entry.Snapshot?.PcPortDir;
                     bool isNativePc = entry.IsNativePc;
                     PortTargetDiscovery targets = DiscoverEffectivePortTargets(proj, entry, portDir, entry.Platform);
-                    bool hasFinishedPort = (entry.PcPortComplete || targets.HasAnyBinary) && targets.HasAnyBinary;
+                    bool hasFinishedPort = entry.PcPortComplete && targets.HasAnyBinary;
                     bool hasNativePcOption = isNativePc && targets.HasAnyBinary;
 
                     if (!hasFinishedPort && !hasNativePcOption)
@@ -700,7 +700,10 @@ public sealed class GolemBuildSyncService : IDisposable
                     PortTargetDiscovery targets = !string.IsNullOrWhiteSpace(portDir)
                         ? ReleaseBundlePacker.DiscoverPortTargets(portDir)
                         : new PortTargetDiscovery();
-                    if (!targets.HasAnyBinary) continue;
+                    bool isNativePc = string.Equals(proj.Snapshot.PlatformId, "pc", StringComparison.OrdinalIgnoreCase);
+                    bool hasFinishedPort = DecompObserver.Views.HomeWorkspaceView.IsPcPortComplete(proj.Snapshot.PlatformId, proj.Snapshot) && targets.HasAnyBinary;
+                    bool hasNativePcOption = isNativePc && targets.HasAnyBinary;
+                    if (!hasFinishedPort && !hasNativePcOption) continue;
 
                     seenIds.Add(gameId);
                     bool hasRom = !string.IsNullOrWhiteSpace(proj.RomFilePath) && File.Exists(proj.RomFilePath);
@@ -728,7 +731,7 @@ public sealed class GolemBuildSyncService : IDisposable
                         PortBinaryHash = binaryHash,
                         SaveRevision = saveRev.Revision,
                         SaveCompositeSha256 = saveRev.CompositeSha256,
-                        IsNativePc = string.Equals(proj.Snapshot.PlatformId, "pc", StringComparison.OrdinalIgnoreCase),
+                        IsNativePc = isNativePc,
                         HasLinuxBinary = !string.IsNullOrWhiteSpace(targets.LinuxExePath),
                         HasWindowsBinary = !string.IsNullOrWhiteSpace(targets.WindowsExePath),
                         HasRom = hasRom,
