@@ -4318,6 +4318,30 @@ public partial class MainWindow : Window
                 }
             }
 
+            foreach (string expectedExtTitle in new[] { "King's Field IV", "Silent Hill" })
+            {
+                Models.UnifiedGameEntry? extUnified = _unifiedGames.FirstOrDefault(u =>
+                    string.Equals(u.RawTitle, expectedExtTitle, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(u.DisplayTitle, expectedExtTitle, StringComparison.OrdinalIgnoreCase));
+                if (extUnified is null || !extUnified.PcPortComplete) continue;
+
+                Golem.Sync.PortTargetDiscovery extTargets = GolemBuildSyncService.DiscoverEffectivePortTargets(
+                    extUnified.Project,
+                    extUnified,
+                    GolemBuildSyncService.ResolveEffectivePortDir(extUnified.Project, extUnified),
+                    extUnified.Platform);
+                if (!extTargets.HasAnyBinary) continue;
+
+                Golem.Sync.CatalogGameItem? extCat = syncCatalog.FirstOrDefault(c =>
+                    string.Equals(c.Title, extUnified.RawTitle, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.DisplayTitle, extUnified.DisplayTitle, StringComparison.OrdinalIgnoreCase));
+                if (extCat is null || !extCat.HasWindowsBinary || !extCat.HasRom)
+                {
+                    throw new InvalidOperationException(
+                        $"LAN catalog check failed for completed external port '{expectedExtTitle}': found={extCat is not null}, winBin={extCat?.HasWindowsBinary}, rom={extCat?.HasRom}.");
+                }
+            }
+
             Console.WriteLine($"[self-test] LAN catalog 100% PC port gate check (OK, {syncCatalog.Count} games: {string.Join(", ", syncCatalog.Select(c => $"{c.DisplayTitle} [{c.Platform}]"))})");
         }
         finally
