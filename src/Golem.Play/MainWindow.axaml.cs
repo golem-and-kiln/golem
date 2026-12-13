@@ -36,7 +36,8 @@ public partial class MainWindow : Window
         None,
         AppUpdate,
         GameUpdates,
-        Proton
+        Proton,
+        DownloadConfirm
     }
 
     private readonly HandheldStorageManager _storage;
@@ -50,6 +51,7 @@ public partial class MainWindow : Window
     private readonly GolemSyncServer? _server;
     private readonly LanDiscoveryService? _discovery;
     private readonly TranslateTransform _updateBannerTranslate = new();
+    private readonly ScaleTransform _rootUiScaleTransform = new(1, 1);
     private readonly bool _headlessRender;
 
     private List<InstalledGameState> _games = [];
@@ -65,6 +67,7 @@ public partial class MainWindow : Window
     private ProtonReleaseOption? _pendingProtonPromptOption;
     private (InstalledGameState Game, bool ForceProton)? _pendingLaunchAfterProtonPrompt;
     private (InstalledGameState Game, bool ForceProton)? _relaunchGameAfterCompleteOk;
+    private CatalogGameItem? _pendingDownloadConfirmItem;
     private bool _downloadingProton;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private string _librarySortMode = "title";
@@ -84,6 +87,12 @@ public partial class MainWindow : Window
     private bool _loadingUi;
     private bool _launching;
     private bool _downloading;
+    private CancellationTokenSource? _activeDownloadCts;
+    private TransferPauseGate? _activeDownloadPauseGate;
+    private string? _activeDownloadGameId;
+    private string? _activeReverseRequestId;
+    private bool _activeDownloadUserCancelled;
+    private bool _cancelBatchUpdates;
     private string? _lastDownloadError;
     private bool _syncingCatalog;
     private bool _checkingAppUpdates;
@@ -169,6 +178,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         UpdateBanner.RenderTransform = _updateBannerTranslate;
+        if (RootScaleHost is not null) RootScaleHost.LayoutTransform = _rootUiScaleTransform;
         _headlessRender = headlessRender;
         UpdateLibrarySortButtonVisuals();
 
@@ -304,7 +314,12 @@ public partial class MainWindow : Window
                 _ = ReappraiseRomsAsync();
             }
         };
-        SizeChanged += (_, _) => ApplyResponsiveLayout();
+        SizeChanged += (_, _) =>
+        {
+            ApplyUiScale();
+            ApplyResponsiveLayout();
+        };
+        ScalingChanged += (_, _) => ApplyUiScale();
         if (BrowseScrollViewer is not null)
         {
             BrowseScrollViewer.SizeChanged += (_, _) => ApplyResponsiveLayout();
@@ -543,6 +558,7 @@ public partial class MainWindow : Window
     private async void OnWindowOpened(object? sender, EventArgs e)
     {
         LoadSettingsUi();
+        ApplyUiScale();
         RefreshLibrary();
         SwitchPage(PageLibrary); // Always open on Library first
 
@@ -905,12 +921,13 @@ public partial class MainWindow : Window
     {
         if (BrowseScrollViewer is null || BrowseToolbarGrid is null || BrowseContentStack is null) return;
 
+        double scale = Math.Max(0.25, _rootUiScaleTransform.ScaleX);
         bool excludesScrollbar = BrowseScrollViewer.Viewport.Width > 100;
         double viewportW = excludesScrollbar
             ? BrowseScrollViewer.Viewport.Width
             : (BrowseScrollViewer.Bounds.Width > 100
                 ? BrowseScrollViewer.Bounds.Width
-                : (Bounds.Width > 100 ? Bounds.Width : Width));
+                : (Bounds.Width > 100 ? Bounds.Width / scale : Width / scale));
         if (viewportW <= 100) return;
 
         var (cols, cardW, posterH, gap, outerPad) = ComputeResponsiveCardMetrics(viewportW, excludesScrollbar);
@@ -930,9 +947,9 @@ public partial class MainWindow : Window
         BrowseToolbarGrid.Margin = new Thickness(toolbarSidePad, 14, toolbarSidePad, 8);
         BrowseContentStack.Margin = new Thickness(outerPad, 8, outerPad, 28);
 
-        double toolbarContainerW = Bounds.Width > 100
-            ? Bounds.Width
-            : (BrowseScrollViewer.Bounds.Width > 100 ? BrowseScrollViewer.Bounds.Width : Width);
+        double toolbarContainerW = BrowseScrollViewer.Bounds.Width > 100
+            ? BrowseScrollViewer.Bounds.Width
+            : (Bounds.Width > 100 ? Bounds.Width / scale : Width / scale);
         double innerW = Math.Max(600, toolbarContainerW - (toolbarSidePad * 2.0));
         double sortW = SortButtonsStack?.Bounds.Width > 50 ? SortButtonsStack.Bounds.Width : 156.0;
         double sideW = (innerW - sortW) / 2.0;
@@ -2358,9 +2375,11 @@ public partial class MainWindow : Window
         TimeSpan timeout,
         string fileName = "",
         string gameTitle = "",
-        TimeSpan? initialAckTimeout = null)
+        TimeSpan? initialAckTimeout = null,
+        CancellationToken ct = default)
     {
         string reqId = EnqueuePendingRequest(kind, gameId, fileName: fileName, gameTitle: gameTitle);
+        _activeReverseRequestId = reqId;
         var tcs = new TaskCompletionSource<HandheldTransferStatusUpdate>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool ackReceived = false;
         Action<HandheldTransferStatusUpdate> wrappedProgress = upd =>
@@ -2380,12 +2399,14 @@ public partial class MainWindow : Window
             _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
         }
 
+        using CancellationTokenRegistration ctReg = ct.Register(() => tcs.TrySetCanceled(ct));
         try
         {
+            ct.ThrowIfCancellationRequested();
             TimeSpan remaining = timeout;
             if (initialAckTimeout is { } ackSpan && ackSpan > TimeSpan.Zero && ackSpan < timeout)
             {
-                Task initialDone = await Task.WhenAny(tcs.Task, Task.Delay(ackSpan));
+                Task initialDone = await Task.WhenAny(tcs.Task, Task.Delay(ackSpan, ct));
                 if (initialDone != tcs.Task && !ackReceived)
                 {
                     throw new TimeoutException($"No response from Golem Build PC for '{kind}' (verify Golem Build is open and USB/LAN link is active).");
@@ -2395,7 +2416,7 @@ public partial class MainWindow : Window
 
             if (!tcs.Task.IsCompleted)
             {
-                Task completed = await Task.WhenAny(tcs.Task, Task.Delay(remaining));
+                Task completed = await Task.WhenAny(tcs.Task, Task.Delay(remaining, ct));
                 if (completed != tcs.Task)
                 {
                     throw new TimeoutException($"Timed out waiting for PC to complete '{kind}'.");
@@ -2405,6 +2426,10 @@ public partial class MainWindow : Window
         }
         finally
         {
+            if (string.Equals(_activeReverseRequestId, reqId, StringComparison.Ordinal))
+            {
+                _activeReverseRequestId = null;
+            }
             _pendingTransferWaiters.TryRemove(reqId, out _);
             if (_activeTransferProgressCallback == wrappedProgress)
             {
@@ -2779,12 +2804,118 @@ public partial class MainWindow : Window
             else
             {
                 CatalogGameItem dlTarget = item;
-                cardBtn.Click += (_, _) => _ = DownloadCatalogItemAsync(dlTarget, showCompletionPopup: true);
+                cardBtn.Click += (_, _) => ShowDownloadConfirmModal(dlTarget);
             }
             DownloadsCardsWrap.Children.Add(cardBtn);
         }
 
         ApplyCardMetricsToWrap(DownloadsCardsWrap);
+    }
+
+    private bool IsGameInstalledOnDisk(string gameId)
+    {
+        if (_games.Any(g => string.Equals(g.GameId, gameId, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+        string manifestPath = Path.Combine(_storage.ReleasesDir, SyncPathHelper.SanitizeSegment(gameId), "release_manifest.json");
+        return File.Exists(manifestPath);
+    }
+
+    private string? SnapshotExistingRomPath(CatalogGameItem item)
+    {
+        try
+        {
+            return _storage.ResolveRomPath(new ReleaseManifest
+            {
+                GameId = item.GameId,
+                Platform = item.Platform,
+                GameTitle = item.DisplayTitle
+            });
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void CleanupCancelledDownloadArtifacts(
+        CatalogGameItem item,
+        bool wasAlreadyInstalled,
+        string? preExistingRomPath,
+        params string?[] tempFiles)
+    {
+        foreach (string? tempFile in tempFiles)
+        {
+            if (string.IsNullOrWhiteSpace(tempFile)) continue;
+            try
+            {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+            catch { }
+        }
+
+        // Only remove newly-downloaded ROM if this was a brand-new install (never touch an existing game or update's ROM).
+        if (!wasAlreadyInstalled && string.IsNullOrWhiteSpace(preExistingRomPath))
+        {
+            try
+            {
+                string? newRomPath = _storage.ResolveRomPath(new ReleaseManifest
+                {
+                    GameId = item.GameId,
+                    Platform = item.Platform,
+                    GameTitle = item.DisplayTitle
+                });
+                if (!string.IsNullOrWhiteSpace(newRomPath) && File.Exists(newRomPath))
+                {
+                    File.Delete(newRomPath);
+                }
+            }
+            catch { }
+        }
+    }
+
+    private static bool IsUnauthorizedException(Exception ex)
+    {
+        if (ex is HttpRequestException hre && hre.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            return true;
+        }
+        if (ex.InnerException is HttpRequestException innerHre && innerHre.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            return true;
+        }
+        return ex.Message.Contains("401", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase)
+            || ex.Message.Contains("unlinked", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<bool> CheckPeerUnlinkedAsync(string host, int port)
+    {
+        try
+        {
+            using var checkCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1800));
+            _ = await _client.GetBuildCatalogAsync(host, port, checkCts.Token).ConfigureAwait(false);
+            return false;
+        }
+        catch (Exception ex) when (IsUnauthorizedException(ex))
+        {
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void ClearActiveDownloadState()
+    {
+        _server?.IncomingDownloadPauseGate?.Resume();
+        _activeDownloadPauseGate?.Resume();
+        _activeDownloadCts = null;
+        _activeDownloadPauseGate = null;
+        _activeDownloadGameId = null;
+        _activeReverseRequestId = null;
     }
 
     private async Task<bool> DownloadCatalogItemAsync(
@@ -2799,6 +2930,10 @@ public partial class MainWindow : Window
             return false;
         }
         _lastDownloadError = null;
+        _activeDownloadUserCancelled = false;
+
+        bool wasAlreadyInstalled = IsGameInstalledOnDisk(item.GameId);
+        string? preExistingRomPath = SnapshotExistingRomPath(item);
 
         bool isGitHubItem = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase);
         if (isGitHubItem && !string.IsNullOrWhiteSpace(item.ReleaseDownloadApiUrl))
@@ -2809,9 +2944,14 @@ public partial class MainWindow : Window
             string ghVer = PortVersionService.FormatDisplay(item.PortVersion);
             if (showCompletionPopup)
             {
-                ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Fetching {ghVer} from {item.GitHubRepoFullName}...", 0);
+                ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Fetching {ghVer} from {item.GitHubRepoFullName}...", 0, showDownloadControls: true);
             }
             string dlFile = Path.Combine(_storage.ReleasesDir, $".ghdl_{Guid.NewGuid():N}_{SyncPathHelper.SanitizeSegment(item.ReleaseAssetName ?? "release.zip")}");
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+            var pauseGate = new TransferPauseGate();
+            _activeDownloadCts = cts;
+            _activeDownloadPauseGate = pauseGate;
+            _activeDownloadGameId = item.GameId;
             try
             {
                 var ghProg = new Progress<TransferProgress>(p =>
@@ -2821,29 +2961,29 @@ public partial class MainWindow : Window
                     UpdateProgressOverlayState($"Downloading {item.DisplayTitle} {ghVer} ({p.Percentage:0}%)...", pct);
                     SetStatus($"Downloading {item.DisplayTitle} {ghVer} ({p.Percentage:0}%)");
                 });
-                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
                 await _gitHubCatalog.DownloadReleaseAssetAsync(
                     item.ReleaseDownloadApiUrl,
                     dlFile,
                     item.ReleaseAssetSizeBytes,
                     item.ReleaseAssetName ?? item.DisplayTitle,
                     ghProg,
-                    cts.Token);
-
-                if (item.Metadata is not null)
-                {
-                    _storage.SaveGameMetadata(item.GameId, item.Metadata);
-                }
+                    cts.Token,
+                    pauseGate);
 
                 if (dlFile.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 {
                     UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({ghVer})...", 90);
                     await using var rs = File.OpenRead(dlFile);
-                    await _storage.ReceiveReleaseZipAsync(rs);
+                    await _storage.ReceiveReleaseZipAsync(rs, cts.Token, pauseGate);
                 }
                 else
                 {
                     throw new InvalidOperationException($"Unsupported release archive format '{Path.GetExtension(dlFile)}' (expected .zip).");
+                }
+
+                if (item.Metadata is not null)
+                {
+                    _storage.SaveGameMetadata(item.GameId, item.Metadata);
                 }
 
                 UpdateProgressOverlayState($"Installed {item.DisplayTitle} ({ghVer}).", 100);
@@ -2857,14 +2997,26 @@ public partial class MainWindow : Window
                 }
                 return true;
             }
+            catch (OperationCanceledException) when (_activeDownloadUserCancelled)
+            {
+                CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, dlFile);
+                _lastDownloadError = "Cancelled by user.";
+                SetStatus($"Download cancelled for {item.DisplayTitle}.");
+                if (showCompletionPopup)
+                {
+                    HideProgressOverlay();
+                }
+                return false;
+            }
             catch (Exception ex)
             {
+                CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, dlFile);
                 _lastDownloadError = ex.Message;
                 SetStatus($"GitHub download failed: {ex.Message}");
                 if (showCompletionPopup)
                 {
                     HideProgressOverlay();
-                    ShowUpdateCompletePopup("Download Failed", ex.Message);
+                    ShowPopupModal("DOWNLOAD FAILED", "Download Failed", ex.Message, isError: true);
                 }
                 return false;
             }
@@ -2872,6 +3024,7 @@ public partial class MainWindow : Window
             {
                 TransferProgressBar.IsVisible = false;
                 _downloading = false;
+                ClearActiveDownloadState();
                 try { if (File.Exists(dlFile)) File.Delete(dlFile); } catch { }
             }
         }
@@ -2903,23 +3056,42 @@ public partial class MainWindow : Window
 
         if (showCompletionPopup)
         {
-            ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Preparing {PortVersionService.FormatDisplay(item.PortVersion)}...", 0);
+            ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Preparing {PortVersionService.FormatDisplay(item.PortVersion)}...", 0, showDownloadControls: true);
         }
 
         string tmpZip = Path.Combine(_storage.ReleasesDir, $".dl_{Guid.NewGuid():N}.zip");
+        string? dlRomPath = null;
+        using var dlTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        var transferPauseGate = new TransferPauseGate();
+        _activeDownloadCts = dlTimeoutCts;
+        _activeDownloadPauseGate = transferPauseGate;
+        _activeDownloadGameId = item.GameId;
+        _server?.IncomingDownloadPauseGate?.Resume();
+
         try
         {
             if (_catalogViaReversePush || target is null)
             {
-                return await RequestReverseInstallAsync(item, showCompletionPopup, ToOverallPct);
+                return await RequestReverseInstallAsync(
+                    item,
+                    showCompletionPopup,
+                    ToOverallPct,
+                    wasAlreadyInstalled,
+                    preExistingRomPath,
+                    dlTimeoutCts.Token);
             }
 
             bool directReachable = false;
             try
             {
-                using var probeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2500));
+                using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(dlTimeoutCts.Token);
+                probeCts.CancelAfter(TimeSpan.FromMilliseconds(2500));
                 PeerAnnouncement? probe = await _client.ProbePeerAsync(target.Value.Host, target.Value.Port, probeCts.Token);
                 directReachable = probe is not null;
+            }
+            catch (OperationCanceledException) when (_activeDownloadUserCancelled)
+            {
+                throw;
             }
             catch
             {
@@ -2929,7 +3101,13 @@ public partial class MainWindow : Window
             if (!directReachable)
             {
                 _catalogViaReversePush = true;
-                return await RequestReverseInstallAsync(item, showCompletionPopup, ToOverallPct);
+                return await RequestReverseInstallAsync(
+                    item,
+                    showCompletionPopup,
+                    ToOverallPct,
+                    wasAlreadyInstalled,
+                    preExistingRomPath,
+                    dlTimeoutCts.Token);
             }
 
             bool needsRom = false;
@@ -2944,11 +3122,6 @@ public partial class MainWindow : Window
                 needsRom = !chk.Exists;
             }
 
-            if (item.Metadata is not null)
-            {
-                _storage.SaveGameMetadata(item.GameId, item.Metadata);
-            }
-
             if (needsRom && !string.IsNullOrWhiteSpace(item.RomFileName))
             {
                 var romProgress = new Progress<TransferProgress>(p =>
@@ -2960,18 +3133,18 @@ public partial class MainWindow : Window
                 });
                 UpdateProgressOverlayState($"Downloading ROM '{item.RomFileName}'...", ToOverallPct(1));
                 SetStatus($"Downloading ROM '{item.RomFileName}'...");
-                using var romTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
                 var (dlPath, fileName, plat, sha) = await _client.DownloadRomAsync(
-                    target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, romProgress, romTimeoutCts.Token);
+                    target.Value.Host, target.Value.Port, item.GameId, _storage.SavesStagingDir, romProgress, dlTimeoutCts.Token, pauseGate: transferPauseGate);
+                dlRomPath = dlPath;
                 await using var romStream = File.OpenRead(dlPath);
-                await _storage.ReceiveRomStreamAsync(romStream, plat, fileName, sha, item.GameId);
+                await _storage.ReceiveRomStreamAsync(romStream, plat, fileName, sha, item.GameId, dlTimeoutCts.Token, transferPauseGate);
                 try { File.Delete(dlPath); } catch { }
+                dlRomPath = null;
             }
 
             string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
             double dlStart = needsRom ? 45.0 : 0.0;
             double dlSpan = needsRom ? 40.0 : 85.0;
-            using var dlTimeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
             ReleaseFileIndex? baseIndex = await _storage.GetInstalledFileIndexAsync(item.GameId, dlTimeoutCts.Token);
             string dlVerb = baseIndex is not null ? "Downloading update for" : "Downloading";
 
@@ -2985,27 +3158,32 @@ public partial class MainWindow : Window
 
             UpdateProgressOverlayState($"{dlVerb} {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
             SetStatus($"{dlVerb} {item.DisplayTitle} {verDisp}...");
-            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token, baseFileIndex: baseIndex);
+            await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token, baseFileIndex: baseIndex, pauseGate: transferPauseGate);
 
             UpdateProgressOverlayState($"Applying {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
             SetStatus($"Applying {item.DisplayTitle} ({verDisp})...");
             try
             {
                 await using var rcStream = File.OpenRead(tmpZip);
-                await _storage.ReceiveReleaseZipAsync(rcStream, dlTimeoutCts.Token);
+                await _storage.ReceiveReleaseZipAsync(rcStream, dlTimeoutCts.Token, transferPauseGate);
             }
-            catch (InvalidDataException) when (baseIndex is not null)
+            catch (InvalidDataException) when (baseIndex is not null && !_activeDownloadUserCancelled)
             {
                 try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
                 dlVerb = "Downloading full";
                 UpdateProgressOverlayState($"Delta mismatch — downloading full {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
                 SetStatus($"Delta mismatch — downloading full {item.DisplayTitle} ({verDisp})...");
-                await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token, baseFileIndex: null);
+                await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token, baseFileIndex: null, pauseGate: transferPauseGate);
 
                 UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
                 SetStatus($"Extracting {item.DisplayTitle} ({verDisp})...");
                 await using var fullStream = File.OpenRead(tmpZip);
-                await _storage.ReceiveReleaseZipAsync(fullStream, dlTimeoutCts.Token);
+                await _storage.ReceiveReleaseZipAsync(fullStream, dlTimeoutCts.Token, transferPauseGate);
+            }
+
+            if (item.Metadata is not null)
+            {
+                _storage.SaveGameMetadata(item.GameId, item.Metadata);
             }
 
             UpdateProgressOverlayState($"Installed {item.DisplayTitle} ({verDisp}).", ToOverallPct(100));
@@ -3022,33 +3200,86 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or TimeoutException)
         {
+            if (_activeDownloadUserCancelled)
+            {
+                CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
+                _lastDownloadError = "Cancelled by user.";
+                SetStatus($"Download cancelled for {item.DisplayTitle}.");
+                if (showCompletionPopup) HideProgressOverlay();
+                return false;
+            }
+
+            bool unlinked = IsUnauthorizedException(ex);
+            if (!unlinked && target is not null && !_catalogViaReversePush)
+            {
+                unlinked = await CheckPeerUnlinkedAsync(target.Value.Host, target.Value.Port);
+            }
+            if (unlinked)
+            {
+                CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
+                _lastDownloadError = "Download severed: this device was unlinked from Golem Build.";
+                SetStatus(_lastDownloadError);
+                if (showCompletionPopup)
+                {
+                    HideProgressOverlay();
+                    ShowPopupModal("DISCONNECTED", "Device Unlinked", _lastDownloadError, isError: true);
+                }
+                return false;
+            }
+
             if (!_catalogViaReversePush)
             {
                 try
                 {
                     _catalogViaReversePush = true;
-                    return await RequestReverseInstallAsync(item, showCompletionPopup, ToOverallPct);
+                    return await RequestReverseInstallAsync(
+                        item,
+                        showCompletionPopup,
+                        ToOverallPct,
+                        wasAlreadyInstalled,
+                        preExistingRomPath,
+                        dlTimeoutCts.Token);
                 }
-                catch (Exception revEx)
+                catch (OperationCanceledException) when (_activeDownloadUserCancelled)
                 {
-                    _lastDownloadError = revEx.Message;
-                    SetStatus($"Download failed: {revEx.Message}");
+                    CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
+                    _lastDownloadError = "Cancelled by user.";
+                    SetStatus($"Download cancelled for {item.DisplayTitle}.");
                     if (showCompletionPopup) HideProgressOverlay();
                     return false;
                 }
+                catch (Exception revEx)
+                {
+                    CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
+                    _lastDownloadError = revEx.Message;
+                    SetStatus($"Download failed: {revEx.Message}");
+                    if (showCompletionPopup)
+                    {
+                        HideProgressOverlay();
+                        ShowPopupModal("DOWNLOAD FAILED", "Download Failed", revEx.Message, isError: true);
+                    }
+                    return false;
+                }
             }
-            _lastDownloadError = ex.Message;
-            SetStatus($"Download failed: {ex.Message}");
-            if (showCompletionPopup) HideProgressOverlay();
-            return false;
-        }
-        catch (Exception ex)
-        {
+            CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
             _lastDownloadError = ex.Message;
             SetStatus($"Download failed: {ex.Message}");
             if (showCompletionPopup)
             {
                 HideProgressOverlay();
+                ShowPopupModal("DOWNLOAD FAILED", "Download Failed", ex.Message, isError: true);
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
+            _lastDownloadError = ex.Message;
+            SetStatus($"Download failed: {ex.Message}");
+            if (showCompletionPopup)
+            {
+                HideProgressOverlay();
+                ShowPopupModal("DOWNLOAD FAILED", "Download Failed", ex.Message, isError: true);
             }
             return false;
         }
@@ -3056,20 +3287,20 @@ public partial class MainWindow : Window
         {
             TransferProgressBar.IsVisible = false;
             _downloading = false;
+            ClearActiveDownloadState();
             try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
+            try { if (!string.IsNullOrWhiteSpace(dlRomPath) && File.Exists(dlRomPath)) File.Delete(dlRomPath); } catch { }
         }
     }
 
     private async Task<bool> RequestReverseInstallAsync(
         CatalogGameItem item,
         bool showCompletionPopup,
-        Func<double, double> toOverallPct)
+        Func<double, double> toOverallPct,
+        bool wasAlreadyInstalled,
+        string? preExistingRomPath,
+        CancellationToken ct = default)
     {
-        if (item.Metadata is not null)
-        {
-            _storage.SaveGameMetadata(item.GameId, item.Metadata);
-        }
-
         string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
         UpdateProgressOverlayState($"Requesting {item.DisplayTitle} ({verDisp}) from PC...", toOverallPct(2));
         SetStatus($"Waiting for PC to push {item.DisplayTitle} ({verDisp})...");
@@ -3084,12 +3315,19 @@ public partial class MainWindow : Window
                 UpdateProgressOverlayState(string.IsNullOrWhiteSpace(upd.Message) ? $"Transferring {item.DisplayTitle}..." : upd.Message, toOverallPct(clamped));
                 if (!string.IsNullOrWhiteSpace(upd.Message)) SetStatus(upd.Message);
             },
-            TimeSpan.FromMinutes(10),
-            initialAckTimeout: TimeSpan.FromSeconds(25));
+            TimeSpan.FromMinutes(15),
+            initialAckTimeout: TimeSpan.FromSeconds(25),
+            ct: ct);
 
         if (!string.Equals(result.Phase, "completed", StringComparison.OrdinalIgnoreCase))
         {
+            CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath);
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Message) ? "PC reverse push failed." : result.Message);
+        }
+
+        if (item.Metadata is not null)
+        {
+            _storage.SaveGameMetadata(item.GameId, item.Metadata);
         }
 
         UpdateProgressOverlayState($"Installed {item.DisplayTitle} ({verDisp}).", toOverallPct(100));
@@ -3260,6 +3498,16 @@ public partial class MainWindow : Window
 
         if (e.Key is Key.Escape or Key.BrowserBack)
         {
+            if (UpdateProgressOverlay.IsVisible)
+            {
+                if (DownloadControlButtonsPanel.IsVisible && CancelDownloadBtn.IsEnabled)
+                {
+                    OnCancelDownloadClicked(this, new RoutedEventArgs());
+                }
+                e.Handled = true;
+                return;
+            }
+
             if (UpdateCompleteOverlay.IsVisible)
             {
                 OnUpdateCompleteOkClicked(this, new RoutedEventArgs());
@@ -4329,6 +4577,19 @@ public partial class MainWindow : Window
         ManualBuildHostBox.Text = _storage.Settings.ManualBuildHost;
         ManualBuildPortBox.Text = _storage.Settings.ManualBuildPort.ToString();
         AutoUpdateToggle.IsChecked = _storage.Settings.AutoUpdateOnLaunch;
+        if (UiScaleCombo is not null)
+        {
+            string mode = (_storage.Settings.UiScaleMode ?? "auto").Trim().ToLowerInvariant();
+            int sel = mode switch
+            {
+                "100" => 1,
+                "115" => 2,
+                "125" => 3,
+                "140" => 4,
+                _ => 0
+            };
+            UiScaleCombo.SelectedIndex = sel;
+        }
         _loadingUi = false;
 
         LoadProtonSettingsUi();
@@ -4340,6 +4601,111 @@ public partial class MainWindow : Window
         RefreshDevSgdbKeyUi();
         RefreshPairingUi();
         UpdateDevModeUi();
+    }
+
+    internal static double ComputeUiScaleFactor(
+        string? mode,
+        int physicalWidth,
+        int physicalHeight,
+        double osScaling,
+        double windowLogicalWidth,
+        double windowLogicalHeight)
+    {
+        string normalized = (mode ?? "auto").Trim().ToLowerInvariant();
+        if (normalized == "100") return 1.0;
+        if (normalized == "115") return 1.15;
+        if (normalized == "125") return 1.25;
+        if (normalized == "140") return 1.40;
+
+        double safeOsScale = osScaling > 0.1 ? osScaling : 1.0;
+        if (safeOsScale >= 1.15)
+        {
+            // Respect desktop/OS scaling when the system already enlarges the window.
+            return 1.0;
+        }
+
+        double logicalW = physicalWidth > 0 ? physicalWidth / safeOsScale : windowLogicalWidth;
+        double logicalH = physicalHeight > 0 ? physicalHeight / safeOsScale : windowLogicalHeight;
+        if (logicalW <= 0 || logicalH <= 0) return 1.0;
+
+        // Steam Deck (1280x800 at 1.0x OS scale) & 720p handheld panels: scale 1.25x for readable text/cards.
+        // Legion Go S (1920x1200) and larger displays remain at 1.0x native.
+        if (logicalW <= 1366 && logicalH <= 860)
+        {
+            return 1.25;
+        }
+        if (logicalW <= 1536 && logicalH <= 960)
+        {
+            return 1.15;
+        }
+        return 1.0;
+    }
+
+    private void ApplyUiScale()
+    {
+        if (_rootUiScaleTransform is null) return;
+
+        if (_runningSelfTest || _headlessRender)
+        {
+            _rootUiScaleTransform.ScaleX = 1.0;
+            _rootUiScaleTransform.ScaleY = 1.0;
+            return;
+        }
+
+        int physW = 0;
+        int physH = 0;
+        double osScale = 1.0;
+        try
+        {
+            var screen = Screens?.ScreenFromWindow(this) ?? Screens?.Primary;
+            if (screen is not null)
+            {
+                physW = screen.Bounds.Width;
+                physH = screen.Bounds.Height;
+                osScale = screen.Scaling > 0.1 ? screen.Scaling : 1.0;
+            }
+        }
+        catch { }
+
+        double winW = Bounds.Width > 100 ? Bounds.Width : Width;
+        double winH = Bounds.Height > 100 ? Bounds.Height : Height;
+        double factor = ComputeUiScaleFactor(
+            _storage.Settings.UiScaleMode,
+            physW,
+            physH,
+            osScale,
+            winW,
+            winH);
+
+        bool changed = Math.Abs(_rootUiScaleTransform.ScaleX - factor) > 0.005
+            || Math.Abs(_rootUiScaleTransform.ScaleY - factor) > 0.005;
+        _rootUiScaleTransform.ScaleX = factor;
+        _rootUiScaleTransform.ScaleY = factor;
+
+        if (UiScaleStatusText is not null)
+        {
+            int pct = (int)Math.Round(factor * 100.0);
+            string mode = (_storage.Settings.UiScaleMode ?? "auto").Trim().ToLowerInvariant();
+            string resInfo = physW > 0 && physH > 0 ? $" on {physW}×{physH} display" : "";
+            UiScaleStatusText.Text = mode == "auto"
+                ? $"Auto-scales compact handheld displays like Steam Deck (1280×800) while keeping 1200p screens at native 100%. Active: {pct}%{resInfo}."
+                : $"Manual UI scale active: {pct}%{resInfo}.";
+        }
+
+        if (changed)
+        {
+            Dispatcher.UIThread.Post(() => ApplyResponsiveLayout(forcePanelWidthUpdate: true), DispatcherPriority.Background);
+        }
+    }
+
+    private void OnUiScaleChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingUi || UiScaleCombo is null) return;
+        string mode = (UiScaleCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "auto";
+        _storage.Settings.UiScaleMode = mode;
+        _storage.SaveSettings(_storage.Settings);
+        ApplyUiScale();
+        SetStatus($"UI scale set to {(mode == "auto" ? "Auto" : mode + "%")}.");
     }
 
     private void UpdateRomsFolderStatusText()
@@ -5714,6 +6080,17 @@ public partial class MainWindow : Window
         PendingUpdatePromptKind kind = _activePromptKind;
         _activePromptKind = PendingUpdatePromptKind.None;
 
+        if (kind == PendingUpdatePromptKind.DownloadConfirm)
+        {
+            CatalogGameItem? dlItem = _pendingDownloadConfirmItem;
+            _pendingDownloadConfirmItem = null;
+            if (dlItem is not null)
+            {
+                await DownloadCatalogItemAsync(dlItem, showCompletionPopup: true);
+            }
+            return;
+        }
+
         if (kind == PendingUpdatePromptKind.Proton || _pendingProtonPromptOption is not null)
         {
             ProtonReleaseOption? opt = _pendingProtonPromptOption;
@@ -5743,6 +6120,16 @@ public partial class MainWindow : Window
         PendingUpdatePromptKind kind = _activePromptKind;
         _activePromptKind = PendingUpdatePromptKind.None;
 
+        if (kind == PendingUpdatePromptKind.DownloadConfirm)
+        {
+            string? cancelledTitle = _pendingDownloadConfirmItem?.DisplayTitle;
+            _pendingDownloadConfirmItem = null;
+            SetStatus(string.IsNullOrWhiteSpace(cancelledTitle)
+                ? "Download cancelled."
+                : $"Cancelled download of {cancelledTitle}.");
+            return;
+        }
+
         if (kind == PendingUpdatePromptKind.Proton || _pendingProtonPromptOption is not null)
         {
             _pendingProtonPromptOption = null;
@@ -5753,6 +6140,104 @@ public partial class MainWindow : Window
         SetStatus(kind == PendingUpdatePromptKind.AppUpdate
             ? "App update postponed. Click Install App Update anytime in Settings → Updates."
             : "Game updates postponed. Click Install Game Updates anytime in Settings → Updates.");
+    }
+
+    private void ShowDownloadConfirmModal(CatalogGameItem item)
+    {
+        _pendingProtonPromptOption = null;
+        _pendingLaunchAfterProtonPrompt = null;
+        _pendingDownloadConfirmItem = item;
+        _activePromptKind = PendingUpdatePromptKind.DownloadConfirm;
+
+        string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
+        string platLabel = item.Platform.ToUpperInvariant();
+        string sourceLabel = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
+            ? $"GitHub ({item.GitHubRepoFullName})"
+            : "Connected Golem Build PC";
+        string sizeText = item.ReleaseAssetSizeBytes > 0
+            ? $"\nSize: {SyncPathHelper.FormatBytes(item.ReleaseAssetSizeBytes)}"
+            : "";
+        string romNote = !item.HasRom || string.IsNullOrWhiteSpace(item.RomFileName)
+            ? "Standalone PC port package."
+            : $"Includes / pairs ROM: {item.RomFileName}";
+
+        UpdatePromptBadgeText.Text = "CONFIRM DOWNLOAD";
+        UpdatePromptTitleText.Text = $"Are you sure you want to download {item.DisplayTitle}?";
+        UpdatePromptSubtitleText.Text = $"{platLabel} • {verDisp}";
+        UpdatePromptInstallBtn.Content = "Download";
+        UpdatePromptListText.Text = $"Source: {sourceLabel}{sizeText}\n{romNote}";
+        UpdatePromptOverlay.IsVisible = true;
+        UpdatePromptInstallBtn.Focus();
+    }
+
+    private void UpdateDownloadPauseBadgeUi(bool paused)
+    {
+        if (paused)
+        {
+            UpdateProgressBadgePill.Background = Brush.Parse("#92400E");
+            UpdateProgressBadgeText.Text = "PAUSED";
+            PauseDownloadBtn.Content = "Resume";
+        }
+        else
+        {
+            UpdateProgressBadgePill.Background = Brush.Parse("#1E3A8A");
+            UpdateProgressBadgeText.Text = "UPDATING";
+            PauseDownloadBtn.Content = "Pause";
+        }
+    }
+
+    private void OnPauseDownloadClicked(object? sender, RoutedEventArgs e)
+    {
+        if (!_downloading) return;
+        TransferPauseGate? gate = _activeDownloadPauseGate;
+        bool willPause = gate is not null ? !gate.IsPaused : !(_server?.IncomingDownloadPauseGate?.IsPaused ?? false);
+
+        if (willPause)
+        {
+            gate?.Pause();
+            _server?.IncomingDownloadPauseGate?.Pause();
+            UpdateDownloadPauseBadgeUi(paused: true);
+            if (!string.IsNullOrWhiteSpace(_activeReverseRequestId))
+            {
+                EnqueuePendingRequest("pause_transfer", _activeDownloadGameId ?? "", fileName: _activeReverseRequestId);
+                _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+            }
+            SetStatus("Download paused.");
+        }
+        else
+        {
+            gate?.Resume();
+            _server?.IncomingDownloadPauseGate?.Resume();
+            UpdateDownloadPauseBadgeUi(paused: false);
+            if (!string.IsNullOrWhiteSpace(_activeReverseRequestId))
+            {
+                EnqueuePendingRequest("resume_transfer", _activeDownloadGameId ?? "", fileName: _activeReverseRequestId);
+                _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+            }
+            SetStatus("Download resumed.");
+        }
+    }
+
+    private void OnCancelDownloadClicked(object? sender, RoutedEventArgs e)
+    {
+        _activeDownloadUserCancelled = true;
+        _cancelBatchUpdates = true;
+        PauseDownloadBtn.IsEnabled = false;
+        CancelDownloadBtn.IsEnabled = false;
+        UpdateProgressDetailText.Text = "Cancelling download and cleaning up...";
+        SetStatus("Cancelling download...");
+
+        _activeDownloadPauseGate?.Resume();
+        _server?.IncomingDownloadPauseGate?.Resume();
+
+        if (!string.IsNullOrWhiteSpace(_activeReverseRequestId))
+        {
+            EnqueuePendingRequest("cancel_transfer", _activeDownloadGameId ?? "", fileName: _activeReverseRequestId);
+            _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+        }
+
+        _server?.AbortAllActiveTransfers();
+        try { _activeDownloadCts?.Cancel(); } catch { }
     }
 
     private async void OnUpdateCompleteOkClicked(object? sender, RoutedEventArgs e)
@@ -6301,6 +6786,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _cancelBatchUpdates = false;
         int stepIdx = 0;
         var completed = new List<string>();
         var failed = new List<string>();
@@ -6308,19 +6794,21 @@ public partial class MainWindow : Window
         ShowProgressOverlay(
             totalSteps == 1 ? "Updating Game..." : $"Installing Game Updates (0 of {totalSteps})",
             "Starting updates...",
-            0);
+            0,
+            showDownloadControls: true);
 
         try
         {
             foreach (var (game, cat) in gamesToUpdate)
             {
+                if (_cancelBatchUpdates || _shuttingDown) break;
                 stepIdx++;
                 int capturedStep = stepIdx;
                 UpdateProgressTitleText.Text = $"Updating {game.GameTitle} ({capturedStep} of {totalSteps})";
                 UpdateProgressOverlayState($"Downloading {PortVersionService.FormatDisplay(cat.PortVersion)}...", ((capturedStep - 1) * 100.0) / totalSteps);
 
                 bool ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps);
-                if (!ok && isStartupAuto && !_shuttingDown)
+                if (!ok && !_cancelBatchUpdates && isStartupAuto && !_shuttingDown)
                 {
                     UpdateProgressOverlayState($"Retrying {game.GameTitle}...", ((capturedStep - 1) * 100.0) / totalSteps);
                     if (_discovery is not null)
@@ -6328,7 +6816,7 @@ public partial class MainWindow : Window
                         _ = _discovery.SendImmediateAnnounceAsync(requestReplies: true);
                     }
                     await Task.Delay(1500);
-                    if (!_shuttingDown)
+                    if (!_shuttingDown && !_cancelBatchUpdates)
                     {
                         ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps);
                     }
@@ -6337,11 +6825,27 @@ public partial class MainWindow : Window
                 {
                     completed.Add($"{game.GameTitle}: updated to {PortVersionService.FormatDisplay(cat.PortVersion)}");
                 }
+                else if (_cancelBatchUpdates)
+                {
+                    break;
+                }
                 else
                 {
                     string reason = string.IsNullOrWhiteSpace(_lastDownloadError) ? "port update failed" : _lastDownloadError;
                     failed.Add($"{game.GameTitle}: {reason}");
                 }
+            }
+
+            if (_cancelBatchUpdates)
+            {
+                HideProgressOverlay();
+                RefreshLibrary();
+                UpdateUpdateAllButtonUi();
+                var cancelLines = completed.Select(x => $"• {x}").ToList();
+                cancelLines.Add("• Update cancelled (existing installed games and saves preserved).");
+                ShowUpdateCompletePopup("Update Cancelled", string.Join("\n", cancelLines));
+                SetStatus("Game update cancelled.");
+                return;
             }
 
             _pendingGameUpdates.Clear();
@@ -6392,12 +6896,19 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowProgressOverlay(string title, string detail, double pct)
+    private void ShowProgressOverlay(string title, string detail, double pct, bool showDownloadControls = false)
     {
         UpdateProgressTitleText.Text = title;
         UpdateProgressDetailText.Text = detail;
-        UpdateModalProgressBar.Value = Math.Clamp(pct, 0, 100);
-        UpdateProgressPercentText.Text = $"{Math.Clamp(pct, 0, 100):0}%";
+        double clamped = Math.Clamp(pct, 0, 100);
+        UpdateModalProgressBar.Value = clamped;
+        UpdateProgressPercentText.Text = $"{clamped:0}%";
+        UpdateProgressBadgePill.Background = Brush.Parse("#1E3A8A");
+        UpdateProgressBadgeText.Text = "UPDATING";
+        PauseDownloadBtn.Content = "Pause";
+        PauseDownloadBtn.IsEnabled = true;
+        CancelDownloadBtn.IsEnabled = true;
+        DownloadControlButtonsPanel.IsVisible = showDownloadControls;
         UpdateProgressOverlay.IsVisible = true;
     }
 
@@ -6411,7 +6922,10 @@ public partial class MainWindow : Window
     }
 
     private void HideProgressOverlay()
-        => UpdateProgressOverlay.IsVisible = false;
+    {
+        DownloadControlButtonsPanel.IsVisible = false;
+        UpdateProgressOverlay.IsVisible = false;
+    }
 
     private void ShowUpdateCompletePopup(string title, string summary)
         => ShowPopupModal("COMPLETE", title, summary, isError: false);
@@ -6487,6 +7001,15 @@ public partial class MainWindow : Window
     {
         if (_capturingEntry is not null)
         {
+            return;
+        }
+
+        if (UpdateProgressOverlay.IsVisible)
+        {
+            if (action == GamepadNavAction.Back && DownloadControlButtonsPanel.IsVisible && CancelDownloadBtn.IsEnabled)
+            {
+                OnCancelDownloadClicked(this, new RoutedEventArgs());
+            }
             return;
         }
 
@@ -7486,6 +8009,54 @@ public partial class MainWindow : Window
                 Assert(psClick is StackPanel psp && psp.Children.Count == 2 && psp.Children[1] is TextBlock ptb && ptb.Text == "Click",
                     "PlayStation stick click must show L3/R3 circle glyph + 'Click'");
                 Console.WriteLine("[self-test] Pure Xbox & PlayStation glyphs + Sony controller recognition (OK)");
+
+                // 7. Native UI Scaling tests (Steam Deck 800p vs Legion Go S 1200p + manual overrides)
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1280, 800, 1.0, 1280, 800) - 1.25) < 0.01,
+                    "Steam Deck 1280x800 @ 1.0x OS scale must auto-scale to 1.25x");
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1920, 1200, 1.0, 1920, 1200) - 1.0) < 0.01,
+                    "Legion Go S 1920x1200 @ 1.0x OS scale must remain 1.0x");
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1280, 800, 1.5, 853, 533) - 1.0) < 0.01,
+                    "Auto scale must stay 1.0x when OS scaling >= 1.15x");
+                Assert(Math.Abs(ComputeUiScaleFactor("140", 1920, 1200, 1.0, 1920, 1200) - 1.40) < 0.01,
+                    "Manual 140% UI scale override must return 1.40x");
+                Console.WriteLine("[self-test] Handheld UI scale (Steam Deck 1.25x / Legion Go S 1.0x / manual overrides) (OK)");
+
+                // 8. Download confirmation modal + single-click Pause/Resume & Cancel UI controls
+                var confirmCatItem = new CatalogGameItem
+                {
+                    GameId = "n64-confirm-test",
+                    DisplayTitle = "Test Adventure",
+                    Platform = "n64",
+                    PortVersion = "0.1.0",
+                    SourceKind = "GitHub",
+                    GitHubRepoFullName = "sheeshfr-mods/test-golem"
+                };
+                ShowDownloadConfirmModal(confirmCatItem);
+                Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "CONFIRM DOWNLOAD",
+                    "Clicking catalog download must open CONFIRM DOWNLOAD modal");
+                Assert(UpdatePromptTitleText.Text!.Contains("Are you sure you want to download Test Adventure", StringComparison.Ordinal),
+                    $"Confirm modal title must ask before downloading game, got '{UpdatePromptTitleText.Text}'");
+                Assert(!UpdateBanner.IsVisible, "Confirm download modal must not show UPDATE AVAILABLE top banner");
+                OnPromptCancelClicked(this, new RoutedEventArgs());
+                Assert(!UpdatePromptOverlay.IsVisible && _pendingDownloadConfirmItem is null,
+                    "Cancelling download confirmation modal must close modal cleanly");
+
+                var testGate = new TransferPauseGate();
+                _downloading = true;
+                _activeDownloadPauseGate = testGate;
+                ShowProgressOverlay("Downloading Test Adventure", "Downloading 40%...", 40, showDownloadControls: true);
+                Assert(DownloadControlButtonsPanel.IsVisible && Equals(PauseDownloadBtn.Content, "Pause"),
+                    "Download progress modal must show Pause and Cancel buttons");
+                OnPauseDownloadClicked(this, new RoutedEventArgs());
+                Assert(testGate.IsPaused && Equals(PauseDownloadBtn.Content, "Resume") && UpdateProgressBadgeText.Text == "PAUSED",
+                    "Single click on Pause must pause gate and toggle button to Resume + PAUSED badge");
+                OnPauseDownloadClicked(this, new RoutedEventArgs());
+                Assert(!testGate.IsPaused && Equals(PauseDownloadBtn.Content, "Pause") && UpdateProgressBadgeText.Text == "UPDATING",
+                    "Second click on Resume must resume gate and restore Pause + UPDATING badge");
+                _downloading = false;
+                ClearActiveDownloadState();
+                HideProgressOverlay();
+                Console.WriteLine("[self-test] Download confirmation prompt + single-click Pause/Resume/Cancel UI (OK)");
             }
             finally
             {

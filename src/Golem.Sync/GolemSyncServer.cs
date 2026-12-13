@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -31,12 +32,20 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     private readonly Func<HttpContext, bool>? _authValidator;
     private readonly Func<PairConfirmRequest, PairConfirmResponse>? _buildPairHandler;
     private readonly Func<DeviceLinkRequest, DeviceLinkResponse>? _playLinkHandler;
+    private sealed record ActiveTransferEntry(
+        string? AuthToken,
+        string RemoteIp,
+        CancellationTokenSource Cts,
+        HttpContext HttpContext);
+
+    private readonly ConcurrentDictionary<Guid, ActiveTransferEntry> _activeTransfers = new();
     private WebApplication? _app;
     private bool _disposed;
 
     public int ListenPort => _boundPort > 0 ? _boundPort : _port;
     public bool IsRunning { get; private set; }
     public string? LastError { get; private set; }
+    public TransferPauseGate? IncomingDownloadPauseGate { get; set; }
 
     public event Action<string>? ActivityLog;
     public event Action? LibraryChanged;
@@ -112,6 +121,65 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
 
     private bool IsAuthorized(HttpContext ctx)
         => _authValidator is null || _authValidator(ctx);
+
+    private static string NormalizeRemoteIp(IPAddress? addr)
+    {
+        if (addr is null) return "";
+        return (addr.IsIPv4MappedToIPv6 ? addr.MapToIPv4() : addr).ToString();
+    }
+
+    private (Guid TransferId, CancellationToken Token) RegisterActiveTransfer(HttpContext ctx, CancellationToken requestCt)
+    {
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(requestCt);
+        var id = Guid.NewGuid();
+        string? token = ctx.Request.Headers["X-Golem-Pair-Token"].FirstOrDefault();
+        string remoteIp = NormalizeRemoteIp(ctx.Connection.RemoteIpAddress);
+        _activeTransfers[id] = new ActiveTransferEntry(token, remoteIp, linked, ctx);
+        return (id, linked.Token);
+    }
+
+    private void UnregisterActiveTransfer(Guid transferId)
+    {
+        if (_activeTransfers.TryRemove(transferId, out ActiveTransferEntry? entry))
+        {
+            try { entry.Cts.Dispose(); } catch { }
+        }
+    }
+
+    public int AbortTransfersForClient(string? authToken, string? remoteIp)
+    {
+        string cleanToken = (authToken ?? "").Trim();
+        string cleanIp = (remoteIp ?? "").Trim();
+        if (string.IsNullOrEmpty(cleanToken) && string.IsNullOrEmpty(cleanIp)) return 0;
+
+        int aborted = 0;
+        foreach (KeyValuePair<Guid, ActiveTransferEntry> kv in _activeTransfers)
+        {
+            ActiveTransferEntry entry = kv.Value;
+            bool matchToken = !string.IsNullOrEmpty(cleanToken)
+                && string.Equals(entry.AuthToken, cleanToken, StringComparison.OrdinalIgnoreCase);
+            bool matchIp = !string.IsNullOrEmpty(cleanIp)
+                && string.Equals(entry.RemoteIp, cleanIp, StringComparison.OrdinalIgnoreCase);
+            if (!matchToken && !matchIp) continue;
+
+            aborted++;
+            try { entry.Cts.Cancel(); } catch { }
+            try { entry.HttpContext.Abort(); } catch { }
+        }
+        return aborted;
+    }
+
+    public int AbortAllActiveTransfers()
+    {
+        int aborted = 0;
+        foreach (KeyValuePair<Guid, ActiveTransferEntry> kv in _activeTransfers)
+        {
+            aborted++;
+            try { kv.Value.Cts.Cancel(); } catch { }
+            try { kv.Value.HttpContext.Abort(); } catch { }
+        }
+        return aborted;
+    }
 
     private static IResult UnauthorizedPairResult()
         => Results.Json(
@@ -258,22 +326,39 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                 return Results.BadRequest(new { error = "Missing X-Golem-Filename header." });
             }
 
-            RomVaultEntry entry = await storage.ReceiveRomStreamAsync(ctx.Request.Body, platform, fileName, sha256, gameId, ct).ConfigureAwait(false);
-            ActivityLog?.Invoke($"ROM stored: {entry.FileName}");
-            LibraryChanged?.Invoke();
-            return Results.Json(entry, GolemSyncDefaults.JsonOptions);
+            (Guid txId, CancellationToken txCt) = RegisterActiveTransfer(ctx, ct);
+            try
+            {
+                RomVaultEntry entry = await storage.ReceiveRomStreamAsync(ctx.Request.Body, platform, fileName, sha256, gameId, txCt, IncomingDownloadPauseGate).ConfigureAwait(false);
+                ActivityLog?.Invoke($"ROM stored: {entry.FileName}");
+                LibraryChanged?.Invoke();
+                return Results.Json(entry, GolemSyncDefaults.JsonOptions);
+            }
+            catch (OperationCanceledException)
+            {
+                return Results.StatusCode(499);
+            }
+            finally
+            {
+                UnregisterActiveTransfer(txId);
+            }
         });
 
         app.MapPost("/api/releases", async (HttpContext ctx, CancellationToken ct) =>
         {
             if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
             DisableRequestBodyLimit(ctx);
+            (Guid txId, CancellationToken txCt) = RegisterActiveTransfer(ctx, ct);
             try
             {
-                ReleaseManifest manifest = await storage.ReceiveReleaseZipAsync(ctx.Request.Body, ct).ConfigureAwait(false);
+                ReleaseManifest manifest = await storage.ReceiveReleaseZipAsync(ctx.Request.Body, txCt, IncomingDownloadPauseGate).ConfigureAwait(false);
                 ActivityLog?.Invoke($"Installed {manifest.GameTitle} ({manifest.Version})");
                 LibraryChanged?.Invoke();
                 return Results.Json(manifest, GolemSyncDefaults.JsonOptions);
+            }
+            catch (OperationCanceledException)
+            {
+                return Results.StatusCode(499);
             }
             catch (InvalidDataException ex)
             {
@@ -281,6 +366,10 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     new { error = ex.Message },
                     GolemSyncDefaults.JsonOptions,
                     statusCode: StatusCodes.Status409Conflict);
+            }
+            finally
+            {
+                UnregisterActiveTransfer(txId);
             }
         });
 
@@ -518,39 +607,63 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
         app.MapGet("/api/download/rc/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
             if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
-            string? zipPath = _buildRcDeltaZipProvider is not null
-                ? await _buildRcDeltaZipProvider(gameId, null, ct).ConfigureAwait(false)
-                : _buildRcZipProvider is not null
-                    ? await _buildRcZipProvider(gameId, ct).ConfigureAwait(false)
-                    : null;
-            return await StreamRcZipAsync(ctx, gameId, zipPath, ct).ConfigureAwait(false);
+            (Guid txId, CancellationToken txCt) = RegisterActiveTransfer(ctx, ct);
+            try
+            {
+                string? zipPath = _buildRcDeltaZipProvider is not null
+                    ? await _buildRcDeltaZipProvider(gameId, null, txCt).ConfigureAwait(false)
+                    : _buildRcZipProvider is not null
+                        ? await _buildRcZipProvider(gameId, txCt).ConfigureAwait(false)
+                        : null;
+                return await StreamRcZipAsync(ctx, gameId, zipPath, txCt).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return Results.StatusCode(499);
+            }
+            finally
+            {
+                UnregisterActiveTransfer(txId);
+            }
         });
 
         app.MapPost("/api/download/rc/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
         {
             if (!IsAuthorized(ctx)) return UnauthorizedPairResult();
-            ReleaseFileIndex? baseIndex = null;
-            if (ctx.Request.ContentLength is null or > 0)
+            (Guid txId, CancellationToken txCt) = RegisterActiveTransfer(ctx, ct);
+            try
             {
-                try
+                ReleaseFileIndex? baseIndex = null;
+                if (ctx.Request.ContentLength is null or > 0)
                 {
-                    baseIndex = await JsonSerializer.DeserializeAsync<ReleaseFileIndex>(
-                        ctx.Request.Body,
-                        GolemSyncDefaults.JsonOptions,
-                        ct).ConfigureAwait(false);
+                    try
+                    {
+                        baseIndex = await JsonSerializer.DeserializeAsync<ReleaseFileIndex>(
+                            ctx.Request.Body,
+                            GolemSyncDefaults.JsonOptions,
+                            txCt).ConfigureAwait(false);
+                    }
+                    catch (JsonException)
+                    {
+                        baseIndex = null;
+                    }
                 }
-                catch (JsonException)
-                {
-                    baseIndex = null;
-                }
-            }
 
-            string? zipPath = _buildRcDeltaZipProvider is not null
-                ? await _buildRcDeltaZipProvider(gameId, baseIndex, ct).ConfigureAwait(false)
-                : _buildRcZipProvider is not null
-                    ? await _buildRcZipProvider(gameId, ct).ConfigureAwait(false)
-                    : null;
-            return await StreamRcZipAsync(ctx, gameId, zipPath, ct).ConfigureAwait(false);
+                string? zipPath = _buildRcDeltaZipProvider is not null
+                    ? await _buildRcDeltaZipProvider(gameId, baseIndex, txCt).ConfigureAwait(false)
+                    : _buildRcZipProvider is not null
+                        ? await _buildRcZipProvider(gameId, txCt).ConfigureAwait(false)
+                        : null;
+                return await StreamRcZipAsync(ctx, gameId, zipPath, txCt).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return Results.StatusCode(499);
+            }
+            finally
+            {
+                UnregisterActiveTransfer(txId);
+            }
         });
 
         app.MapGet("/api/download/rom/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>
@@ -562,14 +675,26 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                 return Results.NotFound(new { error = $"No ROM available for '{gameId}'." });
             }
 
-            ctx.Response.Headers["X-Golem-Filename"] = WebUtility.UrlEncode(rom.Value.FileName);
-            ctx.Response.Headers["X-Golem-Platform"] = rom.Value.Platform;
-            ctx.Response.Headers["X-Golem-Sha256"] = rom.Value.Sha256;
-            ctx.Response.ContentType = "application/octet-stream";
-            ctx.Response.ContentLength = new FileInfo(rom.Value.Path).Length;
-            await using var fs = new FileStream(rom.Value.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 256, useAsync: true);
-            await fs.CopyToAsync(ctx.Response.Body, ct).ConfigureAwait(false);
-            return Results.Empty;
+            (Guid txId, CancellationToken txCt) = RegisterActiveTransfer(ctx, ct);
+            try
+            {
+                ctx.Response.Headers["X-Golem-Filename"] = WebUtility.UrlEncode(rom.Value.FileName);
+                ctx.Response.Headers["X-Golem-Platform"] = rom.Value.Platform;
+                ctx.Response.Headers["X-Golem-Sha256"] = rom.Value.Sha256;
+                ctx.Response.ContentType = "application/octet-stream";
+                ctx.Response.ContentLength = new FileInfo(rom.Value.Path).Length;
+                await using var fs = new FileStream(rom.Value.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 256, useAsync: true);
+                await fs.CopyToAsync(ctx.Response.Body, txCt).ConfigureAwait(false);
+                return Results.Empty;
+            }
+            catch (OperationCanceledException)
+            {
+                return Results.StatusCode(499);
+            }
+            finally
+            {
+                UnregisterActiveTransfer(txId);
+            }
         });
 
         app.MapGet("/api/saves/{gameId}", async (HttpContext ctx, string gameId, CancellationToken ct) =>

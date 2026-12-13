@@ -4,12 +4,13 @@
         Title="Golem Play"
         Width="1180"
         Height="760"
-        MinWidth="920"
-        MinHeight="560"
+        MinWidth="800"
+        MinHeight="500"
         Background="#0F0F11"
         WindowStartupLocation="CenterScreen">
 
-  <Grid RowDefinitions="Auto,*">
+  <LayoutTransformControl x:Name="RootScaleHost">
+    <Grid RowDefinitions="Auto,*">
 
       <Panel x:Name="UpdateBannerHost" Grid.Row="0" ClipToBounds="True">
         <Border x:Name="UpdateBanner"
@@ -944,6 +945,35 @@
 
                   <Border Height="1" Background="#222634" />
 
+                  <!-- UI Scale (Auto for Steam Deck 800p / manual override) -->
+                  <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                      <TextBlock Text="UI Scale"
+                                 FontSize="13.5"
+                                 FontWeight="SemiBold"
+                                 Foreground="#F4F4F5" />
+                      <TextBlock x:Name="UiScaleStatusText"
+                                 Text="Auto-scales compact handheld displays like Steam Deck (1280×800) while keeping 1200p screens at native 100%."
+                                 FontSize="11.5"
+                                 Foreground="#94A3B8"
+                                 LineHeight="17"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ComboBox x:Name="UiScaleCombo"
+                              Grid.Column="1"
+                              MinWidth="175"
+                              VerticalAlignment="Center"
+                              SelectionChanged="OnUiScaleChanged">
+                      <ComboBoxItem Content="Auto (Recommended)" Tag="auto" />
+                      <ComboBoxItem Content="100% (Native)" Tag="100" />
+                      <ComboBoxItem Content="115%" Tag="115" />
+                      <ComboBoxItem Content="125% (Steam Deck)" Tag="125" />
+                      <ComboBoxItem Content="140% (Large)" Tag="140" />
+                    </ComboBox>
+                  </Grid>
+
+                  <Border Height="1" Background="#222634" />
+
                   <Grid x:Name="SendAllSavesRow" ColumnDefinitions="*,Auto" Margin="0,14">
                     <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
                       <TextBlock Text="Send All Save Files"
@@ -1330,8 +1360,8 @@
               VerticalAlignment="Center">
         <StackPanel Spacing="14">
           <Grid ColumnDefinitions="Auto,*">
-            <Border Grid.Column="0" Background="#1E3A8A" CornerRadius="5" Padding="9,3" Margin="0,2,10,0" VerticalAlignment="Top">
-              <TextBlock Text="UPDATING" FontSize="10.5" FontWeight="ExtraBold" Foreground="#DBEAFE" />
+            <Border x:Name="UpdateProgressBadgePill" Grid.Column="0" Background="#1E3A8A" CornerRadius="5" Padding="9,3" Margin="0,2,10,0" VerticalAlignment="Top">
+              <TextBlock x:Name="UpdateProgressBadgeText" Text="UPDATING" FontSize="10.5" FontWeight="ExtraBold" Foreground="#DBEAFE" />
             </Border>
             <TextBlock x:Name="UpdateProgressTitleText"
                        Grid.Column="1"
@@ -1364,10 +1394,34 @@
                        MinWidth="42"
                        TextAlignment="Right" />
           </Grid>
-          <TextBlock Text="Your ROMs, Saves &amp; custom controls are safely preserved."
-                     FontSize="11.5"
-                     Foreground="#64748B"
-                     TextWrapping="Wrap" />
+          <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+            <TextBlock Grid.Column="0"
+                       Text="Your ROMs, Saves &amp; custom controls are safely preserved."
+                       FontSize="11.5"
+                       Foreground="#64748B"
+                       TextWrapping="Wrap"
+                       VerticalAlignment="Center"
+                       Margin="0,0,12,0" />
+            <StackPanel x:Name="DownloadControlButtonsPanel"
+                        Grid.Column="1"
+                        Orientation="Horizontal"
+                        Spacing="10"
+                        IsVisible="False">
+              <Button x:Name="PauseDownloadBtn"
+                      Classes="secondaryActionBtn"
+                      Padding="16,8"
+                      Content="Pause"
+                      Click="OnPauseDownloadClicked" />
+              <Button x:Name="CancelDownloadBtn"
+                      Classes="secondaryActionBtn"
+                      Background="#7F1D1D"
+                      BorderBrush="#DC2626"
+                      Foreground="#FEE2E2"
+                      Padding="16,8"
+                      Content="Cancel"
+                      Click="OnCancelDownloadClicked" />
+            </StackPanel>
+          </Grid>
         </StackPanel>
       </Border>
     </Border>
@@ -1617,5 +1671,6 @@
         </StackPanel>
       </Border>
     </Border>
-  </Grid>
+    </Grid>
+  </LayoutTransformControl>
 </Window>

@@ -166,7 +166,8 @@ public sealed class GolemSyncClient : IDisposable
         CancellationToken ct = default,
         string? authToken = null,
         string? precomputedSha256 = null,
-        bool skipExistsCheck = false)
+        bool skipExistsCheck = false,
+        TransferPauseGate? pauseGate = null)
     {
         if (!File.Exists(romPath))
             throw new FileNotFoundException("ROM file not found.", romPath);
@@ -206,7 +207,7 @@ public sealed class GolemSyncClient : IDisposable
         }
 
         await using var fs = new FileStream(romPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 256, useAsync: true);
-        req.Content = new ProgressStreamContent(fs, "Uploading ROM", fileName, size, progress);
+        req.Content = new ProgressStreamContent(fs, "Uploading ROM", fileName, size, progress, pauseGate, ct);
 
         using HttpResponseMessage pushResp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         pushResp.EnsureSuccessStatusCode();
@@ -221,7 +222,8 @@ public sealed class GolemSyncClient : IDisposable
         string rcZipPath,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default,
-        string? authToken = null)
+        string? authToken = null,
+        TransferPauseGate? pauseGate = null)
     {
         string fileName = Path.GetFileName(rcZipPath);
         long size = new FileInfo(rcZipPath).Length;
@@ -230,7 +232,7 @@ public sealed class GolemSyncClient : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         ApplyAuth(req, authToken);
         await using var fs = new FileStream(rcZipPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1024 * 128, useAsync: true);
-        req.Content = new ProgressStreamContent(fs, "Uploading RC Build", fileName, size, progress);
+        req.Content = new ProgressStreamContent(fs, "Uploading RC Build", fileName, size, progress, pauseGate, ct);
 
         using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
@@ -351,7 +353,8 @@ public sealed class GolemSyncClient : IDisposable
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default,
         string? authToken = null,
-        ReleaseFileIndex? baseFileIndex = null)
+        ReleaseFileIndex? baseFileIndex = null,
+        TransferPauseGate? pauseGate = null)
     {
         string url = $"{BuildBaseUrl(host, port)}/api/download/rc/{Uri.EscapeDataString(gameId)}";
 
@@ -385,7 +388,7 @@ public sealed class GolemSyncClient : IDisposable
 
             await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             await using var fs = new FileStream(destZipPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
-            await CopyWithProgressAsync(src, fs, total, "Downloading RC Build", $"{gameId}.zip", progress, ct).ConfigureAwait(false);
+            await CopyWithProgressAsync(src, fs, total, "Downloading RC Build", $"{gameId}.zip", progress, ct, pauseGate).ConfigureAwait(false);
             return destZipPath;
         }
         finally
@@ -401,7 +404,8 @@ public sealed class GolemSyncClient : IDisposable
         string destDir,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default,
-        string? authToken = null)
+        string? authToken = null,
+        TransferPauseGate? pauseGate = null)
     {
         string url = $"{BuildBaseUrl(host, port)}/api/download/rom/{Uri.EscapeDataString(gameId)}";
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
@@ -419,7 +423,7 @@ public sealed class GolemSyncClient : IDisposable
 
         await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         await using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 256, useAsync: true);
-        await CopyWithProgressAsync(src, fs, total, "Downloading ROM", fileName, progress, ct).ConfigureAwait(false);
+        await CopyWithProgressAsync(src, fs, total, "Downloading ROM", fileName, progress, ct, pauseGate).ConfigureAwait(false);
         return (destPath, fileName, platform, sha);
     }
 
@@ -430,13 +434,20 @@ public sealed class GolemSyncClient : IDisposable
         string operation,
         string fileName,
         IProgress<TransferProgress>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        TransferPauseGate? pauseGate = null)
     {
         byte[] buffer = new byte[128 * 1024];
         long done = 0;
         int read;
-        while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        while (true)
         {
+            if (pauseGate is not null)
+            {
+                await pauseGate.WaitIfPausedAsync(ct).ConfigureAwait(false);
+            }
+            read = await src.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (read <= 0) break;
             await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             done += read;
             progress?.Report(new TransferProgress
@@ -614,26 +625,50 @@ public sealed class GolemSyncClient : IDisposable
         private readonly string _fileName;
         private readonly long _totalBytes;
         private readonly IProgress<TransferProgress>? _progress;
+        private readonly TransferPauseGate? _pauseGate;
+        private readonly CancellationToken _ct;
 
-        public ProgressStreamContent(Stream source, string operation, string fileName, long totalBytes, IProgress<TransferProgress>? progress)
+        public ProgressStreamContent(
+            Stream source,
+            string operation,
+            string fileName,
+            long totalBytes,
+            IProgress<TransferProgress>? progress,
+            TransferPauseGate? pauseGate = null,
+            CancellationToken ct = default)
         {
             _source = source;
             _operation = operation;
             _fileName = fileName;
             _totalBytes = totalBytes;
             _progress = progress;
+            _pauseGate = pauseGate;
+            _ct = ct;
             Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             Headers.ContentLength = totalBytes;
         }
 
-        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => SerializeToStreamAsync(stream, context, _ct);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
         {
+            using var linkedCts = _ct.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _ct)
+                : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            CancellationToken effectiveCt = linkedCts.Token;
+
             byte[] buffer = new byte[128 * 1024];
             long sent = 0;
-            int read;
-            while ((read = await _source.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+            while (true)
             {
-                await stream.WriteAsync(buffer.AsMemory(0, read)).ConfigureAwait(false);
+                if (_pauseGate is not null)
+                {
+                    await _pauseGate.WaitIfPausedAsync(effectiveCt).ConfigureAwait(false);
+                }
+                int read = await _source.ReadAsync(buffer, effectiveCt).ConfigureAwait(false);
+                if (read <= 0) break;
+                await stream.WriteAsync(buffer.AsMemory(0, read), effectiveCt).ConfigureAwait(false);
                 sent += read;
                 _progress?.Report(new TransferProgress
                 {
@@ -643,7 +678,7 @@ public sealed class GolemSyncClient : IDisposable
                     TotalBytes = _totalBytes
                 });
             }
-            await stream.FlushAsync().ConfigureAwait(false);
+            await stream.FlushAsync(effectiveCt).ConfigureAwait(false);
         }
 
         protected override bool TryComputeLength(out long length)

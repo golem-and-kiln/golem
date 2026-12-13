@@ -611,3 +611,51 @@ public static class SyncPathHelper
         return $"{bytes / (1024.0 * 1024.0 * 1024.0):0.00} GB";
     }
 }
+
+public sealed class TransferPauseGate
+{
+    private readonly object _lock = new();
+    private volatile bool _paused;
+    private TaskCompletionSource<bool>? _resumeTcs;
+
+    public bool IsPaused => _paused;
+
+    public void Pause()
+    {
+        lock (_lock)
+        {
+            if (_paused) return;
+            _paused = true;
+            _resumeTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    public void Resume()
+    {
+        TaskCompletionSource<bool>? tcs;
+        lock (_lock)
+        {
+            _paused = false;
+            tcs = _resumeTcs;
+            _resumeTcs = null;
+        }
+        tcs?.TrySetResult(true);
+    }
+
+    public Task WaitIfPausedAsync(CancellationToken ct = default)
+    {
+        Task? waitTask;
+        lock (_lock)
+        {
+            if (!_paused)
+            {
+                return ct.IsCancellationRequested
+                    ? Task.FromCanceled(ct)
+                    : Task.CompletedTask;
+            }
+            _resumeTcs ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            waitTask = _resumeTcs.Task;
+        }
+        return ct.CanBeCanceled ? waitTask.WaitAsync(ct) : waitTask;
+    }
+}

@@ -27,6 +27,7 @@ public sealed class PlaySettings
     public string PairedAuthToken { get; set; } = "";
     public bool WiredLinkEnabled { get; set; }
     public string DeveloperConnectionMode { get; set; } = "wireless";
+    public string UiScaleMode { get; set; } = "auto";
 }
 
 public sealed class ActiveReleasePointer
@@ -491,7 +492,8 @@ public sealed class HandheldStorageManager
         string fileName,
         string? expectedSha256,
         string? gameId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TransferPauseGate? pauseGate = null)
     {
         string safePlatform = SyncPathHelper.SanitizeSegment(string.IsNullOrWhiteSpace(platform) ? "other" : platform.ToLowerInvariant());
         string safeFile = SyncPathHelper.SanitizeSegment(Path.GetFileName(fileName), "rom.bin");
@@ -509,7 +511,7 @@ public sealed class HandheldStorageManager
         {
             await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
             {
-                await body.CopyToAsync(fs, 1024 * 1024, ct).ConfigureAwait(false);
+                await CopyStreamWithPauseAsync(body, fs, 256 * 1024, pauseGate, ct).ConfigureAwait(false);
             }
 
             string actualSha = await SyncPathHelper.ComputeSha256Async(tmpPath, ct).ConfigureAwait(false);
@@ -755,7 +757,10 @@ public sealed class HandheldStorageManager
         return index;
     }
 
-    public async Task<ReleaseManifest> ReceiveReleaseZipAsync(Stream body, CancellationToken ct = default)
+    public async Task<ReleaseManifest> ReceiveReleaseZipAsync(
+        Stream body,
+        CancellationToken ct = default,
+        TransferPauseGate? pauseGate = null)
     {
         Directory.CreateDirectory(ReleasesDir);
         string tmpZip = Path.Combine(ReleasesDir, $".upload_{Guid.NewGuid():N}.zip");
@@ -767,8 +772,10 @@ public sealed class HandheldStorageManager
         {
             await using (var fs = new FileStream(tmpZip, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
             {
-                await body.CopyToAsync(fs, 1024 * 1024, ct).ConfigureAwait(false);
+                await CopyStreamWithPauseAsync(body, fs, 256 * 1024, pauseGate, ct).ConfigureAwait(false);
             }
+
+            if (pauseGate is not null) await pauseGate.WaitIfPausedAsync(ct).ConfigureAwait(false);
 
             tmpExtract = Path.Combine(ReleasesDir, $".unpack_{Guid.NewGuid():N}");
             Directory.CreateDirectory(tmpExtract);
@@ -778,6 +785,7 @@ public sealed class HandheldStorageManager
                 foreach (ZipArchiveEntry entry in zip.Entries)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (pauseGate is not null) await pauseGate.WaitIfPausedAsync(ct).ConfigureAwait(false);
                     if (string.IsNullOrEmpty(entry.Name)) continue;
 
                     if (SyncPathHelper.IsRetailMediaFile(entry.FullName))
@@ -791,7 +799,7 @@ public sealed class HandheldStorageManager
 
                     await using Stream es = entry.Open();
                     await using var outFs = new FileStream(dest, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
-                    await es.CopyToAsync(outFs, ct).ConfigureAwait(false);
+                    await CopyStreamWithPauseAsync(es, outFs, 65536, pauseGate, ct).ConfigureAwait(false);
                 }
             }
 
@@ -964,6 +972,30 @@ public sealed class HandheldStorageManager
             try { if (tmpMerged is not null && Directory.Exists(tmpMerged)) Directory.Delete(tmpMerged, recursive: true); } catch { }
             try { if (backupOldDir is not null && Directory.Exists(backupOldDir)) Directory.Delete(backupOldDir, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CopyStreamWithPauseAsync(
+        Stream source,
+        Stream destination,
+        int bufferSize,
+        TransferPauseGate? pauseGate,
+        CancellationToken ct)
+    {
+        if (pauseGate is null)
+        {
+            await source.CopyToAsync(destination, bufferSize, ct).ConfigureAwait(false);
+            return;
+        }
+
+        byte[] buffer = new byte[bufferSize];
+        while (true)
+        {
+            await pauseGate.WaitIfPausedAsync(ct).ConfigureAwait(false);
+            int read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (read <= 0) break;
+            await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+        }
+        await destination.FlushAsync(ct).ConfigureAwait(false);
     }
 
     private static void LinkOrCopyFile(string srcPath, string destPath, long sizeBytes)

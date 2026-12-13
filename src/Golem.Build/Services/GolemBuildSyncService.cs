@@ -52,6 +52,8 @@ public sealed class GolemBuildSyncService : IDisposable
     private readonly ConcurrentDictionary<string, byte> _handledRequestIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _wiredProbeMissCount = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTime> _lastPairedProbeUtc = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _peerTransferCts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (CancellationTokenSource Cts, TransferPauseGate PauseGate, string PeerKey, string HostIp)> _activeReverseTransfers = new(StringComparer.OrdinalIgnoreCase);
     private List<ResolvedProjectRecord> _projects = [];
     private List<UnifiedGameEntry> _unifiedGames = [];
     private List<CatalogGameItem>? _cachedCatalog;
@@ -244,12 +246,52 @@ public sealed class GolemBuildSyncService : IDisposable
         return _registry.IsValidPairToken(token);
     }
 
+    private CancellationToken GetOrCreatePeerTransferToken(string peerKey)
+    {
+        CancellationTokenSource cts = _peerTransferCts.GetOrAdd(peerKey, _ => new CancellationTokenSource());
+        if (cts.IsCancellationRequested)
+        {
+            var fresh = new CancellationTokenSource();
+            _peerTransferCts[peerKey] = fresh;
+            return fresh.Token;
+        }
+        return cts.Token;
+    }
+
     public void UnlinkPlayDevice(string peerId)
     {
         if (string.IsNullOrWhiteSpace(peerId)) return;
+        PairedPeerRecord? existing = _registry.GetPairedPlayDevice(peerId);
         _registry.RemovePairedPlayDevice(peerId);
         _peerCatalogState.TryRemove(peerId, out _);
-        ActivityLog?.Invoke("Unlinked device");
+        _peerArtSent.TryRemove(peerId, out _);
+
+        int cancelledCount = 0;
+        if (_peerTransferCts.TryRemove(peerId, out CancellationTokenSource? peerCts))
+        {
+            cancelledCount++;
+            try { peerCts.Cancel(); } catch { }
+            try { peerCts.Dispose(); } catch { }
+        }
+
+        string? hostPrefix = !string.IsNullOrWhiteSpace(existing?.LastIp)
+            ? existing.LastIp.Trim()
+            : null;
+
+        foreach (KeyValuePair<string, (CancellationTokenSource Cts, TransferPauseGate PauseGate, string PeerKey, string HostIp)> kv in _activeReverseTransfers)
+        {
+            var info = kv.Value;
+            bool matchPeer = string.Equals(info.PeerKey, peerId, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(hostPrefix) && string.Equals(info.HostIp, hostPrefix, StringComparison.OrdinalIgnoreCase));
+            if (!matchPeer) continue;
+
+            cancelledCount++;
+            try { info.PauseGate.Resume(); } catch { }
+            try { info.Cts.Cancel(); } catch { }
+        }
+
+        cancelledCount += _server.AbortTransfersForClient(existing?.AuthToken, hostPrefix);
+        ActivityLog?.Invoke(cancelledCount > 0 ? "Unlinked device (active transfers severed)" : "Unlinked device");
         PairingChanged?.Invoke();
     }
 
@@ -1245,7 +1287,32 @@ public sealed class GolemBuildSyncService : IDisposable
                     if (string.IsNullOrWhiteSpace(req.RequestId)) continue;
                     if (_handledRequestIds.TryAdd(req.RequestId, 0))
                     {
-                        if (string.Equals(req.Kind, "pair_confirm", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(req.Kind, "pause_transfer", StringComparison.OrdinalIgnoreCase) && isAuthorized)
+                        {
+                            string targetId = (req.FileName ?? "").Trim();
+                            if (!string.IsNullOrEmpty(targetId) && _activeReverseTransfers.TryGetValue(targetId, out var tx))
+                            {
+                                tx.PauseGate.Pause();
+                            }
+                        }
+                        else if (string.Equals(req.Kind, "resume_transfer", StringComparison.OrdinalIgnoreCase) && isAuthorized)
+                        {
+                            string targetId = (req.FileName ?? "").Trim();
+                            if (!string.IsNullOrEmpty(targetId) && _activeReverseTransfers.TryGetValue(targetId, out var tx))
+                            {
+                                tx.PauseGate.Resume();
+                            }
+                        }
+                        else if (string.Equals(req.Kind, "cancel_transfer", StringComparison.OrdinalIgnoreCase) && isAuthorized)
+                        {
+                            string targetId = (req.FileName ?? "").Trim();
+                            if (!string.IsNullOrEmpty(targetId) && _activeReverseTransfers.TryGetValue(targetId, out var tx))
+                            {
+                                try { tx.PauseGate.Resume(); } catch { }
+                                try { tx.Cts.Cancel(); } catch { }
+                            }
+                        }
+                        else if (string.Equals(req.Kind, "pair_confirm", StringComparison.OrdinalIgnoreCase))
                         {
                             _ = Task.Run(async () =>
                             {
@@ -1262,7 +1329,12 @@ public sealed class GolemBuildSyncService : IDisposable
                         }
                         else if (isAuthorized)
                         {
-                            _ = Task.Run(() => HandleHandheldRequestAsync(peer, peerKey, req, peerToken, ct), ct);
+                            CancellationToken peerTokenCt = GetOrCreatePeerTransferToken(peerKey);
+                            _ = Task.Run(async () =>
+                            {
+                                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, peerTokenCt);
+                                await HandleHandheldRequestAsync(peer, peerKey, req, peerToken, linked.Token).ConfigureAwait(false);
+                            }, CancellationToken.None);
                         }
                     }
                 }
@@ -1373,6 +1445,11 @@ public sealed class GolemBuildSyncService : IDisposable
         if (kind == "install_game")
         {
             string? zipPath = null;
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var pauseGate = new TransferPauseGate();
+            _activeReverseTransfers[req.RequestId] = (reqCts, pauseGate, peerKey, peer.HostIp);
+            CancellationToken txCt = reqCts.Token;
+
             using var statusSendLock = new SemaphoreSlim(1, 1);
             double lastSentPct = -1.0;
             long lastSentTicks = 0;
@@ -1380,7 +1457,7 @@ public sealed class GolemBuildSyncService : IDisposable
             async Task SendStatusAsync(string phase, string message, double pct, bool force = false)
             {
                 double clamped = Math.Clamp(pct, 0.0, 100.0);
-                await statusSendLock.WaitAsync(ct).ConfigureAwait(false);
+                await statusSendLock.WaitAsync(txCt).ConfigureAwait(false);
                 try
                 {
                     long nowTicks = Environment.TickCount64;
@@ -1399,7 +1476,7 @@ public sealed class GolemBuildSyncService : IDisposable
                         Phase = phase,
                         Message = message,
                         Percentage = clamped
-                    }, ct, peerToken).ConfigureAwait(false);
+                    }, txCt, peerToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -1419,11 +1496,11 @@ public sealed class GolemBuildSyncService : IDisposable
                     peer.HostIp,
                     peer.HttpPort,
                     req.GameId,
-                    ct,
+                    txCt,
                     peerToken).ConfigureAwait(false);
 
                 (string displayTitle, long bundleBytes, int fileCount, int totalFileCount, int deletedCount, bool isDelta) =
-                    await EstimateRcBundleForDownloadAsync(req.GameId, remoteIndex, ct).ConfigureAwait(false);
+                    await EstimateRcBundleForDownloadAsync(req.GameId, remoteIndex, txCt).ConfigureAwait(false);
                 if (!isDelta)
                 {
                     ActivityLog?.Invoke($"Full transfer for {displayTitle} (delta index unavailable: {indexReason})");
@@ -1442,7 +1519,7 @@ public sealed class GolemBuildSyncService : IDisposable
                         romInfo.Value.Path,
                         romInfo.Value.Platform,
                         req.GameId,
-                        ct: ct,
+                        ct: txCt,
                         authToken: peerToken).ConfigureAwait(false);
                     precomputedRomSha = sha;
                     if (!romExists)
@@ -1460,6 +1537,7 @@ public sealed class GolemBuildSyncService : IDisposable
                         ? $"Prepared {displayTitle} ({SyncPathHelper.FormatBytes(totalMoveBytes)} across {fileCount} files)..."
                         : $"Prepared {displayTitle}...";
                 await SendStatusAsync("working", prepMsg, budget.CheckEnd, force: true).ConfigureAwait(false);
+                await pauseGate.WaitIfPausedAsync(txCt).ConfigureAwait(false);
 
                 if (romInfo is not null && romBytesToSend > 0)
                 {
@@ -1478,12 +1556,14 @@ public sealed class GolemBuildSyncService : IDisposable
                         romInfo.Value.Platform,
                         romProg,
                         req.GameId,
-                        ct,
+                        txCt,
                         peerToken,
                         precomputedSha256: precomputedRomSha,
-                        skipExistsCheck: true).ConfigureAwait(false);
+                        skipExistsCheck: true,
+                        pauseGate: pauseGate).ConfigureAwait(false);
                 }
 
+                await pauseGate.WaitIfPausedAsync(txCt).ConfigureAwait(false);
                 string packLabel = isDelta ? $"Packing delta for {displayTitle}" : $"Packing {displayTitle}";
                 await SendStatusAsync(
                     "working",
@@ -1502,12 +1582,13 @@ public sealed class GolemBuildSyncService : IDisposable
                     PostStatusThrottled(msg, overall, force: p.Percentage >= 99.5);
                 });
 
-                zipPath = await BuildRcZipForDownloadAsync(req.GameId, packProg, ct, remoteIndex).ConfigureAwait(false);
+                zipPath = await BuildRcZipForDownloadAsync(req.GameId, packProg, txCt, remoteIndex).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
                 {
                     throw new InvalidOperationException($"No build bundle found for '{req.GameId}'.");
                 }
 
+                await pauseGate.WaitIfPausedAsync(txCt).ConfigureAwait(false);
                 long zipSizeBytes = new FileInfo(zipPath).Length;
                 string sendLabel = isDelta ? $"Sending delta for {displayTitle}" : $"Sending {displayTitle}";
                 await SendStatusAsync(
@@ -1537,9 +1618,9 @@ public sealed class GolemBuildSyncService : IDisposable
                 ReleaseManifest? pushed;
                 try
                 {
-                    pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, ct, peerToken).ConfigureAwait(false);
+                    pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, txCt, peerToken, pauseGate).ConfigureAwait(false);
                 }
-                catch (HttpRequestException ex) when (isDelta && ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
+                catch (HttpRequestException ex) when (isDelta && !txCt.IsCancellationRequested && ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
                 {
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                     zipPath = null;
@@ -1547,13 +1628,13 @@ public sealed class GolemBuildSyncService : IDisposable
                     packLabel = $"Packing full {displayTitle}";
                     sendLabel = $"Sending full {displayTitle}";
                     await SendStatusAsync("working", $"Delta mismatch — packing full build for {displayTitle}...", budget.PackStart, force: true).ConfigureAwait(false);
-                    zipPath = await BuildRcZipForDownloadAsync(req.GameId, packProg, ct, baseFileIndex: null).ConfigureAwait(false);
+                    zipPath = await BuildRcZipForDownloadAsync(req.GameId, packProg, txCt, baseFileIndex: null).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
                     {
                         throw new InvalidOperationException($"No build bundle found for '{req.GameId}'.");
                     }
                     installMsgSent = false;
-                    pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, ct, peerToken).ConfigureAwait(false);
+                    pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, txCt, peerToken, pauseGate).ConfigureAwait(false);
                 }
                 string sentTitle = GameLibraryService.CleanDisplayTitle(pushed?.GameTitle ?? req.GameId);
                 string sentVer = pushed?.Version ?? "";
@@ -1566,19 +1647,45 @@ public sealed class GolemBuildSyncService : IDisposable
                     100.0,
                     force: true).ConfigureAwait(false);
             }
+            catch (OperationCanceledException)
+            {
+                bool stillPaired = _registry.GetPairedPlayDevice(peer.PeerId) is not null || peer.IsDirectWired;
+                if (stillPaired)
+                {
+                    try
+                    {
+                        using var failNotifyCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                        {
+                            RequestId = req.RequestId,
+                            GameId = req.GameId,
+                            Phase = "failed",
+                            Message = "Download cancelled.",
+                            Percentage = 0
+                        }, failNotifyCts.Token, peerToken).ConfigureAwait(false);
+                    }
+                    catch { }
+                }
+            }
             catch (Exception ex)
             {
-                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                try
                 {
-                    RequestId = req.RequestId,
-                    GameId = req.GameId,
-                    Phase = "failed",
-                    Message = ex.Message,
-                    Percentage = 0
-                }, ct, peerToken).ConfigureAwait(false);
+                    using var failNotifyCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+                    {
+                        RequestId = req.RequestId,
+                        GameId = req.GameId,
+                        Phase = "failed",
+                        Message = ex.Message,
+                        Percentage = 0
+                    }, failNotifyCts.Token, peerToken).ConfigureAwait(false);
+                }
+                catch { }
             }
             finally
             {
+                _activeReverseTransfers.TryRemove(req.RequestId, out _);
                 if (!string.IsNullOrWhiteSpace(zipPath))
                 {
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }

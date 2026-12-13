@@ -346,13 +346,15 @@ public sealed class GitHubCatalogService : IDisposable
         long expectedSize,
         string displayName,
         IProgress<TransferProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TransferPauseGate? pauseGate = null)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, apiAssetUrl);
         req.Headers.Accept.ParseAdd("application/octet-stream");
 
         HttpResponseMessage? initialResp = null;
         HttpResponseMessage? finalResp = null;
+        string tempPath = destPath + ".ghdl_" + Guid.NewGuid().ToString("N")[..8];
         try
         {
             initialResp = await _noRedirectAuthHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -384,38 +386,52 @@ public sealed class GitHubCatalogService : IDisposable
                 if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
 
                 await using Stream src = await finalResp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                await using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true);
-                byte[] buffer = new byte[128 * 1024];
-                long done = 0;
-                int read;
-                while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                await using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 128, useAsync: true))
                 {
-                    await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                    done += read;
-                    progress?.Report(new TransferProgress
+                    byte[] buffer = new byte[128 * 1024];
+                    long done = 0;
+                    while (true)
                     {
-                        Operation = "Downloading Release",
-                        FileName = displayName,
-                        BytesTransferred = done,
-                        TotalBytes = total > 0 ? total : Math.Max(done + 256 * 1024, 4L * 1024 * 1024)
-                    });
-                }
-                if (done > 0)
-                {
-                    progress?.Report(new TransferProgress
+                        if (pauseGate is not null)
+                        {
+                            await pauseGate.WaitIfPausedAsync(ct).ConfigureAwait(false);
+                        }
+                        int read = await src.ReadAsync(buffer, ct).ConfigureAwait(false);
+                        if (read <= 0) break;
+                        await fs.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                        done += read;
+                        progress?.Report(new TransferProgress
+                        {
+                            Operation = "Downloading Release",
+                            FileName = displayName,
+                            BytesTransferred = done,
+                            TotalBytes = total > 0 ? total : Math.Max(done + 256 * 1024, 4L * 1024 * 1024)
+                        });
+                    }
+                    if (done > 0)
                     {
-                        Operation = "Downloading Release",
-                        FileName = displayName,
-                        BytesTransferred = done,
-                        TotalBytes = total > 0 ? total : done
-                    });
+                        progress?.Report(new TransferProgress
+                        {
+                            Operation = "Downloading Release",
+                            FileName = displayName,
+                            BytesTransferred = done,
+                            TotalBytes = total > 0 ? total : done
+                        });
+                    }
+                    await fs.FlushAsync(ct).ConfigureAwait(false);
                 }
-                await fs.FlushAsync(ct).ConfigureAwait(false);
+
+                if (File.Exists(destPath)) File.Delete(destPath);
+                File.Move(tempPath, destPath);
             }
         }
         finally
         {
             initialResp?.Dispose();
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
         }
     }
 
