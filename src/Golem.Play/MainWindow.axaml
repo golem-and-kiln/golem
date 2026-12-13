@@ -928,7 +928,7 @@
                                    FontWeight="SemiBold"
                                    Foreground="#F4F4F5" />
                         <TextBlock x:Name="LinuxDesktopStatusText"
-                                   Text="Adds Golem Play to ~/.local/share/applications for Steam Non-Steam Games and your desktop app menu."
+                                   Text="Adds Golem Play directly to Steam as a Non-Steam game so it appears in Gaming Mode (also registers the desktop entry)."
                                    FontSize="11.5"
                                    Foreground="#94A3B8"
                                    LineHeight="17"
@@ -937,7 +937,7 @@
                       <Button x:Name="RegisterLinuxAppBtn"
                               Grid.Column="1"
                               Classes="secondaryPillBtn"
-                              Content="Register Shortcut"
+                              Content="Add Steam Shortcut"
                               VerticalAlignment="Center"
                               Click="OnRegisterLinuxAppClicked" />
                     </Grid>

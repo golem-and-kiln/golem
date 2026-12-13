@@ -37,7 +37,8 @@ public partial class MainWindow : Window
         AppUpdate,
         GameUpdates,
         Proton,
-        DownloadConfirm
+        DownloadConfirm,
+        SteamShortcutFirstRun
     }
 
     private readonly HandheldStorageManager _storage;
@@ -574,7 +575,28 @@ public partial class MainWindow : Window
 
         if (OperatingSystem.IsLinux())
         {
-            _ = Task.Run(() => LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false));
+            _ = Task.Run(() =>
+            {
+                LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false);
+                if (!_storage.Settings.SteamShortcutPromptHandled && !_runningSelfTest && !_headlessRender && !_shuttingDown)
+                {
+                    if (SteamShortcutService.IsRunningInsideGamingMode() || SteamShortcutService.IsRegisteredInSteam())
+                    {
+                        _storage.Settings.SteamShortcutPromptHandled = true;
+                        _storage.SaveSettings(_storage.Settings);
+                    }
+                    else if (SteamShortcutService.HasSteamInstallation())
+                    {
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!_shuttingDown && !_storage.Settings.SteamShortcutPromptHandled && !UpdatePromptOverlay.IsVisible)
+                            {
+                                ShowSteamShortcutFirstRunModal();
+                            }
+                        });
+                    }
+                }
+            });
             if (IsDevMode && IsWiredMode && IsWiredLinkConfigured)
             {
                 _ = Task.Run(async () =>
@@ -3945,6 +3967,7 @@ public partial class MainWindow : Window
             UpdatePromptSubtitleText.Text = $"{game.GameTitle} is a Windows build and requires Proton to run on Linux/SteamOS.";
             UpdatePromptListText.Text = $"• {latest.DisplayName}\n• Installs to: {_storage.ProtonRuntimesDir}\n• Sacred ROMs, Saves & Controls remain untouched.";
             UpdatePromptInstallBtn.Content = "Download proton-latest";
+            UpdatePromptCancelBtn.Content = "Not Now";
             UpdatePromptOverlay.IsVisible = true;
             UpdatePromptInstallBtn.Focus();
         }
@@ -4889,13 +4912,92 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnRegisterLinuxAppClicked(object? sender, RoutedEventArgs e)
+    private async void OnRegisterLinuxAppClicked(object? sender, RoutedEventArgs e)
+        => await AddSteamShortcutAsync(showResultPopup: true);
+
+    private async Task AddSteamShortcutAsync(bool showResultPopup)
     {
-        var (ok, desktopPath, msg) = LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: true);
-        LinuxDesktopStatusText.Text = ok
-            ? $"Registered: {desktopPath} — restart Steam or open Add a Non-Steam Game to select Golem Play."
-            : msg;
-        SetStatus(msg);
+        if (RegisterLinuxAppBtn is not null)
+        {
+            RegisterLinuxAppBtn.IsEnabled = false;
+            RegisterLinuxAppBtn.Content = "Adding...";
+        }
+
+        if (showResultPopup)
+        {
+            ShowProgressOverlay("Adding Steam Shortcut", "Updating Steam Non-Steam Games library...", 40, showDownloadControls: false);
+        }
+
+        try
+        {
+            SteamShortcutResult result = await Task.Run(() => SteamShortcutService.AddGolemPlayToSteamAsync());
+            if (showResultPopup)
+            {
+                HideProgressOverlay();
+            }
+
+            if (LinuxDesktopStatusText is not null)
+            {
+                LinuxDesktopStatusText.Text = result.Message;
+            }
+            SetStatus(result.Message);
+
+            if (result.Success)
+            {
+                _storage.Settings.SteamShortcutPromptHandled = true;
+                _storage.SaveSettings(_storage.Settings);
+            }
+
+            if (showResultPopup)
+            {
+                ShowPopupModal(
+                    result.Success ? "STEAM SHORTCUT" : "SHORTCUT ERROR",
+                    result.Success ? "Steam Shortcut Ready" : "Could Not Add Steam Shortcut",
+                    result.Message,
+                    isError: !result.Success);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (showResultPopup)
+            {
+                HideProgressOverlay();
+                ShowPopupModal("SHORTCUT ERROR", "Could Not Add Steam Shortcut", ex.Message, isError: true);
+            }
+            if (LinuxDesktopStatusText is not null)
+            {
+                LinuxDesktopStatusText.Text = $"Add Steam Shortcut failed: {ex.Message}";
+            }
+            SetStatus($"Add Steam Shortcut failed: {ex.Message}");
+        }
+        finally
+        {
+            if (RegisterLinuxAppBtn is not null)
+            {
+                RegisterLinuxAppBtn.IsEnabled = true;
+                RegisterLinuxAppBtn.Content = "Add Steam Shortcut";
+            }
+        }
+    }
+
+    private void ShowSteamShortcutFirstRunModal()
+    {
+        _pendingProtonPromptOption = null;
+        _pendingLaunchAfterProtonPrompt = null;
+        _pendingDownloadConfirmItem = null;
+        _activePromptKind = PendingUpdatePromptKind.SteamShortcutFirstRun;
+
+        UpdatePromptBadgeText.Text = "STEAM SHORTCUT";
+        UpdatePromptTitleText.Text = "Do you want to add as non-steam game?";
+        UpdatePromptSubtitleText.Text = "Add Golem Play to your Steam Library so you can launch it directly from SteamOS Gaming Mode.";
+        UpdatePromptListText.Text =
+            "• Adds Golem Play and its cover artwork directly to Steam Non-Steam Games.\n" +
+            "• In Desktop Mode, Steam may briefly restart in the background so Gaming Mode picks up the new shortcut.\n" +
+            "• Note: If you choose No, you can still add it anytime later from Settings → General → Add Steam Shortcut.";
+        UpdatePromptInstallBtn.Content = "Yes, Add Shortcut";
+        UpdatePromptCancelBtn.Content = "No";
+        UpdatePromptOverlay.IsVisible = true;
+        UpdatePromptInstallBtn.Focus();
     }
 
     private void LoadProtonSettingsUi()
@@ -6080,6 +6182,14 @@ public partial class MainWindow : Window
         PendingUpdatePromptKind kind = _activePromptKind;
         _activePromptKind = PendingUpdatePromptKind.None;
 
+        if (kind == PendingUpdatePromptKind.SteamShortcutFirstRun)
+        {
+            _storage.Settings.SteamShortcutPromptHandled = true;
+            _storage.SaveSettings(_storage.Settings);
+            await AddSteamShortcutAsync(showResultPopup: true);
+            return;
+        }
+
         if (kind == PendingUpdatePromptKind.DownloadConfirm)
         {
             CatalogGameItem? dlItem = _pendingDownloadConfirmItem;
@@ -6119,6 +6229,14 @@ public partial class MainWindow : Window
         UpdatePromptOverlay.IsVisible = false;
         PendingUpdatePromptKind kind = _activePromptKind;
         _activePromptKind = PendingUpdatePromptKind.None;
+
+        if (kind == PendingUpdatePromptKind.SteamShortcutFirstRun)
+        {
+            _storage.Settings.SteamShortcutPromptHandled = true;
+            _storage.SaveSettings(_storage.Settings);
+            SetStatus("Skipped Steam shortcut. Note: You can still add it later in Settings → General → Add Steam Shortcut.");
+            return;
+        }
 
         if (kind == PendingUpdatePromptKind.DownloadConfirm)
         {
@@ -6165,6 +6283,7 @@ public partial class MainWindow : Window
         UpdatePromptTitleText.Text = $"Are you sure you want to download {item.DisplayTitle}?";
         UpdatePromptSubtitleText.Text = $"{platLabel} • {verDisp}";
         UpdatePromptInstallBtn.Content = "Download";
+        UpdatePromptCancelBtn.Content = "Cancel";
         UpdatePromptListText.Text = $"Source: {sourceLabel}{sizeText}\n{romNote}";
         UpdatePromptOverlay.IsVisible = true;
         UpdatePromptInstallBtn.Focus();
@@ -6663,18 +6782,23 @@ public partial class MainWindow : Window
         string installBtnText,
         List<string> summaryLines)
     {
-        _pendingProtonPromptOption = null;
-        _pendingLaunchAfterProtonPrompt = null;
-        _activePromptKind = kind;
         _bannerUpdateKind = kind;
+        bool keepFirstRunPrompt = _activePromptKind == PendingUpdatePromptKind.SteamShortcutFirstRun && UpdatePromptOverlay.IsVisible;
+        if (!keepFirstRunPrompt)
+        {
+            _pendingProtonPromptOption = null;
+            _pendingLaunchAfterProtonPrompt = null;
+            _activePromptKind = kind;
 
-        UpdatePromptBadgeText.Text = "UPDATE AVAILABLE";
-        UpdatePromptTitleText.Text = title;
-        UpdatePromptSubtitleText.Text = subtitle;
-        UpdatePromptInstallBtn.Content = installBtnText;
-        UpdatePromptListText.Text = string.Join("\n", summaryLines);
-        UpdatePromptOverlay.IsVisible = true;
-        UpdatePromptInstallBtn.Focus();
+            UpdatePromptBadgeText.Text = "UPDATE AVAILABLE";
+            UpdatePromptTitleText.Text = title;
+            UpdatePromptSubtitleText.Text = subtitle;
+            UpdatePromptInstallBtn.Content = installBtnText;
+            UpdatePromptCancelBtn.Content = "Not Now";
+            UpdatePromptListText.Text = string.Join("\n", summaryLines);
+            UpdatePromptOverlay.IsVisible = true;
+            UpdatePromptInstallBtn.Focus();
+        }
 
         CancelPostUpdateBannerAutoDismiss();
         ResetUpdateBannerAnimationState();
@@ -7539,6 +7663,7 @@ public partial class MainWindow : Window
             string savedPairedPeer = _storage.Settings.PairedBuildPeerId;
             string savedConnMode = _storage.Settings.DeveloperConnectionMode;
             bool savedWiredEnabled = _storage.Settings.WiredLinkEnabled;
+            bool savedPromptHandled = _storage.Settings.SteamShortcutPromptHandled;
             bool savedDevMode = _storage.Settings.DeveloperMode;
             try
             {
@@ -8057,9 +8182,85 @@ public partial class MainWindow : Window
                 ClearActiveDownloadState();
                 HideProgressOverlay();
                 Console.WriteLine("[self-test] Download confirmation prompt + single-click Pause/Resume/Cancel UI (OK)");
+
+                // 9. Add Steam Shortcut button text, shortcuts.vdf binary round-trip, and first-run popup
+                Assert(Equals(RegisterLinuxAppBtn.Content, "Add Steam Shortcut"),
+                    $"Settings Steam button must be 'Add Steam Shortcut', got '{RegisterLinuxAppBtn.Content}'");
+
+                string tempSteamRoot = Path.Combine(Path.GetTempPath(), $"golem_vdf_test_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(tempSteamRoot);
+                try
+                {
+                    string vdfPath = Path.Combine(tempSteamRoot, "shortcuts.vdf");
+                    string iconFile = Path.Combine(tempSteamRoot, "golem-play.png");
+                    File.WriteAllBytes(iconFile, [0x89, 0x50, 0x4E, 0x47]);
+
+                    // Create a realistic existing Non-Steam shortcut first to ensure we preserve existing games + tags
+                    var initialOtherEntry = new SteamShortcutService.VdfMap();
+                    initialOtherEntry.Set("appid", SteamShortcutService.VdfNode.FromInt32(unchecked((int)0x81234567u)));
+                    initialOtherEntry.Set("AppName", SteamShortcutService.VdfNode.FromString("Existing Game"));
+                    initialOtherEntry.Set("Exe", SteamShortcutService.VdfNode.FromString("\"/home/deck/existing.sh\""));
+                    initialOtherEntry.Set("StartDir", SteamShortcutService.VdfNode.FromString("\"/home/deck\""));
+                    var otherTags = new SteamShortcutService.VdfMap();
+                    otherTags.Set("0", SteamShortcutService.VdfNode.FromString("favorite"));
+                    initialOtherEntry.Set("tags", SteamShortcutService.VdfNode.FromMap(otherTags));
+                    var initialShortcuts = new SteamShortcutService.VdfMap();
+                    initialShortcuts.Set("0", SteamShortcutService.VdfNode.FromMap(initialOtherEntry));
+                    var initialRoot = new SteamShortcutService.VdfMap();
+                    initialRoot.Set("shortcuts", SteamShortcutService.VdfNode.FromMap(initialShortcuts));
+                    File.WriteAllBytes(vdfPath, SteamShortcutService.SerializeVdfRoot(initialRoot));
+
+                    var firstInsert = SteamShortcutService.UpsertShortcutInVdfFile(
+                        vdfPath,
+                        SteamShortcutService.ShortcutAppName,
+                        "/home/deck/GolemPlayApp/launch_golem_play.sh",
+                        "/home/deck/GolemPlayApp",
+                        iconFile);
+                    Assert(!firstInsert.AlreadyExisted && firstInsert.TotalShortcuts == 2 && (firstInsert.AppId & 0x80000000u) != 0,
+                        $"Expected new shortcut insert at index 2 with valid high-bit appid, got existed={firstInsert.AlreadyExisted} count={firstInsert.TotalShortcuts}");
+
+                    var secondInsert = SteamShortcutService.UpsertShortcutInVdfFile(
+                        vdfPath,
+                        SteamShortcutService.ShortcutAppName,
+                        "/home/deck/GolemPlayApp/launch_golem_play.sh",
+                        "/home/deck/GolemPlayApp",
+                        iconFile);
+                    Assert(secondInsert.AlreadyExisted && secondInsert.TotalShortcuts == 2 && secondInsert.AppId == firstInsert.AppId,
+                        "Re-running UpsertShortcutInVdfFile must update in place without duplicating entries");
+
+                    SteamShortcutService.VdfMap parsedBack = SteamShortcutService.ParseShortcutsFile(vdfPath);
+                    Assert(parsedBack.TryGetMap("shortcuts", out var parsedMap) && parsedMap is not null && parsedMap.Count == 2,
+                        "shortcuts.vdf round-trip must preserve 2 shortcut entries");
+                    Assert(parsedMap!.TryGetMap("0", out var preservedEntry) && preservedEntry?.GetString("AppName") == "Existing Game"
+                        && preservedEntry.TryGetMap("tags", out var preservedTags) && preservedTags?.GetString("0") == "favorite",
+                        "Existing Non-Steam shortcut and its tags must remain intact");
+                    Assert(parsedMap.TryGetMap("1", out var golemEntry) && golemEntry?.GetString("AppName") == "Golem Play"
+                        && golemEntry.GetString("Exe") == "\"/home/deck/GolemPlayApp/launch_golem_play.sh\"",
+                        "Inserted Golem Play shortcut must serialize AppName and quoted Exe cleanly");
+                    string expectedGrid = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}p.png");
+                    Assert(File.Exists(expectedGrid), "Grid portrait artwork must be populated for Gaming Mode");
+                }
+                finally
+                {
+                    try { Directory.Delete(tempSteamRoot, recursive: true); } catch { }
+                }
+
+                _storage.Settings.SteamShortcutPromptHandled = false;
+                ShowSteamShortcutFirstRunModal();
+                Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "STEAM SHORTCUT",
+                    "First-run Steam shortcut modal must open with STEAM SHORTCUT badge");
+                Assert(Equals(UpdatePromptInstallBtn.Content, "Yes, Add Shortcut") && Equals(UpdatePromptCancelBtn.Content, "No"),
+                    "First-run modal must show Yes/No buttons");
+                Assert(UpdatePromptListText.Text!.Contains("Settings", StringComparison.OrdinalIgnoreCase),
+                    "First-run modal must note that choosing No still allows adding from Settings");
+                OnPromptCancelClicked(this, new RoutedEventArgs());
+                Assert(!UpdatePromptOverlay.IsVisible && _storage.Settings.SteamShortcutPromptHandled,
+                    "Declining first-run Steam shortcut prompt must dismiss modal and persist handled flag");
+                Console.WriteLine("[self-test] Add Steam Shortcut button, binary shortcuts.vdf round-trip & first-run popup (OK)");
             }
             finally
             {
+                _storage.Settings.SteamShortcutPromptHandled = savedPromptHandled;
                 _storage.Settings.PairedBuildPeerId = savedPairedPeer;
                 _storage.Settings.DeveloperConnectionMode = savedConnMode;
                 _storage.Settings.WiredLinkEnabled = savedWiredEnabled;

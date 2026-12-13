@@ -28,6 +28,7 @@ public sealed class PlaySettings
     public bool WiredLinkEnabled { get; set; }
     public string DeveloperConnectionMode { get; set; } = "wireless";
     public string UiScaleMode { get; set; } = "auto";
+    public bool SteamShortcutPromptHandled { get; set; }
 }
 
 public sealed class ActiveReleasePointer
