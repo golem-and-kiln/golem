@@ -4203,6 +4203,9 @@ public partial class MainWindow : Window
         }
     }
 
+    internal static bool ShouldHideLauncherWindowOnGameLaunch(bool isLinux, bool isGamingMode)
+        => false;
+
     private async Task LaunchSelectedAsync(bool forceProton)
     {
         if (_launching || _downloadingProton || _selectedGame is null || _launcher is null) return;
@@ -4233,20 +4236,28 @@ public partial class MainWindow : Window
         WindowState prevWindowState = WindowState;
         bool hidForGame = false;
         bool windowRestored = false;
+        nint golemXid = 0;
+        CancellationTokenSource? focusHandoffCts = null;
 
         void RestoreLauncherWindow()
         {
             if (windowRestored || _headlessRender || _runningSelfTest) return;
             windowRestored = true;
+            try { focusHandoffCts?.Cancel(); } catch { }
             try
             {
                 if (hidForGame)
                 {
                     Show();
                 }
-                WindowState = (OperatingSystem.IsLinux() && SteamShortcutService.IsRunningInsideGamingMode())
+                bool isLinuxGamingMode = OperatingSystem.IsLinux() && SteamShortcutService.IsRunningInsideGamingMode();
+                WindowState = isLinuxGamingMode
                     ? WindowState.FullScreen
                     : (prevWindowState == WindowState.Minimized ? WindowState.Normal : prevWindowState);
+                if (isLinuxGamingMode)
+                {
+                    LinuxX11WindowHelper.RaiseAndFocusWindow(golemXid);
+                }
                 Activate();
                 Focus();
                 Dispatcher.UIThread.Post(() =>
@@ -4264,10 +4275,29 @@ public partial class MainWindow : Window
         {
             if (!_headlessRender && !_runningSelfTest)
             {
-                if (OperatingSystem.IsLinux() && SteamShortcutService.IsRunningInsideGamingMode())
+                bool isLinuxGamingMode = OperatingSystem.IsLinux() && SteamShortcutService.IsRunningInsideGamingMode();
+                if (isLinuxGamingMode)
                 {
-                    Hide();
-                    hidForGame = true;
+                    if (ShouldHideLauncherWindowOnGameLaunch(isLinux: true, isGamingMode: true))
+                    {
+                        Hide();
+                        hidForGame = true;
+                    }
+                    else
+                    {
+                        golemXid = LinuxX11WindowHelper.TryGetX11WindowId(this);
+                        HashSet<nint> preLaunchX11Windows = LinuxX11WindowHelper.SnapshotMappedTopLevelWindows(golemXid);
+                        if (WindowState == WindowState.FullScreen)
+                        {
+                            WindowState = WindowState.Normal;
+                        }
+                        LinuxX11WindowHelper.LowerWindow(golemXid);
+                        focusHandoffCts = new CancellationTokenSource();
+                        _ = LinuxX11WindowHelper.HandOffFocusToNewGameWindowAsync(
+                            golemXid,
+                            preLaunchX11Windows,
+                            focusHandoffCts.Token);
+                    }
                     await Task.Delay(80);
                 }
                 else if (WindowState != WindowState.Minimized)
@@ -4378,6 +4408,7 @@ public partial class MainWindow : Window
         finally
         {
             RestoreLauncherWindow();
+            try { focusHandoffCts?.Dispose(); } catch { }
             _launching = false;
             PlayPrimaryBtn.Content = prevPlayText;
             PlayPrimaryBtn.IsEnabled = true;
@@ -10401,6 +10432,39 @@ public partial class MainWindow : Window
                 ClearGamepadVisualHighlight();
                 _savedPageFocus.Clear();
                 Console.WriteLine("[self-test] 1024x640 right-edge fit, modal focus ring isolation & update downgrade guard (OK)");
+
+                // 18. SteamOS Gaming Mode window-switcher preservation & X11 focus handoff selection
+                Assert(!ShouldHideLauncherWindowOnGameLaunch(isLinux: true, isGamingMode: true),
+                    "Golem Play must remain mapped in Gaming Mode so both Golem Play and the game appear in SteamOS window switcher");
+
+                var preLaunchSet = new HashSet<nint> { (nint)0x2001 };
+                nint selectedGameWin = LinuxX11WindowHelper.SelectNewGameWindow(
+                    new (nint, int, int, bool)[]
+                    {
+                        ((nint)0x1001, 1920, 1200, true),  // Golem Play itself (must ignore)
+                        ((nint)0x2001, 1920, 1200, true),  // Pre-existing window (must ignore)
+                        ((nint)0x3001, 1, 1, true),        // Tiny 1x1 helper window (must ignore)
+                        ((nint)0x3002, 1280, 720, false),  // Unmapped Wine staging window (must ignore)
+                        ((nint)0x4001, 640, 480, true),    // Smaller new splash window
+                        ((nint)0x4002, 1920, 1080, true)   // Largest newly mapped game window
+                    },
+                    golemWindowId: (nint)0x1001,
+                    preLaunchWindows: preLaunchSet);
+                Assert(selectedGameWin == (nint)0x4002,
+                    $"Expected largest newly mapped game window 0x4002, got 0x{selectedGameWin:X}");
+
+                nint noneWhenOnlyBackground = LinuxX11WindowHelper.SelectNewGameWindow(
+                    new (nint, int, int, bool)[]
+                    {
+                        ((nint)0x1001, 1920, 1200, true),
+                        ((nint)0x2001, 1920, 1200, true),
+                        ((nint)0x3001, 32, 32, true)
+                    },
+                    golemWindowId: (nint)0x1001,
+                    preLaunchWindows: preLaunchSet);
+                Assert(noneWhenOnlyBackground == 0,
+                    $"Expected 0 when no new game window is mapped yet, got 0x{noneWhenOnlyBackground:X}");
+                Console.WriteLine("[self-test] SteamOS Gaming Mode window-switcher mapping & X11 focus handoff (OK)");
             }
             finally
             {
