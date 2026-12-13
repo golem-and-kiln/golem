@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Version = "",
     [string]$Tag = "golem-v0.1.0-beta",
     [string]$BridgeTag = "golem-play-v0.1.0-beta",
@@ -30,7 +30,8 @@ if ([string]::IsNullOrWhiteSpace($Notes)) {
 $LinuxAssetsDir = Join-Path $Root "src\Golem\LinuxAssets"
 $IconPng = Join-Path $Root "src\Assets\golem-icon.png"
 $LicenseFile = Join-Path $Root "LICENSE"
-$ExportsDir = Join-Path $Root "exports"
+$SharedReleasesDir = Join-Path (Split-Path -Parent $Root) "Shared\Releases"
+$ExportsDir = if (Test-Path -LiteralPath (Split-Path -Parent $SharedReleasesDir)) { $SharedReleasesDir } else { Join-Path $Root "exports" }
 $LinuxExportDir = Join-Path $ExportsDir "Golem-linux-x64"
 $WinExportDir = Join-Path $ExportsDir "Golem-win-x64"
 

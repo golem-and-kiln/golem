@@ -9,3 +9,5 @@ GolemPlayData/
 userdata/
 **/__pycache__/
 *.pyc
+/Golem.exe
+/golem.ico
