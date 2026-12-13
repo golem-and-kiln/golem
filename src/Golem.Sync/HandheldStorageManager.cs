@@ -890,6 +890,11 @@ public sealed class HandheldStorageManager
                         }
                         if (new FileInfo(baseFile).Length != entry.SizeBytes)
                         {
+                            if (IsMutableConfigPath(entry.Path, entry.SizeBytes))
+                            {
+                                File.Copy(baseFile, mergedDest, overwrite: true);
+                                continue;
+                            }
                             throw new InvalidDataException($"Delta base file size mismatch for '{entry.Path}' in '{manifest.GameId}'.");
                         }
                         LinkOrCopyFile(baseFile, mergedDest, entry.SizeBytes);
@@ -976,6 +981,15 @@ public sealed class HandheldStorageManager
             try { if (tmpMerged is not null && Directory.Exists(tmpMerged)) Directory.Delete(tmpMerged, recursive: true); } catch { }
             try { if (backupOldDir is not null && Directory.Exists(backupOldDir)) Directory.Delete(backupOldDir, recursive: true); } catch { }
         }
+    }
+
+    private static bool IsMutableConfigPath(string relPath, long sizeBytes)
+    {
+        if (sizeBytes >= HardLinkMinBytes) return false;
+        string ext = Path.GetExtension(relPath);
+        return ext.Equals(".cfg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".ini", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".conf", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task CopyStreamWithPauseAsync(

@@ -41,6 +41,7 @@
 
 ### PC Engines & Scripting VMs (`pc`)
 - [`000_DEWEY_TAXONOMY_AND_BLUEPRINT.md`](extras/codex/pc/000_catalog/000_DEWEY_TAXONOMY_AND_BLUEPRINT.md) — PC codex catalog (`110`–`130` era foundations, `210` Lua 4.0, `310` CryEngine 1, `320` Argon, `340` KF4)
+- [`140_WINDOWS_PC_PORTS_ON_PROTON_AND_GAMESCOPE.md`](extras/codex/pc/100_era_foundations/140_windows_pc_ports_on_proton_and_gamescope.md) — **Zero-Windows-Compromise Proton/Gamescope Standard:** pre-launch display adaptation (fixing both `480p` first-launch defaults & oversized desktop configs, incl. `systemcfgoverride.cfg` + handheld landscape normalization), bundled Windows DXVK isolation, `!IsRunningUnderWine()` guards, and SteamOS `port.log` triage
 
 ---
 

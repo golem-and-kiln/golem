@@ -104,6 +104,12 @@ A folder isn't truly portable if launching on a fresh PC demands host installers
 - **Replace Legacy OS Codec Registrations:** Transcode Indeo 4/5 (`IV41` / `ir50_32.dll`) or OggDS (`OggDS0995.exe`) cutscenes to native Windows streams (`WMV9` / `ASF`, as done in Kabus 22) or in-engine playback so nothing ever needs registering in `System32`.
 - **Bypass Optical Drive / CD Checks:** Redirect `%c:\music\bgm??.wav` or CD-ROM asset probes to local paths inside `<GameRoot>\music\` (as done in Midgard's 30-byte `0x4574A` fix).
 
+### Proton / SteamOS Handheld Launch & First-Launch Display Portability
+Keep one unified Windows build (zero Linux forks, zero lost Windows features) while avoiding classic handheld Proton traps:
+- **Auto-Adapt Display Configs Pre-Launch in `Golem.Play`:** Both legacy `640x480`/`800x600` first-launch defaults and oversized desktop `2560x1440` borderless configs can break or hang DX9 `CreateDevice()` on `1920x1200`/`1280x800` Gamescope screens before mod code even runs. `Golem.Play` adapts engine configs (`system.cfg` **and** `systemcfgoverride.cfg`, etc.) to fullscreen + landscape handheld resolution pre-launch, and `HandheldStorageManager` marks `< 64 KB` `.cfg`/`.ini`/`.conf` files mutable for delta updates.
+- **Isolate Bundled Windows DXVK Under Proton:** Temporarily move bundled Windows DXVK DLLs (`d3d9.dll`, `dxgi.dll`, etc.) aside (`*.win_dxvk_disabled`) so Proton uses its own Gamescope-tuned DXVK while still forwarding `DXVK_CONFIG_FILE`.
+- **Gate Windows-Only DWM/Driver Hacks Behind `!IsRunningUnderWine()`:** Check `GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr` before running `DllMain` D3D9Ex hooks, Win32 borderless `SetWindowLong`/`SWP_FRAMECHANGED` polling, or pre-message-loop `ChangeResolution()` calls. See [`agent_docs/extras/codex/pc/100_era_foundations/140_windows_pc_ports_on_proton_and_gamescope.md`](../agent_docs/extras/codex/pc/100_era_foundations/140_windows_pc_ports_on_proton_and_gamescope.md) for full details and log triage.
+
 ---
 
 ## 5. Workspace Reference Matrix

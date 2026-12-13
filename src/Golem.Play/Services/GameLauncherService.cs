@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Golem.Sync;
 
 namespace Golem.Play.Services;
@@ -379,6 +380,15 @@ public sealed class GameLauncherService
         if (useProton)
         {
             DisableBundledWindowsDxvkForProton(exeDir, line => AppendLogLine(logPath, line));
+            (int Width, int Height)? detectedDisplay = DetectLinuxDisplayResolution();
+            string detectedDisplayLabel = detectedDisplay is { } dd ? $"{dd.Width}x{dd.Height}" : "<unknown>";
+            AppendLogLine(logPath, $"[Proton] Detected Linux display resolution: {detectedDisplayLabel}");
+            diagSb.AppendLine($"DetectedLinuxDisplay: {detectedDisplayLabel}");
+            PrepareProtonCryEngineDisplayConfigs(
+                game.ActiveReleaseDir,
+                exeDir,
+                detectedDisplay,
+                line => AppendLogLine(logPath, line));
             string candSummary = string.Join(", ", protonCandidates.Select(c => c.IsKnownBroken ? $"{c.Name}(known-broken)" : c.Name));
             AppendLogLine(logPath, $"[ProtonCandidates] {candSummary}");
             diagSb.AppendLine($"ProtonCandidates: {candSummary}");
@@ -1303,5 +1313,284 @@ public sealed class GameLauncherService
             Buffer.BlockCopy(buffer, total - overlap, buffer, 0, overlap);
             carry = overlap;
         }
+    }
+
+    internal static bool IsHandheldGamescopeSession()
+    {
+        return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GAMESCOPE_WAYLAND_DISPLAY"))
+            || string.Equals(Environment.GetEnvironmentVariable("SteamDeck"), "1", StringComparison.Ordinal);
+    }
+
+    internal static (int Width, int Height) NormalizeHandheldDisplayResolution(
+        int width,
+        int height,
+        bool isHandheldGamescope)
+    {
+        if (isHandheldGamescope && width > 0 && height > 0 && width < height)
+        {
+            return (height, width);
+        }
+        return (width, height);
+    }
+
+    internal static (int Width, int Height)? DetectLinuxDisplayResolution()
+    {
+        if (!OperatingSystem.IsLinux()) return null;
+
+        bool handheldGamescope = IsHandheldGamescopeSession();
+
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "xrandr",
+                    Arguments = "--current",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            if (proc.Start())
+            {
+                string output = proc.StandardOutput.ReadToEnd();
+                if (proc.WaitForExit(2000) && !string.IsNullOrWhiteSpace(output))
+                {
+                    Match activeMode = Regex.Match(output, @"\b(\d{3,5})x(\d{3,5})\b[^\r\n]*\*");
+                    if (activeMode.Success
+                        && int.TryParse(activeMode.Groups[1].Value, out int aw)
+                        && int.TryParse(activeMode.Groups[2].Value, out int ah)
+                        && aw is >= 640 and <= 7680
+                        && ah is >= 480 and <= 4320)
+                    {
+                        return NormalizeHandheldDisplayResolution(aw, ah, handheldGamescope);
+                    }
+
+                    Match curScreen = Regex.Match(output, @"current\s+(\d{3,5})\s*x\s*(\d{3,5})", RegexOptions.IgnoreCase);
+                    if (curScreen.Success
+                        && int.TryParse(curScreen.Groups[1].Value, out int cw)
+                        && int.TryParse(curScreen.Groups[2].Value, out int ch)
+                        && cw is >= 640 and <= 7680
+                        && ch is >= 480 and <= 4320)
+                    {
+                        return NormalizeHandheldDisplayResolution(cw, ch, handheldGamescope);
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            using var proc = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = "xdpyinfo",
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                }
+            };
+            if (proc.Start())
+            {
+                string output = proc.StandardOutput.ReadToEnd();
+                if (proc.WaitForExit(2000) && !string.IsNullOrWhiteSpace(output))
+                {
+                    Match dim = Regex.Match(output, @"dimensions:\s*(\d{3,5})x(\d{3,5})\s+pixels", RegexOptions.IgnoreCase);
+                    if (dim.Success
+                        && int.TryParse(dim.Groups[1].Value, out int xw)
+                        && int.TryParse(dim.Groups[2].Value, out int xh)
+                        && xw is >= 640 and <= 7680
+                        && xh is >= 480 and <= 4320)
+                    {
+                        return NormalizeHandheldDisplayResolution(xw, xh, handheldGamescope);
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            if (Directory.Exists("/sys/class/drm"))
+            {
+                (int Width, int Height)? fallbackMode = null;
+                foreach (string modesFile in Directory.EnumerateFiles("/sys/class/drm", "modes", SearchOption.AllDirectories))
+                {
+                    string? connectorDir = Path.GetDirectoryName(modesFile);
+                    bool isConnected = false;
+                    if (!string.IsNullOrWhiteSpace(connectorDir))
+                    {
+                        string statusFile = Path.Combine(connectorDir, "status");
+                        if (File.Exists(statusFile))
+                        {
+                            string statusText = File.ReadAllText(statusFile).Trim();
+                            if (!string.Equals(statusText, "connected", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+                            isConnected = true;
+                        }
+                    }
+
+                    foreach (string line in File.ReadLines(modesFile))
+                    {
+                        Match m = Regex.Match(line.Trim(), @"^(\d{3,5})x(\d{3,5})$");
+                        if (m.Success
+                            && int.TryParse(m.Groups[1].Value, out int mw)
+                            && int.TryParse(m.Groups[2].Value, out int mh)
+                            && mw is >= 640 and <= 7680
+                            && mh is >= 480 and <= 4320)
+                        {
+                            (int Width, int Height) normalized = NormalizeHandheldDisplayResolution(mw, mh, handheldGamescope);
+                            if (isConnected)
+                            {
+                                return normalized;
+                            }
+                            fallbackMode ??= normalized;
+                            break;
+                        }
+                    }
+                }
+
+                if (fallbackMode is not null)
+                {
+                    return fallbackMode;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    internal static int PrepareProtonCryEngineDisplayConfigs(
+        string releaseDir,
+        string exeDir,
+        (int Width, int Height)? displayRes,
+        Action<string>? log = null)
+    {
+        var roots = new List<string>();
+        foreach (string? cand in new[]
+        {
+            Directory.GetParent(exeDir)?.FullName,
+            exeDir,
+            Path.Combine(releaseDir, "win-x64"),
+            releaseDir
+        })
+        {
+            if (string.IsNullOrWhiteSpace(cand)) continue;
+            try
+            {
+                string full = Path.GetFullPath(cand);
+                if (Directory.Exists(full) && !roots.Contains(full, StringComparer.OrdinalIgnoreCase))
+                {
+                    roots.Add(full);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        var cfgPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string root in roots)
+        {
+            string[] candidates =
+            [
+                Path.Combine(root, "system.cfg"),
+                Path.Combine(root, "systemcfgoverride.cfg"),
+                Path.Combine(root, "Profiles", "system.cfg"),
+                Path.Combine(root, "Profiles", "player", "default_system.cfg"),
+                Path.Combine(root, "User Data", "Configs", "system.cfg")
+            ];
+            foreach (string c in candidates)
+            {
+                if (File.Exists(c))
+                {
+                    try { cfgPaths.Add(Path.GetFullPath(c)); } catch { }
+                }
+            }
+        }
+
+        var patchedNames = new List<string>();
+        foreach (string cfgPath in cfgPaths)
+        {
+            if (PatchCryEngineSystemCfgForProton(cfgPath, displayRes))
+            {
+                patchedNames.Add(Path.GetFileName(cfgPath));
+            }
+        }
+
+        if (patchedNames.Count > 0)
+        {
+            string resLabel = displayRes is { Width: > 0, Height: > 0 }
+                ? $"{displayRes.Value.Width}x{displayRes.Value.Height}"
+                : "existing";
+            log?.Invoke($"[Proton] Prepared CryEngine fullscreen display config ({patchedNames.Count} file(s): {string.Join(", ", patchedNames)}, target={resLabel}, r_Fullscreen=1, r_VSync=1).");
+        }
+
+        return patchedNames.Count;
+    }
+
+    internal static bool PatchCryEngineSystemCfgForProton(string cfgPath, (int Width, int Height)? displayRes)
+    {
+        try
+        {
+            if (!File.Exists(cfgPath)) return false;
+            string original = File.ReadAllText(cfgPath);
+            if (!original.Contains("r_Fullscreen", StringComparison.OrdinalIgnoreCase)
+                || !original.Contains("r_Driver", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+            string updated = UpsertCfgStringVar(original, "r_Fullscreen", "1", newline);
+            updated = UpsertCfgStringVar(updated, "r_VSync", "1", newline);
+            if (displayRes is { Width: > 0, Height: > 0 })
+            {
+                updated = UpsertCfgStringVar(updated, "r_Width", displayRes.Value.Width.ToString(), newline);
+                updated = UpsertCfgStringVar(updated, "r_Height", displayRes.Value.Height.ToString(), newline);
+            }
+
+            if (string.Equals(original, updated, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            File.WriteAllText(cfgPath, updated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string UpsertCfgStringVar(string content, string key, string value, string newline)
+    {
+        string replacement = $"{key} = \"{value}\"";
+        var rx = new Regex($@"(?im)^[ \t]*{Regex.Escape(key)}[ \t]*=[ \t]*""?[^""\r\n]*""?[ \t]*(?=\r?$)");
+        if (rx.IsMatch(content))
+        {
+            return rx.Replace(content, _ => replacement, count: 1);
+        }
+
+        if (content.Length > 0 && !content.EndsWith('\n'))
+        {
+            return $"{content}{newline}{replacement}{newline}";
+        }
+        return $"{content}{replacement}{newline}";
     }
 }

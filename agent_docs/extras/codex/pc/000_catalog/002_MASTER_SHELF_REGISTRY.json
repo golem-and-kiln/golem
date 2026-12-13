@@ -26,7 +26,8 @@
       "files": [
         "100_era_foundations/110_era_2000_2006_ps2_ee_r5900_vu_gs_iop.md",
         "100_era_foundations/120_era_2001_2006_winxp_x86_dx8_dx9_msvc71.md",
-        "100_era_foundations/130_era_2007_2014_win32_dx9_sm30_deferred_bullet_msvc10.md"
+        "100_era_foundations/130_era_2007_2014_win32_dx9_sm30_deferred_bullet_msvc10.md",
+        "100_era_foundations/140_windows_pc_ports_on_proton_and_gamescope.md"
       ]
     },
     "200": {
