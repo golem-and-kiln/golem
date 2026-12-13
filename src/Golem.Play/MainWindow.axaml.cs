@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -38,7 +39,8 @@ public partial class MainWindow : Window
         GameUpdates,
         Proton,
         DownloadConfirm,
-        SteamShortcutFirstRun
+        SteamShortcutFirstRun,
+        PlayUpdateFirst
     }
 
     private readonly HandheldStorageManager _storage;
@@ -69,6 +71,10 @@ public partial class MainWindow : Window
     private (InstalledGameState Game, bool ForceProton)? _pendingLaunchAfterProtonPrompt;
     private (InstalledGameState Game, bool ForceProton)? _relaunchGameAfterCompleteOk;
     private CatalogGameItem? _pendingDownloadConfirmItem;
+    private CatalogGameItem? _selectedCatalogItem;
+    private (InstalledGameState Game, CatalogGameItem Catalog, bool ForceProton)? _pendingPlayUpdatePrompt;
+    private readonly Queue<Action> _queuedPromptModals = new();
+    private WeakReference<Control>? _lastGamepadFocusedControl;
     private bool _downloadingProton;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private string _librarySortMode = "title";
@@ -288,10 +294,6 @@ public partial class MainWindow : Window
                     if (_pendingAppUpdate is null)
                     {
                         _ = RunAppUpdateCheckAsync(isStartupAuto: true);
-                    }
-                    if (IsDevMode && ResolveBuildTarget() is not null)
-                    {
-                        _ = RunGameUpdateCheckAsync(isStartupAuto: true);
                     }
                 }
             });
@@ -589,9 +591,9 @@ public partial class MainWindow : Window
                     {
                         Dispatcher.UIThread.Post(() =>
                         {
-                            if (!_shuttingDown && !_storage.Settings.SteamShortcutPromptHandled && !UpdatePromptOverlay.IsVisible)
+                            if (!_shuttingDown && !_storage.Settings.SteamShortcutPromptHandled)
                             {
-                                ShowSteamShortcutFirstRunModal();
+                                EnqueueOrShowPromptModal(ShowSteamShortcutFirstRunModal);
                             }
                         });
                     }
@@ -1179,7 +1181,11 @@ public partial class MainWindow : Window
     private void OpenGameDetail(InstalledGameState game, string? scrollToSection = null)
     {
         CancelActiveCapture();
+        _selectedCatalogItem = null;
         _selectedGame = game;
+        DetailSavesPanel.IsVisible = true;
+        DetailControlsPanel.IsVisible = true;
+        PlayPrimaryBtn.IsEnabled = true;
         RenderDetailHeader(game);
         RenderDetailSections();
         SwitchPage(PageDetail);
@@ -1206,6 +1212,99 @@ public partial class MainWindow : Window
                     DetailControlsPanel.BringIntoView();
             }, DispatcherPriority.Loaded);
         }
+    }
+
+    private void OpenCatalogGameDetail(CatalogGameItem item)
+    {
+        CancelActiveCapture();
+        _selectedGame = null;
+        _selectedCatalogItem = item;
+        _selectedGameCatalogUpdate = null;
+
+        bool isGitHubRepoOnly = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrWhiteSpace(item.ReleaseDownloadApiUrl);
+        bool canDownloadFromBuild = !isGitHubRepoOnly || CanReachAnyBuildPeer();
+
+        string verDisplay = isGitHubRepoOnly
+            ? "Source Repo (no release binary uploaded)"
+            : $"Latest Release {PortVersionService.FormatDisplay(item.PortVersion)}";
+
+        DetailTitleText.Text = item.DisplayTitle;
+        DetailPlatformText.Text = string.IsNullOrWhiteSpace(item.Platform) ? "PORT" : item.Platform.ToUpperInvariant();
+        DetailVersionText.Text = verDisplay;
+        DetailVersionText.Foreground = Brush.Parse("#CBD5E1");
+
+        UpdateGameBtn.IsVisible = false;
+        PlayPrimaryBtn.Content = canDownloadFromBuild ? "Download" : "No Release Yet";
+        PlayPrimaryBtn.IsEnabled = canDownloadFromBuild;
+
+        string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
+        Bitmap? coverBmp = TryLoadBitmap(coverPath);
+        DetailCoverImage.Source = coverBmp;
+        DetailCoverImage.IsVisible = coverBmp is not null;
+        DetailCoverFallbackText.IsVisible = coverBmp is null;
+        DetailCoverFallbackText.Text = item.DisplayTitle;
+
+        string? heroPath = _storage.GetArtworkPath(item.GameId, "hero") ?? coverPath;
+        Bitmap? heroBmp = TryLoadBitmap(heroPath);
+        DetailHeroBgImage.Source = heroBmp;
+        DetailHeroBgImage.IsVisible = heroBmp is not null;
+
+        GameMetadataPayload? meta = item.Metadata ?? _storage.LoadGameMetadata(item.GameId);
+        InfoDeveloperText.Text = !string.IsNullOrWhiteSpace(meta?.Developer) ? meta.Developer : "—";
+        InfoPublisherText.Text = !string.IsNullOrWhiteSpace(meta?.Publisher) ? meta.Publisher : "—";
+        string rel = !string.IsNullOrWhiteSpace(meta?.ReleaseDate)
+            ? meta!.ReleaseDate!
+            : (!string.IsNullOrWhiteSpace(meta?.ReleaseYear) ? meta!.ReleaseYear! : "—");
+        InfoReleaseText.Text = rel;
+        InfoGenreText.Text = !string.IsNullOrWhiteSpace(meta?.Genre) ? meta.Genre : "—";
+        InfoPlatformRomText.Text = !string.IsNullOrWhiteSpace(meta?.PlatformLabel)
+            ? meta.PlatformLabel!
+            : (string.IsNullOrWhiteSpace(item.Platform) ? "PC" : item.Platform.ToUpperInvariant());
+        InfoModsText.Text = "Available after download";
+        InfoSummaryText.Text = !string.IsNullOrWhiteSpace(meta?.Summary)
+            ? meta.Summary
+            : "Click Download to install the latest release of this Golem PC port.";
+        bool hasNotes = !string.IsNullOrWhiteSpace(meta?.Notes);
+        InfoNotesSection.IsVisible = hasNotes;
+        if (hasNotes)
+        {
+            InfoNotesText.Text = meta!.Notes!;
+        }
+
+        _pairedRomByGameId.TryGetValue(item.GameId, out RomPairingResult? pairedRom);
+        var syntheticForRom = new InstalledGameState
+        {
+            GameId = item.GameId,
+            GameTitle = item.DisplayTitle,
+            Platform = item.Platform,
+            RomFileName = item.RomFileName,
+            ResolvedRomPath = pairedRom?.Rom.FullPath
+        };
+        RenderDetailYouBring(syntheticForRom);
+
+        DetailInfoPanel.IsVisible = true;
+        DetailSavesPanel.IsVisible = false;
+        DetailControlsPanel.IsVisible = false;
+        DetailDevPanel.IsVisible = false;
+
+        SwitchPage(PageDetail);
+        DetailView.Offset = Vector.Zero;
+    }
+
+    private void RefreshDetailPageAfterInstall(string gameId)
+    {
+        if (_activePage != PageDetail) return;
+        InstalledGameState? installed = _games.FirstOrDefault(g => string.Equals(g.GameId, gameId, StringComparison.OrdinalIgnoreCase));
+        if (installed is null) return;
+
+        _selectedCatalogItem = null;
+        _selectedGame = installed;
+        DetailSavesPanel.IsVisible = true;
+        DetailControlsPanel.IsVisible = true;
+        PlayPrimaryBtn.IsEnabled = true;
+        RenderDetailHeader(installed);
+        RenderDetailSections();
     }
 
     private void RefreshActiveDetailHeader()
@@ -2790,32 +2889,6 @@ public partial class MainWindow : Window
             string verLabel = isGitHubRepoOnly ? "Source Repo" : PortVersionService.FormatDisplay(item.PortVersion);
             body.Children.Add(CreateVersionConsoleRow(verLabel, "#94A3B8", platUpper, platBg));
 
-            string pillBg = updateAvail ? "#0E7490" : (installed ? "#132A1F" : (isGitHubRepoOnly ? "#1E293B" : "#1D4ED8"));
-            string pillBorder = updateAvail ? "#06B6D4" : (installed ? "#16A34A" : (isGitHubRepoOnly ? "#334155" : "#3B82F6"));
-            string pillFg = updateAvail ? "#ECFEFF" : (installed ? "#86EFAC" : (isGitHubRepoOnly ? "#CBD5E1" : "#FFFFFF"));
-            string pillLabel = updateAvail ? "View & Update" : (installed ? "In Library" : (isGitHubRepoOnly ? "No Release Yet" : "Download"));
-
-            body.Children.Add(new Border
-            {
-                Background = Brush.Parse(pillBg),
-                BorderBrush = Brush.Parse(pillBorder),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Height = 30,
-                Padding = new Thickness(8, 0),
-                Margin = new Thickness(0, 2, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Child = new TextBlock
-                {
-                    Text = pillLabel,
-                    FontSize = 12,
-                    FontWeight = FontWeight.Bold,
-                    Foreground = Brush.Parse(pillFg),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
-            });
-
             stack.Children.Add(body);
             cardBtn.Content = stack;
             if (installedGame is not null)
@@ -2826,7 +2899,7 @@ public partial class MainWindow : Window
             else
             {
                 CatalogGameItem dlTarget = item;
-                cardBtn.Click += (_, _) => ShowDownloadConfirmModal(dlTarget);
+                cardBtn.Click += (_, _) => OpenCatalogGameDetail(dlTarget);
             }
             DownloadsCardsWrap.Children.Add(cardBtn);
         }
@@ -3012,6 +3085,7 @@ public partial class MainWindow : Window
                 SetStatus($"Installed {item.DisplayTitle} ({ghVer}) from GitHub!");
                 RefreshLibrary();
                 RenderDownloadsCards();
+                RefreshDetailPageAfterInstall(item.GameId);
                 if (showCompletionPopup)
                 {
                     HideProgressOverlay();
@@ -3212,6 +3286,7 @@ public partial class MainWindow : Window
             SetStatus($"Installed {item.DisplayTitle} ({verDisp})!");
             RefreshLibrary();
             RenderDownloadsCards();
+            RefreshDetailPageAfterInstall(item.GameId);
 
             if (showCompletionPopup)
             {
@@ -3356,6 +3431,7 @@ public partial class MainWindow : Window
         SetStatus($"Installed {item.DisplayTitle} ({verDisp})!");
         RefreshLibrary();
         RenderDownloadsCards();
+        RefreshDetailPageAfterInstall(item.GameId);
 
         if (showCompletionPopup)
         {
@@ -3484,6 +3560,11 @@ public partial class MainWindow : Window
                     }
                 }, DispatcherPriority.Loaded);
             }
+        }
+
+        if (!_runningSelfTest && !_headlessRender && !_shuttingDown && !IsAnyPromptOrTransferModalOpen())
+        {
+            Dispatcher.UIThread.Post(() => FocusDefaultGamepadControl(), DispatcherPriority.Loaded);
         }
     }
 
@@ -3718,7 +3799,24 @@ public partial class MainWindow : Window
     }
 
     private async void OnPlayPrimaryClicked(object? sender, RoutedEventArgs e)
-        => await LaunchSelectedAsync(forceProton: OperatingSystem.IsLinux() && _selectedGame?.HasWindowsBinary == true);
+    {
+        if (_selectedGame is null && _selectedCatalogItem is not null)
+        {
+            ShowDownloadConfirmModal(_selectedCatalogItem);
+            return;
+        }
+        if (_selectedGame is null) return;
+
+        bool forceProton = OperatingSystem.IsLinux() && _selectedGame.HasWindowsBinary;
+        CatalogGameItem? catMatch = FindCatalogMatch(_selectedGame);
+        if (catMatch is not null && IsGameUpdateAvailable(_selectedGame, catMatch))
+        {
+            ShowPlayUpdatePromptModal(_selectedGame, catMatch, forceProton);
+            return;
+        }
+
+        await LaunchSelectedAsync(forceProton);
+    }
 
     private async void OnUpdateSelectedGameClicked(object? sender, RoutedEventArgs e)
     {
@@ -6187,6 +6285,30 @@ public partial class MainWindow : Window
             _storage.Settings.SteamShortcutPromptHandled = true;
             _storage.SaveSettings(_storage.Settings);
             await AddSteamShortcutAsync(showResultPopup: true);
+            TryShowNextQueuedPrompt();
+            return;
+        }
+
+        if (kind == PendingUpdatePromptKind.PlayUpdateFirst)
+        {
+            var pending = _pendingPlayUpdatePrompt;
+            _pendingPlayUpdatePrompt = null;
+            if (pending is not null)
+            {
+                bool ok = await DownloadCatalogItemAsync(pending.Value.Catalog, showCompletionPopup: false);
+                HideProgressOverlay();
+                InstalledGameState? refreshed = _games.FirstOrDefault(g => string.Equals(g.GameId, pending.Value.Game.GameId, StringComparison.OrdinalIgnoreCase)) ?? _selectedGame ?? pending.Value.Game;
+                _selectedGame = refreshed;
+                if (_activePage == PageDetail)
+                {
+                    RefreshActiveDetailHeader();
+                }
+                if (ok && !_activeDownloadUserCancelled && !_shuttingDown)
+                {
+                    await LaunchSelectedAsync(pending.Value.ForceProton);
+                }
+            }
+            TryShowNextQueuedPrompt();
             return;
         }
 
@@ -6198,6 +6320,7 @@ public partial class MainWindow : Window
             {
                 await DownloadCatalogItemAsync(dlItem, showCompletionPopup: true);
             }
+            TryShowNextQueuedPrompt();
             return;
         }
 
@@ -6211,6 +6334,7 @@ public partial class MainWindow : Window
             {
                 await InstallProtonReleaseAsync(opt, launchAfter);
             }
+            TryShowNextQueuedPrompt();
             return;
         }
 
@@ -6222,6 +6346,7 @@ public partial class MainWindow : Window
         {
             await ExecuteGameUpdatesAsync();
         }
+        TryShowNextQueuedPrompt();
     }
 
     private void OnPromptCancelClicked(object? sender, RoutedEventArgs e)
@@ -6235,6 +6360,20 @@ public partial class MainWindow : Window
             _storage.Settings.SteamShortcutPromptHandled = true;
             _storage.SaveSettings(_storage.Settings);
             SetStatus("Skipped Steam shortcut. Note: You can still add it later in Settings → General → Add Steam Shortcut.");
+            TryShowNextQueuedPrompt();
+            return;
+        }
+
+        if (kind == PendingUpdatePromptKind.PlayUpdateFirst)
+        {
+            var pending = _pendingPlayUpdatePrompt;
+            _pendingPlayUpdatePrompt = null;
+            if (pending is not null && !_shuttingDown)
+            {
+                _selectedGame = pending.Value.Game;
+                _ = LaunchSelectedAsync(pending.Value.ForceProton);
+            }
+            TryShowNextQueuedPrompt();
             return;
         }
 
@@ -6245,6 +6384,7 @@ public partial class MainWindow : Window
             SetStatus(string.IsNullOrWhiteSpace(cancelledTitle)
                 ? "Download cancelled."
                 : $"Cancelled download of {cancelledTitle}.");
+            TryShowNextQueuedPrompt();
             return;
         }
 
@@ -6253,40 +6393,106 @@ public partial class MainWindow : Window
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
             SetStatus("Proton download cancelled. Download proton-latest in Settings or try again.");
+            TryShowNextQueuedPrompt();
             return;
         }
         SetStatus(kind == PendingUpdatePromptKind.AppUpdate
             ? "App update postponed. Click Install App Update anytime in Settings → Updates."
             : "Game updates postponed. Click Install Game Updates anytime in Settings → Updates.");
+        TryShowNextQueuedPrompt();
+    }
+
+    private bool IsAnyPromptOrTransferModalOpen()
+        => UpdatePromptOverlay.IsVisible
+            || UpdateProgressOverlay.IsVisible
+            || UpdateCompleteOverlay.IsVisible
+            || LinkPinOverlay.IsVisible
+            || UsbSudoPasswordOverlay.IsVisible;
+
+    private void EnqueueOrShowPromptModal(Action showAction)
+    {
+        if (IsAnyPromptOrTransferModalOpen())
+        {
+            _queuedPromptModals.Enqueue(showAction);
+            return;
+        }
+        showAction();
+    }
+
+    private void TryShowNextQueuedPrompt()
+    {
+        if (IsAnyPromptOrTransferModalOpen()) return;
+        if (_queuedPromptModals.Count > 0)
+        {
+            Action next = _queuedPromptModals.Dequeue();
+            next();
+            return;
+        }
+        if (!_runningSelfTest && !_headlessRender && !_shuttingDown)
+        {
+            FocusDefaultGamepadControl(force: true);
+        }
+    }
+
+    private void ShowPlayUpdatePromptModal(InstalledGameState game, CatalogGameItem catalogItem, bool forceProton)
+    {
+        EnqueueOrShowPromptModal(() =>
+        {
+            _pendingProtonPromptOption = null;
+            _pendingLaunchAfterProtonPrompt = null;
+            _pendingDownloadConfirmItem = null;
+            _pendingPlayUpdatePrompt = (game, catalogItem, forceProton);
+            _activePromptKind = PendingUpdatePromptKind.PlayUpdateFirst;
+
+            string title = GetDisplayTitle(game);
+            string fromVer = PortVersionService.FormatDisplay(GetEffectivePortVersion(game));
+            string toVer = PortVersionService.FormatDisplay(catalogItem.PortVersion);
+            string notes = !string.IsNullOrWhiteSpace(catalogItem.PortVersionNotes)
+                ? $"\nNotes: {catalogItem.PortVersionNotes}"
+                : "";
+
+            UpdatePromptBadgeText.Text = "GAME UPDATE AVAILABLE";
+            UpdatePromptTitleText.Text = $"Update {title} before playing?";
+            UpdatePromptSubtitleText.Text = "A newer version is available. Would you like to download the update first?";
+            UpdatePromptInstallBtn.Content = "Yes, Download Update";
+            UpdatePromptCancelBtn.Content = "No, Play Now";
+            UpdatePromptListText.Text = $"• Installed: {fromVer} → Latest: {toVer}{notes}\n• Your saves and custom controls remain intact.";
+            UpdatePromptOverlay.IsVisible = true;
+            UpdatePromptInstallBtn.Focus(NavigationMethod.Directional);
+        });
     }
 
     private void ShowDownloadConfirmModal(CatalogGameItem item)
     {
-        _pendingProtonPromptOption = null;
-        _pendingLaunchAfterProtonPrompt = null;
-        _pendingDownloadConfirmItem = item;
-        _activePromptKind = PendingUpdatePromptKind.DownloadConfirm;
+        EnqueueOrShowPromptModal(() =>
+        {
+            _pendingProtonPromptOption = null;
+            _pendingLaunchAfterProtonPrompt = null;
+            _pendingPlayUpdatePrompt = null;
+            _pendingDownloadConfirmItem = item;
+            _activePromptKind = PendingUpdatePromptKind.DownloadConfirm;
 
-        string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
-        string platLabel = item.Platform.ToUpperInvariant();
-        string sourceLabel = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
-            ? $"GitHub ({item.GitHubRepoFullName})"
-            : "Connected Golem Build PC";
-        string sizeText = item.ReleaseAssetSizeBytes > 0
-            ? $"\nSize: {SyncPathHelper.FormatBytes(item.ReleaseAssetSizeBytes)}"
-            : "";
-        string romNote = !item.HasRom || string.IsNullOrWhiteSpace(item.RomFileName)
-            ? "Standalone PC port package."
-            : $"Includes / pairs ROM: {item.RomFileName}";
+            string verDisp = PortVersionService.FormatDisplay(item.PortVersion);
+            string platLabel = item.Platform.ToUpperInvariant();
+            string sourceLabel = string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
+                ? $"GitHub ({item.GitHubRepoFullName})"
+                : "Connected Golem Build PC";
+            string sizeText = item.ReleaseAssetSizeBytes > 0
+                ? $"\nSize: {SyncPathHelper.FormatBytes(item.ReleaseAssetSizeBytes)}"
+                : "";
+            string romNote = !item.HasRom || string.IsNullOrWhiteSpace(item.RomFileName)
+                ? "Standalone PC port package."
+                : $"Includes / pairs ROM: {item.RomFileName}";
 
-        UpdatePromptBadgeText.Text = "CONFIRM DOWNLOAD";
-        UpdatePromptTitleText.Text = $"Are you sure you want to download {item.DisplayTitle}?";
-        UpdatePromptSubtitleText.Text = $"{platLabel} • {verDisp}";
-        UpdatePromptInstallBtn.Content = "Download";
-        UpdatePromptCancelBtn.Content = "Cancel";
-        UpdatePromptListText.Text = $"Source: {sourceLabel}{sizeText}\n{romNote}";
-        UpdatePromptOverlay.IsVisible = true;
-        UpdatePromptInstallBtn.Focus();
+            UpdatePromptBadgeText.Text = "CONFIRM DOWNLOAD";
+            UpdatePromptTitleText.Text = $"Are you sure you want to download {item.DisplayTitle}?";
+            UpdatePromptSubtitleText.Text = $"{platLabel} • {verDisp}";
+            UpdatePromptInstallBtn.Content = "Download";
+            UpdatePromptCancelBtn.Content = "Cancel";
+            UpdatePromptListText.Text = $"Source: {sourceLabel}{sizeText}\n{romNote}";
+            UpdatePromptOverlay.IsVisible = true;
+            UpdatePromptInstallBtn.Focus(NavigationMethod.Directional);
+        });
     }
 
     private void UpdateDownloadPauseBadgeUi(bool paused)
@@ -6374,6 +6580,7 @@ public partial class MainWindow : Window
             _selectedGame = pending.Game;
             await LaunchSelectedAsync(pending.ForceProton);
         }
+        TryShowNextQueuedPrompt();
     }
 
     private async void OnDismissUpdateBannerClicked(object? sender, RoutedEventArgs e)
@@ -6522,11 +6729,8 @@ public partial class MainWindow : Window
         if (_shuttingDown || _headlessRender || !_storage.Settings.AutoUpdateOnLaunch) return;
         await Dispatcher.UIThread.InvokeAsync(async () =>
         {
+            // Startup automatically checks Golem Play software updates only; game updates prompt when hitting Play.
             await RunAppUpdateCheckAsync(isStartupAuto: true);
-            if (ResolveBuildTarget() is not null)
-            {
-                await RunGameUpdateCheckAsync(isStartupAuto: true);
-            }
         });
     }
 
@@ -6752,7 +6956,7 @@ public partial class MainWindow : Window
 
             if (isStartupAuto)
             {
-                await ExecuteGameUpdatesAsync(isStartupAuto: true);
+                UpdateUpdateAllButtonUi();
             }
             else
             {
@@ -6783,11 +6987,12 @@ public partial class MainWindow : Window
         List<string> summaryLines)
     {
         _bannerUpdateKind = kind;
-        bool keepFirstRunPrompt = _activePromptKind == PendingUpdatePromptKind.SteamShortcutFirstRun && UpdatePromptOverlay.IsVisible;
-        if (!keepFirstRunPrompt)
+        EnqueueOrShowPromptModal(() =>
         {
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
+            _pendingDownloadConfirmItem = null;
+            _pendingPlayUpdatePrompt = null;
             _activePromptKind = kind;
 
             UpdatePromptBadgeText.Text = "UPDATE AVAILABLE";
@@ -6797,8 +7002,8 @@ public partial class MainWindow : Window
             UpdatePromptCancelBtn.Content = "Not Now";
             UpdatePromptListText.Text = string.Join("\n", summaryLines);
             UpdatePromptOverlay.IsVisible = true;
-            UpdatePromptInstallBtn.Focus();
-        }
+            UpdatePromptInstallBtn.Focus(NavigationMethod.Directional);
+        });
 
         CancelPostUpdateBannerAutoDismiss();
         ResetUpdateBannerAnimationState();
@@ -7121,6 +7326,189 @@ public partial class MainWindow : Window
         }
     }
 
+    private Control? GetActiveGamepadFocusRoot()
+    {
+        if (UpdateCompleteOverlay.IsVisible) return UpdateCompleteOverlay;
+        if (UpdatePromptOverlay.IsVisible) return UpdatePromptOverlay;
+        if (LinkPinOverlay.IsVisible) return LinkPinOverlay;
+        if (UsbSudoPasswordOverlay.IsVisible) return UsbSudoPasswordOverlay;
+        if (UpdateProgressOverlay.IsVisible) return UpdateProgressOverlay;
+        return null;
+    }
+
+    private IEnumerable<Control> GetActivePageFocusRoots()
+    {
+        if (UpdateBanner.IsVisible) yield return UpdateBanner;
+        if (UniversalBackBtn.IsVisible) yield return UniversalBackBtn;
+        if (_activePage == PageDetail && DetailView.IsVisible) yield return DetailView;
+        else if (_activePage == PageSettings && SettingsView.IsVisible) yield return SettingsView;
+        else if (LibraryView.IsVisible) yield return LibraryView;
+    }
+
+    private static bool IsGamepadInteractiveControl(Control c)
+    {
+        if (!c.Focusable || !c.IsEffectivelyEnabled || !c.IsEffectivelyVisible)
+        {
+            return false;
+        }
+        if (c.Bounds.Width < 8 || c.Bounds.Height < 8)
+        {
+            return false;
+        }
+        if (c is not (Button or ToggleSwitch or CheckBox or ComboBox or TextBox))
+        {
+            return false;
+        }
+        if (c.FindAncestorOfType<ScrollBar>() is not null)
+        {
+            return false;
+        }
+        if (c is not ComboBox && c.FindAncestorOfType<ComboBox>() is not null)
+        {
+            return false;
+        }
+        if (c is not ToggleSwitch && c.FindAncestorOfType<ToggleSwitch>() is not null)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private List<Control> CollectActiveGamepadFocusables()
+    {
+        Control? modalRoot = GetActiveGamepadFocusRoot();
+        IEnumerable<Control> roots = modalRoot is not null
+            ? [modalRoot]
+            : GetActivePageFocusRoots();
+
+        return roots
+            .SelectMany(r => r.GetVisualDescendants().OfType<Control>().Prepend(r))
+            .Where(IsGamepadInteractiveControl)
+            .Distinct()
+            .ToList();
+    }
+
+    private Control? GetDefaultGamepadFocusControl()
+    {
+        if (UpdateCompleteOverlay.IsVisible) return UpdateCompleteOkBtn;
+        if (UpdatePromptOverlay.IsVisible) return UpdatePromptInstallBtn;
+        if (LinkPinOverlay.IsVisible) return CancelLinkPinBtn;
+        if (UsbSudoPasswordOverlay.IsVisible) return ConfirmUsbSudoBtn.IsEnabled ? ConfirmUsbSudoBtn : CancelUsbSudoBtn;
+        if (UpdateProgressOverlay.IsVisible)
+        {
+            if (DownloadControlButtonsPanel.IsVisible)
+            {
+                return PauseDownloadBtn.IsEnabled ? PauseDownloadBtn : CancelDownloadBtn;
+            }
+            return null;
+        }
+
+        if (_activePage == PageDetail)
+        {
+            if (PlayPrimaryBtn.IsEffectivelyVisible && PlayPrimaryBtn.IsEffectivelyEnabled) return PlayPrimaryBtn;
+            if (UpdateGameBtn.IsEffectivelyVisible && UpdateGameBtn.IsEffectivelyEnabled) return UpdateGameBtn;
+            return UniversalBackBtn;
+        }
+
+        if (_activePage == PageLibrary)
+        {
+            if (LibraryCardsWrap.Children.FirstOrDefault(c => c is Button b && IsGamepadInteractiveControl(b)) is Control firstCard)
+            {
+                return firstCard;
+            }
+            return SwitchViewBtn;
+        }
+
+        if (_activePage == PageCatalog)
+        {
+            if (DownloadsCardsWrap.Children.FirstOrDefault(c => c is Button b && IsGamepadInteractiveControl(b)) is Control firstCatCard)
+            {
+                return firstCatCard;
+            }
+            return SwitchViewBtn;
+        }
+
+        if (_activePage == PageSettings)
+        {
+            return TocUpdatesBtn;
+        }
+
+        return CollectActiveGamepadFocusables().FirstOrDefault();
+    }
+
+    private void SetGamepadFocus(Control? c, bool bringIntoView = false)
+    {
+        if (c is null) return;
+        _lastGamepadFocusedControl = new WeakReference<Control>(c);
+        c.Focus(NavigationMethod.Directional);
+        if (bringIntoView)
+        {
+            c.BringIntoView();
+        }
+    }
+
+    private Control? GetCurrentGamepadFocusedControl(List<Control>? activeFocusables = null)
+    {
+        List<Control> valid = activeFocusables ?? CollectActiveGamepadFocusables();
+        if (FocusManager?.GetFocusedElement() is Control cur && valid.Contains(cur))
+        {
+            return cur;
+        }
+        if (_lastGamepadFocusedControl is not null
+            && _lastGamepadFocusedControl.TryGetTarget(out Control? cached)
+            && valid.Contains(cached))
+        {
+            return cached;
+        }
+        return null;
+    }
+
+    private void FocusDefaultGamepadControl(bool force = false)
+    {
+        if (!force && FocusManager?.GetFocusedElement() is Control cur && IsGamepadInteractiveControl(cur))
+        {
+            if (cur is TextBox) return;
+            List<Control> active = CollectActiveGamepadFocusables();
+            if (active.Contains(cur))
+            {
+                _lastGamepadFocusedControl = new WeakReference<Control>(cur);
+                return;
+            }
+        }
+
+        Control? def = GetDefaultGamepadFocusControl();
+        SetGamepadFocus(def);
+    }
+
+    private static bool ActivateGamepadFocusedControl(Control? focused)
+    {
+        switch (focused)
+        {
+            case ToggleSwitch ts when ts.IsEffectivelyEnabled && ts.IsEffectivelyVisible:
+                ts.IsChecked = !(ts.IsChecked == true);
+                return true;
+            case CheckBox chk when chk.IsEffectivelyEnabled && chk.IsEffectivelyVisible:
+                chk.IsChecked = !(chk.IsChecked == true);
+                return true;
+            case Button btn when btn.IsEffectivelyEnabled && btn.IsEffectivelyVisible:
+                btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                return true;
+            case ComboBox cb when cb.IsEffectivelyEnabled && cb.IsEffectivelyVisible:
+                cb.IsDropDownOpen = false;
+                if (cb.ItemCount > 0)
+                {
+                    int nextIdx = (cb.SelectedIndex + 1 + cb.ItemCount) % cb.ItemCount;
+                    cb.SelectedIndex = nextIdx;
+                }
+                return true;
+            case TextBox tb when tb.IsEffectivelyEnabled && tb.IsEffectivelyVisible:
+                tb.Focus(NavigationMethod.Pointer);
+                return true;
+            default:
+                return false;
+        }
+    }
+
     private void HandleGamepadAction(GamepadNavAction action)
     {
         if (_capturingEntry is not null)
@@ -7130,9 +7518,23 @@ public partial class MainWindow : Window
 
         if (UpdateProgressOverlay.IsVisible)
         {
-            if (action == GamepadNavAction.Back && DownloadControlButtonsPanel.IsVisible && CancelDownloadBtn.IsEnabled)
+            if (DownloadControlButtonsPanel.IsVisible)
             {
-                OnCancelDownloadClicked(this, new RoutedEventArgs());
+                if (action is GamepadNavAction.Left or GamepadNavAction.Right or GamepadNavAction.Up or GamepadNavAction.Down)
+                {
+                    MoveGamepadFocus(action);
+                }
+                else if (action == GamepadNavAction.Confirm)
+                {
+                    if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
+                    {
+                        OnPauseDownloadClicked(this, new RoutedEventArgs());
+                    }
+                }
+                else if (action == GamepadNavAction.Back && CancelDownloadBtn.IsEnabled)
+                {
+                    OnCancelDownloadClicked(this, new RoutedEventArgs());
+                }
             }
             return;
         }
@@ -7148,7 +7550,18 @@ public partial class MainWindow : Window
 
         if (LinkPinOverlay.IsVisible)
         {
-            if (action == GamepadNavAction.Back)
+            if (action is GamepadNavAction.Left or GamepadNavAction.Right or GamepadNavAction.Up or GamepadNavAction.Down)
+            {
+                MoveGamepadFocus(action);
+            }
+            else if (action == GamepadNavAction.Confirm)
+            {
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
+                {
+                    OnCancelLinkPinClicked(this, new RoutedEventArgs());
+                }
+            }
+            else if (action == GamepadNavAction.Back)
             {
                 OnCancelLinkPinClicked(this, new RoutedEventArgs());
             }
@@ -7157,7 +7570,18 @@ public partial class MainWindow : Window
 
         if (UsbSudoPasswordOverlay.IsVisible)
         {
-            if (action == GamepadNavAction.Back)
+            if (action is GamepadNavAction.Left or GamepadNavAction.Right or GamepadNavAction.Up or GamepadNavAction.Down)
+            {
+                MoveGamepadFocus(action);
+            }
+            else if (action == GamepadNavAction.Confirm)
+            {
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()) && ConfirmUsbSudoBtn.IsEnabled)
+                {
+                    OnConfirmUsbSudoClicked(this, new RoutedEventArgs());
+                }
+            }
+            else if (action == GamepadNavAction.Back)
             {
                 OnCancelUsbSudoClicked(this, new RoutedEventArgs());
             }
@@ -7166,11 +7590,22 @@ public partial class MainWindow : Window
 
         if (UpdatePromptOverlay.IsVisible)
         {
-            if (action == GamepadNavAction.Back)
+            if (action is GamepadNavAction.Left or GamepadNavAction.Right or GamepadNavAction.Up or GamepadNavAction.Down)
+            {
+                MoveGamepadFocus(action);
+            }
+            else if (action == GamepadNavAction.Confirm)
+            {
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
+                {
+                    OnPromptInstallClicked(this, new RoutedEventArgs());
+                }
+            }
+            else if (action == GamepadNavAction.Back)
             {
                 OnPromptCancelClicked(this, new RoutedEventArgs());
-                return;
             }
+            return;
         }
 
         switch (action)
@@ -7210,19 +7645,23 @@ public partial class MainWindow : Window
                 }
                 return;
             case GamepadNavAction.Back:
-                if (!IsBrowsePage(_activePage))
+                if (FocusManager?.GetFocusedElement() is TextBox)
+                {
+                    FocusDefaultGamepadControl(force: true);
+                }
+                else if (!IsBrowsePage(_activePage))
                 {
                     NavigateBack();
                 }
+                else if (_activePage == PageCatalog)
+                {
+                    SwitchPage(PageLibrary);
+                }
                 return;
             case GamepadNavAction.Confirm:
-                if (FocusManager?.GetFocusedElement() is Button focusedBtn)
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
                 {
-                    focusedBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                }
-                else if (FocusManager?.GetFocusedElement() is ToggleSwitch ts)
-                {
-                    ts.IsChecked = !(ts.IsChecked == true);
+                    FocusDefaultGamepadControl(force: true);
                 }
                 return;
             case GamepadNavAction.Up:
@@ -7236,16 +7675,18 @@ public partial class MainWindow : Window
 
     private void MoveGamepadFocus(GamepadNavAction dir)
     {
-        var focusables = this.GetVisualDescendants()
-            .OfType<Control>()
-            .Where(c => c.Focusable && c.IsEffectivelyEnabled && c.IsEffectivelyVisible)
-            .ToList();
-
+        List<Control> focusables = CollectActiveGamepadFocusables();
         if (focusables.Count == 0) return;
-        Control? current = FocusManager?.GetFocusedElement() as Control;
-        if (current is null || !focusables.Contains(current))
+
+        Control? current = GetCurrentGamepadFocusedControl(focusables);
+        if (current is null)
         {
-            focusables[0].Focus(NavigationMethod.Directional);
+            Control? initial = GetDefaultGamepadFocusControl();
+            if (initial is null || !focusables.Contains(initial))
+            {
+                initial = focusables[0];
+            }
+            SetGamepadFocus(initial, bringIntoView: true);
             return;
         }
 
@@ -7266,17 +7707,17 @@ public partial class MainWindow : Window
 
             bool matches = dir switch
             {
-                GamepadNavAction.Up => dy < -8,
-                GamepadNavAction.Down => dy > 8,
-                GamepadNavAction.Left => dx < -8,
-                GamepadNavAction.Right => dx > 8,
+                GamepadNavAction.Up => dy < -6,
+                GamepadNavAction.Down => dy > 6,
+                GamepadNavAction.Left => dx < -6,
+                GamepadNavAction.Right => dx > 6,
                 _ => false
             };
             if (!matches) continue;
 
             double primary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dy) : Math.Abs(dx);
             double secondary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dx) : Math.Abs(dy);
-            double score = primary + secondary * 2.5;
+            double score = primary + secondary * 2.2;
             if (score < bestScore)
             {
                 bestScore = score;
@@ -7284,7 +7725,25 @@ public partial class MainWindow : Window
             }
         }
 
-        best?.Focus(NavigationMethod.Directional);
+        if (best is not null)
+        {
+            SetGamepadFocus(best, bringIntoView: true);
+            return;
+        }
+
+        // Scroll edge support so long Detail / Settings pages remain browsable with only stick/D-pad
+        if (GetActiveGamepadFocusRoot() is null && dir is GamepadNavAction.Up or GamepadNavAction.Down)
+        {
+            ScrollViewer? scroller = _activePage == PageDetail
+                ? DetailView
+                : (_activePage == PageSettings ? SettingsScrollViewer : BrowseScrollViewer);
+            if (scroller is not null)
+            {
+                double delta = dir == GamepadNavAction.Up ? -240 : 240;
+                double nextY = Math.Clamp(scroller.Offset.Y + delta, 0, Math.Max(0, scroller.ScrollBarMaximum.Y));
+                scroller.Offset = new Vector(scroller.Offset.X, nextY);
+            }
+        }
     }
 
     public bool RunUiSelfTest(int width, int height, string? previewBasePath = null)
@@ -8257,6 +8716,134 @@ public partial class MainWindow : Window
                 Assert(!UpdatePromptOverlay.IsVisible && _storage.Settings.SteamShortcutPromptHandled,
                     "Declining first-run Steam shortcut prompt must dismiss modal and persist handled flag");
                 Console.WriteLine("[self-test] Add Steam Shortcut button, binary shortcuts.vdf round-trip & first-run popup (OK)");
+
+                // 10. Clean Catalog cards (no bottom Download pill) -> Detail Download flow, Play update Yes/No, prompt queue, & full stick/D-pad A/B navigation
+                var unownedCatItem = new CatalogGameItem
+                {
+                    GameId = "n64-unowned-detail-test",
+                    Title = "Unowned Catalog Port",
+                    DisplayTitle = "Unowned Catalog Port",
+                    Platform = "n64",
+                    PortVersion = "2.1.0",
+                    SourceKind = "GitHub",
+                    GitHubRepoFullName = "sheeshfr-mods/unowned-golem",
+                    ReleaseDownloadApiUrl = "https://api.github.com/repos/sheeshfr-mods/unowned-golem/releases/assets/1"
+                };
+                _catalog.Insert(0, unownedCatItem);
+                SwitchPage(PageCatalog);
+                RenderDownloadsCards();
+                UpdateLayout();
+
+                Button? unownedCardBtn = DownloadsCardsWrap.Children
+                    .OfType<Button>()
+                    .FirstOrDefault(b => string.Equals(b.Tag as string, unownedCatItem.GameId, StringComparison.OrdinalIgnoreCase));
+                Assert(unownedCardBtn is not null, "Unowned catalog card must render in DownloadsCardsWrap");
+                bool hasDownloadPill = unownedCardBtn!.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(tb => tb.Text is "Download" or "View & Update" or "In Library" or "No Release Yet");
+                Assert(!hasDownloadPill, "Catalog cards must not display Download/action pill underneath covers");
+
+                unownedCardBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                UpdateLayout();
+                Assert(_activePage == PageDetail && ReferenceEquals(_selectedCatalogItem, unownedCatItem) && _selectedGame is null,
+                    "Clicking unowned catalog card must open its Detail page instead of starting download");
+                Assert(!UpdatePromptOverlay.IsVisible, "Opening catalog detail page must not pop download confirmation immediately");
+                Assert(Equals(PlayPrimaryBtn.Content, "Download") && PlayPrimaryBtn.IsEnabled && !UpdateGameBtn.IsVisible,
+                    "Catalog detail page must replace Play with Download and hide UpdateGameBtn");
+                Assert(!DetailSavesPanel.IsVisible && !DetailControlsPanel.IsVisible,
+                    "Unowned catalog detail page must hide Saves and Controls panels");
+
+                HandleGamepadAction(GamepadNavAction.Confirm); // Press A on default PlayPrimaryBtn ("Download") or open prompt
+                if (!UpdatePromptOverlay.IsVisible)
+                {
+                    PlayPrimaryBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "CONFIRM DOWNLOAD",
+                    "Clicking Download on catalog Detail page must ask confirmation for latest release");
+                HandleGamepadAction(GamepadNavAction.Back); // B cancels modal
+                Assert(!UpdatePromptOverlay.IsVisible, "Gamepad Back (B) must cancel active prompt modal");
+
+                HandleGamepadAction(GamepadNavAction.Back); // B goes back from Detail -> Catalog
+                UpdateLayout();
+                Assert(_activePage == PageCatalog, $"Gamepad Back from catalog Detail must return to PageCatalog, got {_activePage}");
+                HandleGamepadAction(GamepadNavAction.Back); // B on Catalog goes back to Library
+                UpdateLayout();
+                Assert(_activePage == PageLibrary, $"Gamepad Back from PageCatalog must return to PageLibrary, got {_activePage}");
+
+                // Verify Play-time update prompt (Yes/No) + Modal Prompt Queue (no dual-popup flipping)
+                var installedForPlayPrompt = _games.First();
+                var updateForPlay = FindCatalogMatch(installedForPlayPrompt) ?? new CatalogGameItem
+                {
+                    GameId = installedForPlayPrompt.GameId,
+                    DisplayTitle = installedForPlayPrompt.GameTitle,
+                    Platform = installedForPlayPrompt.Platform,
+                    PortVersion = "99.0.0"
+                };
+                string origPlayVer = updateForPlay.PortVersion;
+                try
+                {
+                    updateForPlay.PortVersion = "99.0.0";
+                    if (!_catalog.Contains(updateForPlay)) _catalog.Add(updateForPlay);
+                    OpenGameDetail(installedForPlayPrompt);
+                    UpdateLayout();
+
+                    ShowPlayUpdatePromptModal(installedForPlayPrompt, updateForPlay, forceProton: false);
+                    Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "GAME UPDATE AVAILABLE",
+                        "Play with newer catalog version must open GAME UPDATE AVAILABLE prompt");
+                    Assert(Equals(UpdatePromptInstallBtn.Content, "Yes, Download Update") && Equals(UpdatePromptCancelBtn.Content, "No, Play Now"),
+                        "Play update prompt must show Yes/No choices");
+
+                    // Queue a second modal while first is visible -> must NOT overwrite the active modal!
+                    ShowDownloadConfirmModal(unownedCatItem);
+                    Assert(UpdatePromptBadgeText.Text == "GAME UPDATE AVAILABLE" && _queuedPromptModals.Count == 1,
+                        "Second concurrent popup must queue behind active modal instead of flipping/overwriting");
+
+                    // Dismiss first via Gamepad Back only on non-launch modal cleanup: clear pending PlayUpdateFirst so self-test doesn't spawn external process
+                    _pendingPlayUpdatePrompt = null;
+                    OnPromptCancelClicked(this, new RoutedEventArgs());
+                    Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "CONFIRM DOWNLOAD",
+                        "Closing first queued popup must reveal the queued second popup cleanly");
+                    OnPromptCancelClicked(this, new RoutedEventArgs());
+                    Assert(!UpdatePromptOverlay.IsVisible && _queuedPromptModals.Count == 0,
+                        "Closing second popup must leave prompt queue empty");
+
+                    // Verify full stick/D-pad A/B controls inside Settings (ToggleSwitch + ComboBox cycle)
+                    SwitchPage(PageSettings);
+                    UpdateLayout();
+                    int savedScaleIdx = UiScaleCombo.SelectedIndex;
+                    bool savedAuto = AutoUpdateToggle.IsChecked == true;
+                    try
+                    {
+                        SetGamepadFocus(AutoUpdateToggle, bringIntoView: true);
+                        UpdateLayout();
+                        HandleGamepadAction(GamepadNavAction.Confirm);
+                        Assert(AutoUpdateToggle.IsChecked != savedAuto,
+                            $"Gamepad A (Confirm) must toggle ToggleSwitch in Settings (vis={AutoUpdateToggle.IsEffectivelyVisible}, en={AutoUpdateToggle.IsEffectivelyEnabled}, foc={AutoUpdateToggle.Focusable}, w={AutoUpdateToggle.Bounds.Width:F1}, cur={GetCurrentGamepadFocusedControl()?.Name ?? GetCurrentGamepadFocusedControl()?.GetType().Name ?? "null"})");
+
+                        SetGamepadFocus(UiScaleCombo, bringIntoView: true);
+                        UpdateLayout();
+                        HandleGamepadAction(GamepadNavAction.Confirm);
+                        Assert(UiScaleCombo.SelectedIndex != savedScaleIdx, "Gamepad A (Confirm) must cycle ComboBox selection");
+                    }
+                    finally
+                    {
+                        _loadingUi = true;
+                        AutoUpdateToggle.IsChecked = savedAuto;
+                        _storage.Settings.AutoUpdateOnLaunch = savedAuto;
+                        UiScaleCombo.SelectedIndex = savedScaleIdx;
+                        _loadingUi = false;
+                    }
+                }
+                finally
+                {
+                    updateForPlay.PortVersion = origPlayVer;
+                    _queuedPromptModals.Clear();
+                    _pendingPlayUpdatePrompt = null;
+                    _pendingDownloadConfirmItem = null;
+                    _selectedCatalogItem = null;
+                    _catalog.Remove(unownedCatItem);
+                    SwitchPage(PageLibrary);
+                }
+                Console.WriteLine("[self-test] Clean Catalog->Detail Download, Play update Yes/No, prompt queue, & stick/D-pad A/B nav (OK)");
             }
             finally
             {

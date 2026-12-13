@@ -769,7 +769,7 @@
                                  FontSize="13.5"
                                  FontWeight="SemiBold"
                                  Foreground="#F4F4F5" />
-                      <TextBlock Text="Checks Golem Play app and game updates on startup when wirelessly connected. Save files only transfer when you choose to send them."
+                      <TextBlock Text="Checks Golem Play software updates on startup (games prompt when you hit Play). Save files only transfer when you choose to send them."
                                  FontSize="11.5"
                                  Foreground="#94A3B8"
                                  LineHeight="17"

@@ -196,6 +196,10 @@ public sealed class GamepadInputService : IDisposable
     {
         var buttons = new bool[24];
         var axes = new short[16];
+        int stickDirX = 0;
+        int stickDirY = 0;
+        int dpadDirX = 0;
+        int dpadDirY = 0;
         int lastDirX = 0;
         int lastDirY = 0;
         DateTime nextRepeatX = DateTime.MinValue;
@@ -210,6 +214,10 @@ public sealed class GamepadInputService : IDisposable
                 if (_paused)
                 {
                     await Task.Delay(100, ct).ConfigureAwait(false);
+                    stickDirX = 0;
+                    stickDirY = 0;
+                    dpadDirX = 0;
+                    dpadDirY = 0;
                     lastDirX = 0;
                     lastDirY = 0;
                     continue;
@@ -247,33 +255,39 @@ public sealed class GamepadInputService : IDisposable
                 else if (type == 2 && number < axes.Length)
                 {
                     axes[number] = value;
-                    // Axis 0/6 = Left Stick X / D-Pad X, Axis 1/7 = Left Stick Y / D-Pad Y
+                    // Axis 0/1 = Left Stick X/Y, Axis 6/7 = D-Pad HAT X/Y
                     if (number == 0 || number == 6)
                     {
-                        int dir = value < -16000 ? -1 : value > 16000 ? 1 : 0;
-                        if (dir != lastDirX)
+                        int d = value < -16000 ? -1 : value > 16000 ? 1 : 0;
+                        if (number == 0) stickDirX = d;
+                        else dpadDirX = d;
+                        int dirX = dpadDirX != 0 ? dpadDirX : stickDirX;
+                        if (dirX != lastDirX)
                         {
-                            lastDirX = dir;
+                            lastDirX = dirX;
                             if (!isInit)
                             {
                                 SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
-                                if (dir < 0) Emit(GamepadNavAction.Left);
-                                else if (dir > 0) Emit(GamepadNavAction.Right);
+                                if (dirX < 0) Emit(GamepadNavAction.Left);
+                                else if (dirX > 0) Emit(GamepadNavAction.Right);
                             }
                             nextRepeatX = DateTime.UtcNow.AddMilliseconds(350);
                         }
                     }
                     else if (number == 1 || number == 7)
                     {
-                        int dir = value < -16000 ? -1 : value > 16000 ? 1 : 0;
-                        if (dir != lastDirY)
+                        int d = value < -16000 ? -1 : value > 16000 ? 1 : 0;
+                        if (number == 1) stickDirY = d;
+                        else dpadDirY = d;
+                        int dirY = dpadDirY != 0 ? dpadDirY : stickDirY;
+                        if (dirY != lastDirY)
                         {
-                            lastDirY = dir;
+                            lastDirY = dirY;
                             if (!isInit)
                             {
                                 SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
-                                if (dir < 0) Emit(GamepadNavAction.Up);
-                                else if (dir > 0) Emit(GamepadNavAction.Down);
+                                if (dirY < 0) Emit(GamepadNavAction.Up);
+                                else if (dirY > 0) Emit(GamepadNavAction.Down);
                             }
                             nextRepeatY = DateTime.UtcNow.AddMilliseconds(350);
                         }
@@ -363,8 +377,12 @@ public sealed class GamepadInputService : IDisposable
                     if (_resyncBaseline)
                     {
                         prevButtons = state.Gamepad.Buttons;
-                        lastDirX = state.Gamepad.ThumbLX < -16000 ? -1 : state.Gamepad.ThumbLX > 16000 ? 1 : 0;
-                        lastDirY = state.Gamepad.ThumbLY > 16000 ? -1 : state.Gamepad.ThumbLY < -16000 ? 1 : 0;
+                        int baseDpadX = ((prevButtons & 0x0008) != 0 ? 1 : 0) - ((prevButtons & 0x0004) != 0 ? 1 : 0);
+                        int baseDpadY = ((prevButtons & 0x0002) != 0 ? 1 : 0) - ((prevButtons & 0x0001) != 0 ? 1 : 0);
+                        int baseStickX = state.Gamepad.ThumbLX < -16000 ? -1 : state.Gamepad.ThumbLX > 16000 ? 1 : 0;
+                        int baseStickY = state.Gamepad.ThumbLY > 16000 ? -1 : state.Gamepad.ThumbLY < -16000 ? 1 : 0;
+                        lastDirX = baseDpadX != 0 ? baseDpadX : baseStickX;
+                        lastDirY = baseDpadY != 0 ? baseDpadY : baseStickY;
                         _resyncBaseline = false;
                         await Task.Delay(16, ct).ConfigureAwait(false);
                         continue;
@@ -373,10 +391,6 @@ public sealed class GamepadInputService : IDisposable
                     ushort newlyPressed = (ushort)(btns & ~prevButtons);
                     prevButtons = btns;
 
-                    if ((newlyPressed & 0x0001) != 0) Emit(GamepadNavAction.Up);
-                    if ((newlyPressed & 0x0002) != 0) Emit(GamepadNavAction.Down);
-                    if ((newlyPressed & 0x0004) != 0) Emit(GamepadNavAction.Left);
-                    if ((newlyPressed & 0x0008) != 0) Emit(GamepadNavAction.Right);
                     if ((newlyPressed & 0x1000) != 0) Emit(GamepadNavAction.Confirm);         // A / Cross
                     if ((newlyPressed & 0x2000) != 0) Emit(GamepadNavAction.Back);            // B / Circle
                     if ((newlyPressed & 0x4000) != 0) Emit(GamepadNavAction.SyncAction);      // X / Square
@@ -384,8 +398,12 @@ public sealed class GamepadInputService : IDisposable
                     if ((newlyPressed & 0x0100) != 0) Emit(GamepadNavAction.PrevTab);         // LB / L1
                     if ((newlyPressed & 0x0200) != 0) Emit(GamepadNavAction.NextTab);         // RB / R1
 
-                    int dirX = state.Gamepad.ThumbLX < -16000 ? -1 : state.Gamepad.ThumbLX > 16000 ? 1 : 0;
-                    int dirY = state.Gamepad.ThumbLY > 16000 ? -1 : state.Gamepad.ThumbLY < -16000 ? 1 : 0;
+                    int dpadX = ((btns & 0x0008) != 0 ? 1 : 0) - ((btns & 0x0004) != 0 ? 1 : 0);
+                    int dpadY = ((btns & 0x0002) != 0 ? 1 : 0) - ((btns & 0x0001) != 0 ? 1 : 0);
+                    int stickX = state.Gamepad.ThumbLX < -16000 ? -1 : state.Gamepad.ThumbLX > 16000 ? 1 : 0;
+                    int stickY = state.Gamepad.ThumbLY > 16000 ? -1 : state.Gamepad.ThumbLY < -16000 ? 1 : 0;
+                    int dirX = dpadX != 0 ? dpadX : stickX;
+                    int dirY = dpadY != 0 ? dpadY : stickY;
 
                     if (dirX != lastDirX)
                     {

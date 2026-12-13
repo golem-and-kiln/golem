@@ -248,5 +248,40 @@
       <Setter Property="BorderBrush" Value="#60A5FA" />
       <Setter Property="BorderThickness" Value="2" />
     </Style>
+
+    <Style Selector="ComboBox">
+      <Setter Property="Focusable" Value="True" />
+    </Style>
+    <Style Selector="ComboBox:focus-visible">
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+      <Setter Property="BorderThickness" Value="2.5" />
+    </Style>
+    <Style Selector="CheckBox">
+      <Setter Property="Focusable" Value="True" />
+    </Style>
+    <Style Selector="CheckBox:focus-visible">
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+    </Style>
+    <Style Selector="ToggleSwitch">
+      <Setter Property="Focusable" Value="True" />
+    </Style>
+    <Style Selector="ToggleSwitch:focus-visible">
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+
+    <!-- Global high-contrast console focus ring so cards, buttons, toggles, and dropdowns glow clearly on D-pad/stick navigation -->
+    <Style Selector=":is(Control)">
+      <Setter Property="FocusAdorner">
+        <FocusAdornerTemplate>
+          <Border BorderBrush="#38BDF8"
+                  BorderThickness="3"
+                  CornerRadius="9"
+                  Margin="-2"
+                  BoxShadow="0 0 12 1 #9938BDF8"
+                  IsHitTestVisible="False" />
+        </FocusAdornerTemplate>
+      </Setter>
+    </Style>
   </Application.Styles>
 </Application>
