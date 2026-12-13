@@ -4107,14 +4107,61 @@ public partial class MainWindow : Window
         PlayPrimaryBtn.Content = "Running...";
         SetStatus($"Starting {launchedGame.GameTitle}...");
 
-        if (IsPrimaryHandheld && CanReachAnyBuildPeer())
+        string memcardDirPreLaunch = _storage.GetGameMemcardDir(launchedGame.GameId);
+        bool hasLocalSaves = Directory.Exists(memcardDirPreLaunch)
+            && Directory.EnumerateFiles(memcardDirPreLaunch, "*", SearchOption.AllDirectories).Any();
+        if ((IsPrimaryHandheld || !hasLocalSaves) && CanReachAnyBuildPeer())
         {
             await TryAutoPullPrimarySavesBeforeLaunchAsync(launchedGame);
         }
 
         bool bugReportingEnabled = IsBugReportingEnabledForLaunch;
+        WindowState prevWindowState = WindowState;
+        bool hidForGame = false;
+        bool windowRestored = false;
+
+        void RestoreLauncherWindow()
+        {
+            if (windowRestored || _headlessRender || _runningSelfTest) return;
+            windowRestored = true;
+            try
+            {
+                if (hidForGame)
+                {
+                    Show();
+                }
+                WindowState = (OperatingSystem.IsLinux() && SteamShortcutService.IsRunningInsideGamingMode())
+                    ? WindowState.FullScreen
+                    : (prevWindowState == WindowState.Minimized ? WindowState.Normal : prevWindowState);
+                Activate();
+                Focus();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    PlayPrimaryBtn.Focus();
+                    if (_gamepadNavActive) UpdateGamepadFocusRingPosition();
+                }, DispatcherPriority.Background);
+            }
+            catch
+            {
+            }
+        }
+
         try
         {
+            if (!_headlessRender && !_runningSelfTest)
+            {
+                if (OperatingSystem.IsLinux() && SteamShortcutService.IsRunningInsideGamingMode())
+                {
+                    Hide();
+                    hidForGame = true;
+                    await Task.Delay(80);
+                }
+                else if (WindowState != WindowState.Minimized)
+                {
+                    WindowState = WindowState.Minimized;
+                }
+            }
+
             LaunchResult res = await _launcher.LaunchGameAsync(
                 launchedGame,
                 forceProton,
@@ -4122,6 +4169,7 @@ public partial class MainWindow : Window
                 msg => Dispatcher.UIThread.Post(() => SetStatus(msg)),
                 enableBugReporting: bugReportingEnabled);
 
+            RestoreLauncherWindow();
             SetStatus(res.Message);
             RefreshLibrary();
 
@@ -4198,6 +4246,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            RestoreLauncherWindow();
             SetStatus($"Launch error: {ex.Message}");
             string autoReportStatus = bugReportingEnabled
                 ? await ReportLaunchFailureAsync(
@@ -4214,6 +4263,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            RestoreLauncherWindow();
             _launching = false;
             PlayPrimaryBtn.Content = prevPlayText;
             PlayPrimaryBtn.IsEnabled = true;
@@ -4529,7 +4579,18 @@ public partial class MainWindow : Window
             }
 
             (string Host, int Port)? target = ResolveBuildTarget();
-            if (target is null) return;
+            if (_catalogViaReversePush || target is null)
+            {
+                if (!CanReachAnyBuildPeer()) return;
+                SetStatus($"Syncing latest saves for {game.GameTitle} before launch...");
+                var revRes = await SendReverseRequestAndWaitAsync("pull_saves", game.GameId, null, TimeSpan.FromSeconds(15));
+                if (string.Equals(revRes.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+                {
+                    RefreshLibrary();
+                    SetStatus($"Pre-launch save sync: {revRes.Message}");
+                }
+                return;
+            }
 
             SetStatus($"Syncing latest saves for {game.GameTitle} before launch...");
             string tmpZip = Path.Combine(_storage.SavesStagingDir, $".prelaunch_{Guid.NewGuid():N}.zip");
@@ -4555,6 +4616,19 @@ public partial class MainWindow : Window
                     _storage.MarkAllCurrentSavesOrigin(game.GameId, "Golem");
                     RefreshLibrary();
                     SetStatus($"Pre-launch save sync: loaded latest {game.GameTitle} saves from Golem Build.");
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or TimeoutException)
+            {
+                if (CanReachAnyBuildPeer())
+                {
+                    _catalogViaReversePush = true;
+                    var revRes = await SendReverseRequestAndWaitAsync("pull_saves", game.GameId, null, TimeSpan.FromSeconds(15));
+                    if (string.Equals(revRes.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        RefreshLibrary();
+                        SetStatus($"Pre-launch save sync: {revRes.Message}");
+                    }
                 }
             }
             finally
@@ -9696,6 +9770,79 @@ public partial class MainWindow : Window
                 }
 
                 Console.WriteLine("[self-test] Proton Sniper environment isolation, broken-release filter & verbose bug bundle (OK)");
+
+                // 14. Save sync blank GPK1 regression guard, BaseRevision=0 protection, manual forceOverwrite, and CopyMissingFilesOnly
+                string saveTestRoot = Path.Combine(Path.GetTempPath(), $"golem_save_test_{Guid.NewGuid():N}");
+                try
+                {
+                    string liveDir = Path.Combine(saveTestRoot, "live");
+                    string stageDir = Path.Combine(saveTestRoot, "stage");
+                    string bakDir = Path.Combine(saveTestRoot, "bak");
+                    string revFile = Path.Combine(saveTestRoot, "save_revision.json");
+                    string remoteDir = Path.Combine(saveTestRoot, "remote");
+                    string zipBlank = Path.Combine(saveTestRoot, "blank.zip");
+                    string zipReal = Path.Combine(saveTestRoot, "real.zip");
+                    Directory.CreateDirectory(liveDir);
+                    Directory.CreateDirectory(remoteDir);
+
+                    byte[] populatedPak = new byte[0x200];
+                    populatedPak[0] = (byte)'G'; populatedPak[1] = (byte)'P'; populatedPak[2] = (byte)'K'; populatedPak[3] = (byte)'1';
+                    populatedPak[0x70] = 0x42; populatedPak[0x71] = 0x99;
+                    string livePak = Path.Combine(liveDir, "controller_pak_p1.pak");
+                    File.WriteAllBytes(livePak, populatedPak);
+                    File.SetLastWriteTimeUtc(livePak, DateTime.UtcNow.AddMinutes(-10));
+                    SaveRevisionState seededRev = SaveRevisionTracker.RecordSyncedState(liveDir, revFile, "cvl-test", 2, "Golem");
+
+                    byte[] blankPak = new byte[0x200];
+                    blankPak[0] = (byte)'G'; blankPak[1] = (byte)'P'; blankPak[2] = (byte)'K'; blankPak[3] = (byte)'1';
+                    string remotePak = Path.Combine(remoteDir, "controller_pak_p1.pak");
+                    File.WriteAllBytes(remotePak, blankPak);
+                    File.SetLastWriteTimeUtc(remotePak, DateTime.UtcNow);
+
+                    Task.Run(() => SaveStagingManager.CreateSaveZipAsync(remoteDir, "cvl-test", "Castlevania", "n64", "Deck", zipBlank, saveRevision: 3, baseRevision: 0))
+                        .GetAwaiter().GetResult();
+                    SaveSyncResponse autoBlankResp = Task.Run(() => SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                        zipBlank, liveDir, stageDir, bakDir, "cvl-test", "Castlevania", "n64", seededRev, revFile, "Golem Play", forceOverwrite: false))
+                        .GetAwaiter().GetResult();
+                    Assert(autoBlankResp.Status == SaveSyncStatus.ConflictHeld,
+                        $"Auto-sync with blank GPK1 / BaseRevision=0 must hold conflict instead of overwriting populated save, got {autoBlankResp.Status}");
+                    Assert(File.ReadAllBytes(livePak)[0x70] == 0x42,
+                        "Populated local controller_pak_p1.pak must remain intact after ConflictHeld");
+
+                    // Manual force push of older real save over newer blank local save
+                    File.WriteAllBytes(livePak, blankPak);
+                    File.SetLastWriteTimeUtc(livePak, DateTime.UtcNow);
+                    SaveRevisionState blankRev = SaveRevisionTracker.RefreshAndGetState(liveDir, revFile, "cvl-test", "Golem Play");
+                    File.WriteAllBytes(remotePak, populatedPak);
+                    File.SetLastWriteTimeUtc(remotePak, DateTime.UtcNow.AddHours(-2));
+                    Task.Run(() => SaveStagingManager.CreateSaveZipAsync(remoteDir, "cvl-test", "Castlevania", "n64", "PC", zipReal, saveRevision: 1, baseRevision: 0))
+                        .GetAwaiter().GetResult();
+                    SaveSyncResponse forceResp = Task.Run(() => SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                        zipReal, liveDir, stageDir, bakDir, "cvl-test", "Castlevania", "n64", blankRev, revFile, "Golem", forceOverwrite: true))
+                        .GetAwaiter().GetResult();
+                    Assert(forceResp.Status == SaveSyncStatus.AutoPromoted && File.ReadAllBytes(livePak)[0x70] == 0x42,
+                        $"Manual forceOverwrite push must promote real save over newer blank local pak, got {forceResp.Status}");
+                    Assert(SaveStagingManager.ListPendingConflicts(stageDir).Count == 0,
+                        "Manual forceOverwrite push must clear stale pending save conflicts");
+
+                    // Non-overwriting migration check for CopyMissingFilesOnly
+                    string migSrc = Path.Combine(saveTestRoot, "mig_src");
+                    string migDst = Path.Combine(saveTestRoot, "mig_dst");
+                    Directory.CreateDirectory(migSrc);
+                    Directory.CreateDirectory(migDst);
+                    File.WriteAllBytes(Path.Combine(migDst, "controller_pak_p1.pak"), populatedPak);
+                    File.WriteAllBytes(Path.Combine(migSrc, "controller_pak_p1.pak"), blankPak);
+                    File.WriteAllText(Path.Combine(migSrc, "extra.txt"), "kept");
+                    GameLauncherService.CopyMissingFilesOnly(migSrc, migDst);
+                    Assert(File.ReadAllBytes(Path.Combine(migDst, "controller_pak_p1.pak"))[0x70] == 0x42
+                        && File.Exists(Path.Combine(migDst, "extra.txt")),
+                        "CopyMissingFilesOnly must never overwrite existing sacred saves while migrating missing files");
+                    Console.WriteLine("[self-test] Save sync GPK1 guard, manual force-overwrite push & non-overwriting symlink migration (OK)");
+                }
+                finally
+                {
+                    try { if (Directory.Exists(saveTestRoot)) Directory.Delete(saveTestRoot, recursive: true); } catch { }
+                }
             }
             finally
             {

@@ -75,7 +75,337 @@ float key_pill_width(const char* key_label, const char* action_label, float s) {
     return ks.x + pad_x * 2.0f + 5.0f * s + as.x;
 }
 
+/* ---- Filtered Single-Controller Gamepad Navigation --------------------------------------------- */
+enum class NavDir : int { None = 0, Up, Down, Left, Right };
+
+NavDir opposite_nav_dir(NavDir d) {
+    switch (d) {
+        case NavDir::Up:    return NavDir::Down;
+        case NavDir::Down:  return NavDir::Up;
+        case NavDir::Left:  return NavDir::Right;
+        case NavDir::Right: return NavDir::Left;
+        default:            return NavDir::None;
+    }
+}
+
+struct NavStickFilter {
+    NavDir active_dir = NavDir::None;
+    NavDir blocked_opposite = NavDir::None;
+    uint32_t release_ms = 0;
+
+    static constexpr int kEngage = 18000;
+    static constexpr int kRelease = 10500;
+    static constexpr float kEnterDominance = 1.25f;
+    static constexpr float kSwitchDominance = 1.35f;
+    static constexpr uint32_t kSnapbackGuardMs = 85u;
+
+    void Reset() {
+        active_dir = NavDir::None;
+        blocked_opposite = NavDir::None;
+        release_ms = 0;
+    }
+
+    NavDir Update(int raw_x, int raw_y, uint32_t now_ms) {
+        int clamped_x = std::max(-32767, std::min(32767, raw_x));
+        int clamped_y = std::max(-32767, std::min(32767, raw_y));
+        int ax = std::abs(clamped_x);
+        int ay = std::abs(clamped_y);
+
+        if (active_dir != NavDir::None) {
+            bool is_horiz = (active_dir == NavDir::Left || active_dir == NavDir::Right);
+            int cur_val = is_horiz ? clamped_x : clamped_y;
+            int expected_sign = (active_dir == NavDir::Right || active_dir == NavDir::Down) ? 1 : -1;
+            int cur_signed = cur_val * expected_sign;
+            int perp_abs = is_horiz ? ay : ax;
+
+            if (cur_signed < kRelease) {
+                blocked_opposite = opposite_nav_dir(active_dir);
+                release_ms = now_ms;
+                active_dir = NavDir::None;
+            } else if (perp_abs >= kEngage && (float)perp_abs >= (float)cur_signed * kSwitchDominance) {
+                active_dir = is_horiz
+                    ? (clamped_y < 0 ? NavDir::Up : NavDir::Down)
+                    : (clamped_x < 0 ? NavDir::Left : NavDir::Right);
+                return active_dir;
+            } else {
+                return active_dir;
+            }
+        }
+
+        if (ax < kEngage && ay < kEngage) {
+            return NavDir::None;
+        }
+
+        NavDir cand = NavDir::None;
+        if (ax >= ay && (float)ax >= (float)ay * kEnterDominance && ax >= kEngage) {
+            cand = (clamped_x < 0) ? NavDir::Left : NavDir::Right;
+        } else if (ay > ax && (float)ay >= (float)ax * kEnterDominance && ay >= kEngage) {
+            cand = (clamped_y < 0) ? NavDir::Up : NavDir::Down;
+        }
+        if (cand == NavDir::None) {
+            return NavDir::None;
+        }
+        if (cand == blocked_opposite && (now_ms - release_ms) < kSnapbackGuardMs) {
+            return NavDir::None;
+        }
+        blocked_opposite = NavDir::None;
+        active_dir = cand;
+        return active_dir;
+    }
+};
+
+SDL_GameController* s_nav_controller = nullptr;
+SDL_JoystickID s_nav_instance_id = -1;
+uint32_t s_last_ctrl_scan_ms = 0;
+int s_last_joy_count = -1;
+bool s_quiet_until_release = false;
+uint32_t s_quiet_start_ms = 0;
+NavStickFilter s_stick_filter;
+
+bool str_contains_ci(const char* hay, const char* needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nlen = std::strlen(needle);
+    for (const char* p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               std::tolower(static_cast<unsigned char>(p[i])) ==
+                   std::tolower(static_cast<unsigned char>(needle[i]))) {
+            ++i;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+bool is_non_gamepad_sensor_device(const char* name) {
+    if (!name || !name[0]) return false;
+    return str_contains_ci(name, "motion") ||
+           str_contains_ci(name, "gyro") ||
+           str_contains_ci(name, "imu") ||
+           str_contains_ci(name, "touchpad") ||
+           str_contains_ci(name, "accel") ||
+           str_contains_ci(name, "sensor");
+}
+
+int score_controller_name(const char* name) {
+    if (!name || !name[0]) return 10;
+    if (str_contains_ci(name, "steam virtual gamepad")) return 120;
+    if (str_contains_ci(name, "steam deck")) return 80;
+    if (str_contains_ci(name, "xinput") || str_contains_ci(name, "xbox") || str_contains_ci(name, "valve")) return 60;
+    return 20;
+}
+
+SDL_GameController* ensure_nav_controller(uint32_t now_ms) {
+    if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) == 0) {
+        if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
+            return nullptr;
+        }
+    }
+
+    int joy_count = SDL_NumJoysticks();
+    bool attached = s_nav_controller && SDL_GameControllerGetAttached(s_nav_controller);
+    bool need_scan = !attached || joy_count != s_last_joy_count || (now_ms - s_last_ctrl_scan_ms) >= 350u;
+    if (!need_scan) {
+        return s_nav_controller;
+    }
+
+    s_last_ctrl_scan_ms = now_ms;
+    s_last_joy_count = joy_count;
+
+    int best_idx = -1;
+    int best_score = -1;
+    for (int i = 0; i < joy_count; ++i) {
+        if (!SDL_IsGameController(i)) continue;
+        const char* name = SDL_GameControllerNameForIndex(i);
+        if (!name || !name[0]) name = SDL_JoystickNameForIndex(i);
+        if (is_non_gamepad_sensor_device(name)) continue;
+        int sc = score_controller_name(name);
+        if (sc > best_score) {
+            best_score = sc;
+            best_idx = i;
+        }
+    }
+
+    if (best_idx < 0) {
+        if (s_nav_controller) {
+            SDL_GameControllerClose(s_nav_controller);
+            s_nav_controller = nullptr;
+            s_nav_instance_id = -1;
+        }
+        return nullptr;
+    }
+
+    SDL_JoystickID best_id = SDL_JoystickGetDeviceInstanceID(best_idx);
+    if (attached && best_id >= 0 && best_id == s_nav_instance_id) {
+        return s_nav_controller;
+    }
+
+    if (s_nav_controller) {
+        SDL_GameControllerClose(s_nav_controller);
+        s_nav_controller = nullptr;
+        s_nav_instance_id = -1;
+    }
+
+    s_nav_controller = SDL_GameControllerOpen(best_idx);
+    if (s_nav_controller) {
+        SDL_Joystick* joy = SDL_GameControllerGetJoystick(s_nav_controller);
+        s_nav_instance_id = joy ? SDL_JoystickInstanceID(joy) : best_id;
+    }
+    return s_nav_controller;
+}
+
+void clear_all_imgui_gamepad_keys(ImGuiIO& io) {
+    static constexpr ImGuiKey kDigitalKeys[] = {
+        ImGuiKey_GamepadStart,
+        ImGuiKey_GamepadBack,
+        ImGuiKey_GamepadFaceLeft,
+        ImGuiKey_GamepadFaceRight,
+        ImGuiKey_GamepadFaceUp,
+        ImGuiKey_GamepadFaceDown,
+        ImGuiKey_GamepadDpadLeft,
+        ImGuiKey_GamepadDpadRight,
+        ImGuiKey_GamepadDpadUp,
+        ImGuiKey_GamepadDpadDown,
+        ImGuiKey_GamepadL1,
+        ImGuiKey_GamepadR1,
+        ImGuiKey_GamepadL3,
+        ImGuiKey_GamepadR3,
+    };
+    static constexpr ImGuiKey kAnalogKeys[] = {
+        ImGuiKey_GamepadL2,
+        ImGuiKey_GamepadR2,
+        ImGuiKey_GamepadLStickLeft,
+        ImGuiKey_GamepadLStickRight,
+        ImGuiKey_GamepadLStickUp,
+        ImGuiKey_GamepadLStickDown,
+        ImGuiKey_GamepadRStickLeft,
+        ImGuiKey_GamepadRStickRight,
+        ImGuiKey_GamepadRStickUp,
+        ImGuiKey_GamepadRStickDown,
+    };
+    for (ImGuiKey k : kDigitalKeys) {
+        io.AddKeyEvent(k, false);
+    }
+    for (ImGuiKey k : kAnalogKeys) {
+        io.AddKeyAnalogEvent(k, false, 0.0f);
+    }
+}
+
+bool any_digital_nav_button_held(SDL_GameController* gc) {
+    if (!gc) return false;
+    static constexpr SDL_GameControllerButton kButtons[] = {
+        SDL_CONTROLLER_BUTTON_A,
+        SDL_CONTROLLER_BUTTON_B,
+        SDL_CONTROLLER_BUTTON_X,
+        SDL_CONTROLLER_BUTTON_Y,
+        SDL_CONTROLLER_BUTTON_BACK,
+        SDL_CONTROLLER_BUTTON_START,
+        SDL_CONTROLLER_BUTTON_LEFTSTICK,
+        SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+        SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+        SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+        SDL_CONTROLLER_BUTTON_DPAD_UP,
+        SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+        SDL_CONTROLLER_BUTTON_DPAD_LEFT,
+        SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+    };
+    for (SDL_GameControllerButton b : kButtons) {
+        if (SDL_GameControllerGetButton(gc, b) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
+
+void GolemOverlay_ResetGamepadNav(bool wait_for_release, uint32_t now_ms) {
+    s_quiet_until_release = wait_for_release;
+    s_quiet_start_ms = now_ms;
+    s_stick_filter.Reset();
+}
+
+void GolemOverlay_ShutdownGamepadNav(void) {
+    s_quiet_until_release = false;
+    s_stick_filter.Reset();
+    if (s_nav_controller) {
+        SDL_GameControllerClose(s_nav_controller);
+        s_nav_controller = nullptr;
+        s_nav_instance_id = -1;
+    }
+    s_last_joy_count = -1;
+}
+
+void GolemOverlay_PollGamepadNav(uint32_t now_ms, bool suppress_input) {
+    ImGuiIO& io = ImGui::GetIO();
+    SDL_GameControllerUpdate();
+    SDL_GameController* gc = ensure_nav_controller(now_ms);
+    if (!gc) {
+        io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+        s_quiet_until_release = false;
+        s_stick_filter.Reset();
+        clear_all_imgui_gamepad_keys(io);
+        return;
+    }
+
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+
+    if (suppress_input) {
+        s_quiet_until_release = true;
+        s_quiet_start_ms = now_ms;
+        s_stick_filter.Reset();
+        clear_all_imgui_gamepad_keys(io);
+        return;
+    }
+
+    if (s_quiet_until_release) {
+        bool held = any_digital_nav_button_held(gc);
+        if (!held || (now_ms - s_quiet_start_ms) >= 350u) {
+            s_quiet_until_release = false;
+        } else {
+            s_stick_filter.Reset();
+            clear_all_imgui_gamepad_keys(io);
+            return;
+        }
+    }
+
+    const int lx = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
+    const int ly = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY);
+    const NavDir stick_dir = s_stick_filter.Update(lx, ly, now_ms);
+
+    const bool dpad_up    = SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_UP) != 0;
+    const bool dpad_down  = SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_DOWN) != 0;
+    const bool dpad_left  = SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_LEFT) != 0;
+    const bool dpad_right = SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) != 0;
+
+    io.AddKeyEvent(ImGuiKey_GamepadDpadUp,    dpad_up    || (stick_dir == NavDir::Up));
+    io.AddKeyEvent(ImGuiKey_GamepadDpadDown,  dpad_down  || (stick_dir == NavDir::Down));
+    io.AddKeyEvent(ImGuiKey_GamepadDpadLeft,  dpad_left  || (stick_dir == NavDir::Left));
+    io.AddKeyEvent(ImGuiKey_GamepadDpadRight, dpad_right || (stick_dir == NavDir::Right));
+
+    io.AddKeyEvent(ImGuiKey_GamepadFaceDown,  SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_A) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadFaceRight, SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_B) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadFaceLeft,  SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_X) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadFaceUp,    SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_Y) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadL1,        SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadR1,        SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadStart,     SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_START) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadBack,      SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_BACK) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadL3,        SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSTICK) != 0);
+    io.AddKeyEvent(ImGuiKey_GamepadR3,        SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSTICK) != 0);
+
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadL2,          false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadR2,          false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickLeft,  false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickRight, false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickUp,    false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadLStickDown,  false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickLeft,  false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickRight, false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickUp,    false, 0.0f);
+    io.AddKeyAnalogEvent(ImGuiKey_GamepadRStickDown,  false, 0.0f);
+}
 
 bool GolemOverlay_IsBugReportingEnabled(void) {
     const char* v = std::getenv("GOLEM_BUG_REPORT_ENABLED");
@@ -435,7 +765,7 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
             }
             bool hovered = ImGui::IsItemHovered();
             bool focused = ImGui::IsItemFocused();
-            if (focused && !capturing && !typing &&
+            if (focused && !sidebar_focus_req && !capturing && !typing &&
                 (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) ||
                  ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, false) ||
                  ImGui::IsKeyPressed(ImGuiKey_RightArrow, false))) {
@@ -538,7 +868,7 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
                 case GolemOverlayTab::QuickMenu:
                     flags |= GolemOverlay_DrawQuickMenuPage(st, pal, content_focus_req);
                     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-                        !capturing && !typing &&
+                        !content_focus_req && !capturing && !typing &&
                         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
                         !ImGui::IsAnyItemActive() &&
                         (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ||

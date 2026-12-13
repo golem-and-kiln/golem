@@ -700,6 +700,7 @@ void render_one_frame(PreviewApp& app, float t_sec, uint32_t now_ms, const std::
     GolemOverlay_SyncScaleForSize(app.st.theme, (float)mw, (float)mh, false);
     ImGui_ImplSDLRenderer2_NewFrame();
     ImGui_ImplSDL2_NewFrame();
+    GolemOverlay_PollGamepadNav(now_ms);
     ImGui::NewFrame();
 
     bool want_text = ImGui::GetIO().WantTextInput;
@@ -757,6 +758,7 @@ void render_one_frame(PreviewApp& app, float t_sec, uint32_t now_ms, const std::
         GolemOverlay_SyncScaleForSize(app.st.theme, (float)pw, (float)ph, true);
         ImGui_ImplSDLRenderer2_NewFrame();
         ImGui_ImplSDL2_NewFrame();
+        GolemOverlay_PollGamepadNav(now_ms);
         ImGui::NewFrame();
         sync_thumb_ids(app, true);
 
@@ -903,6 +905,7 @@ int main(int argc, char** argv) {
     ImGui::GetIO().IniFilename = nullptr;
     GolemOverlay_InitContext(&app.main_fonts, app.st.theme, app.main_win);
     ImGui_ImplSDL2_InitForSDLRenderer(app.main_win, app.main_ren);
+    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
     ImGui_ImplSDLRenderer2_Init(app.main_ren);
 
     app.pop_ctx = ImGui::CreateContext();
@@ -911,6 +914,7 @@ int main(int argc, char** argv) {
     ImGui::GetIO().IniFilename = nullptr;
     GolemOverlay_InitContext(&app.pop_fonts, app.st.theme, app.pop_win);
     ImGui_ImplSDL2_InitForSDLRenderer(app.pop_win, app.pop_ren);
+    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
     ImGui_ImplSDLRenderer2_Init(app.pop_ren);
 
     ImGui::SetCurrentContext(app.main_ctx);

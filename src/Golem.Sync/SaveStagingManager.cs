@@ -90,7 +90,8 @@ public static class SaveStagingManager
         SaveRevisionState? localRevisionState = null,
         string? localRevisionStatePath = null,
         string incomingOrigin = "Golem",
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool forceOverwrite = false)
     {
         Directory.CreateDirectory(liveMemcardDir);
         Directory.CreateDirectory(stagingRoot);
@@ -153,6 +154,29 @@ public static class SaveStagingManager
                 Status = SaveSyncStatus.Identical,
                 GameId = gameId,
                 Message = "Both local and incoming save folders are empty."
+            };
+        }
+
+        if (forceOverwrite && incomingFiles.Count > 0)
+        {
+            string? backupDir = localFiles.Count > 0 ? BackupDirectory(liveMemcardDir, backupRoot, stamp) : null;
+            PromoteFiles(payloadDir, liveMemcardDir, incomingFiles);
+            int syncedRev = Math.Max((localRevisionState?.Revision ?? 0) + 1, incomingManifest?.SaveRevision ?? 1);
+            if (!string.IsNullOrWhiteSpace(localRevisionStatePath))
+            {
+                SaveRevisionTracker.RecordSyncedState(liveMemcardDir, localRevisionStatePath, gameId, Math.Max(1, syncedRev), incomingOrigin);
+            }
+            TryDeleteDir(stageDir);
+            ClearPendingConflicts(stagingRoot);
+            return new SaveSyncResponse
+            {
+                Status = SaveSyncStatus.AutoPromoted,
+                GameId = gameId,
+                FilesUpdated = incomingFiles.Count,
+                BackupDir = backupDir,
+                Message = backupDir is null
+                    ? $"Force-promoted {incomingFiles.Count} save file(s) from manual push."
+                    : $"Manual push backed up local saves and force-promoted {incomingFiles.Count} save file(s)."
             };
         }
 
@@ -308,6 +332,9 @@ public static class SaveStagingManager
             };
         }
 
+        bool hasPopulatedPakRegression = HasPopulatedControllerPakRegression(liveMemcardDir, payloadDir, incomingFiles, localFiles);
+        bool allLocalDifferingPaksBlank = AreAllDifferingLocalNonMetaFilesBlankPaks(liveMemcardDir, payloadDir, incomingFiles, localFiles);
+
         if (incomingFiles.Count > 0 && !hasDifferingSharedFile && !hasLocalOnlyFile)
         {
             safeToAutoPromote = true;
@@ -321,6 +348,22 @@ public static class SaveStagingManager
         else if (revisionDecision.HasValue)
         {
             safeToAutoPromote = revisionDecision.Value;
+        }
+
+        if (hasPopulatedPakRegression)
+        {
+            safeToAutoPromote = false;
+            revisionReason = "Incoming N64 Controller Pak appears empty compared to populated local save";
+        }
+        else if (localFiles.Count > 0
+                 && incomingManifest is not null
+                 && incomingManifest.BaseRevision == 0
+                 && localRevisionState is not null
+                 && localRevisionState.Revision > 0
+                 && !allLocalDifferingPaksBlank)
+        {
+            safeToAutoPromote = false;
+            revisionReason = "Incoming save has never synced from this device (BaseRevision=0) — refusing to auto-overwrite existing local saves";
         }
 
         if (safeToAutoPromote)
@@ -536,6 +579,94 @@ public static class SaveStagingManager
         string fileName = Path.GetFileName((relativePath ?? "").Replace('\\', '/'));
         return string.Equals(fileName, "mods.json", StringComparison.OrdinalIgnoreCase)
             || string.Equals(fileName, "mods.json.bak", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsGolemControllerPak(string path, out bool hasPayloadData)
+    {
+        hasPayloadData = false;
+        try
+        {
+            if (!File.Exists(path)) return false;
+            byte[] bytes = File.ReadAllBytes(path);
+            if (bytes.Length < 0x100) return false;
+            if (bytes[0] != (byte)'G' || bytes[1] != (byte)'P' || bytes[2] != (byte)'K' || bytes[3] != (byte)'1')
+            {
+                return false;
+            }
+            for (int i = 0x6E; i < bytes.Length; i++)
+            {
+                if (bytes[i] != 0)
+                {
+                    hasPayloadData = true;
+                    break;
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool HasPopulatedControllerPakRegression(
+        string liveMemcardDir,
+        string payloadDir,
+        Dictionary<string, SaveFileEntry> incomingFiles,
+        Dictionary<string, SaveFileEntry> localFiles)
+    {
+        foreach (KeyValuePair<string, SaveFileEntry> kv in incomingFiles)
+        {
+            if (!localFiles.TryGetValue(kv.Key, out SaveFileEntry? loc)) continue;
+            if (string.Equals(kv.Value.Sha256, loc.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
+            string locPath = SyncPathHelper.GetSafeSubPath(liveMemcardDir, kv.Key);
+            string incPath = SyncPathHelper.GetSafeSubPath(payloadDir, kv.Key);
+            if (IsGolemControllerPak(locPath, out bool locHasData)
+                && IsGolemControllerPak(incPath, out bool incHasData)
+                && locHasData
+                && !incHasData)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool AreAllDifferingLocalNonMetaFilesBlankPaks(
+        string liveMemcardDir,
+        string payloadDir,
+        Dictionary<string, SaveFileEntry> incomingFiles,
+        Dictionary<string, SaveFileEntry> localFiles)
+    {
+        bool sawDifferingNonMeta = false;
+        foreach (KeyValuePair<string, SaveFileEntry> kv in localFiles)
+        {
+            if (IsMetadataOnlyFile(kv.Key)) continue;
+            if (!incomingFiles.TryGetValue(kv.Key, out SaveFileEntry? inc)) return false;
+            if (string.Equals(inc.Sha256, kv.Value.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
+            sawDifferingNonMeta = true;
+            string locPath = SyncPathHelper.GetSafeSubPath(liveMemcardDir, kv.Key);
+            string incPath = SyncPathHelper.GetSafeSubPath(payloadDir, kv.Key);
+            if (!IsGolemControllerPak(locPath, out bool locHasData) || locHasData) return false;
+            if (!IsGolemControllerPak(incPath, out bool incHasData) || !incHasData) return false;
+        }
+        return sawDifferingNonMeta;
+    }
+
+    private static void ClearPendingConflicts(string stagingRoot)
+    {
+        if (!Directory.Exists(stagingRoot)) return;
+        try
+        {
+            foreach (string conflictFile in Directory.EnumerateFiles(stagingRoot, ConflictFileName, SearchOption.AllDirectories))
+            {
+                string? dir = Path.GetDirectoryName(conflictFile);
+                if (!string.IsNullOrWhiteSpace(dir)) TryDeleteDir(dir);
+            }
+        }
+        catch
+        {
+        }
     }
 
     private static void TryDeleteDir(string dir)

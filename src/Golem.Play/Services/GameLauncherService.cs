@@ -778,7 +778,7 @@ public sealed class GameLauncherService
         }
     }
 
-    private static bool TryCreateDirSymlink(string linkPath, string targetPath)
+    internal static bool TryCreateDirSymlink(string linkPath, string targetPath)
     {
         if (!OperatingSystem.IsLinux()) return false;
         try
@@ -793,7 +793,7 @@ public sealed class GameLauncherService
                 }
                 else
                 {
-                    CopyDirectoryIfNewer(linkPath, targetPath);
+                    CopyMissingFilesOnly(linkPath, targetPath);
                     Directory.Delete(linkPath, recursive: true);
                 }
             }
@@ -846,6 +846,24 @@ public sealed class GameLauncherService
             if (!File.Exists(dest) || File.GetLastWriteTimeUtc(file) > File.GetLastWriteTimeUtc(dest))
             {
                 File.Copy(file, dest, overwrite: true);
+                File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(file));
+            }
+        }
+    }
+
+    internal static void CopyMissingFilesOnly(string srcDir, string dstDir)
+    {
+        Directory.CreateDirectory(dstDir);
+        if (!Directory.Exists(srcDir)) return;
+        foreach (string file in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(srcDir, file);
+            string dest = Path.Combine(dstDir, rel);
+            string? parent = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            if (!File.Exists(dest))
+            {
+                File.Copy(file, dest, overwrite: false);
                 File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(file));
             }
         }

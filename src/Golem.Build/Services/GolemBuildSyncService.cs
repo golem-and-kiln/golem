@@ -2021,7 +2021,8 @@ public sealed class GolemBuildSyncService : IDisposable
                 gameId,
                 tmpZip,
                 ct: ct,
-                authToken: target.AuthToken).ConfigureAwait(false);
+                authToken: target.AuthToken,
+                forceOverwrite: !isAutoSync).ConfigureAwait(false);
 
             SaveSyncStatus status = resp?.Status ?? SaveSyncStatus.AutoPromoted;
             string msg = resp?.Message ?? "Saves sent.";

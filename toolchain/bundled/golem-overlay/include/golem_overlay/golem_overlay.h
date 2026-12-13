@@ -6,6 +6,13 @@
 /* Initialize fonts/theme on the currently bound ImGuiContext. */
 void GolemOverlay_InitContext(GolemFonts* out_fonts, const GolemThemeConfig& theme, void* sdl_window = nullptr);
 
+/* Filtered single-controller SDL2 gamepad navigation for the currently bound ImGuiContext.
+ * Ports must call ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0)
+ * and call GolemOverlay_PollGamepadNav(SDL_GetTicks(), is_capturing) after ImGui_ImplSDL2_NewFrame(). */
+void GolemOverlay_ResetGamepadNav(bool wait_for_release, uint32_t now_ms);
+void GolemOverlay_PollGamepadNav(uint32_t now_ms, bool suppress_input = false);
+void GolemOverlay_ShutdownGamepadNav(void);
+
 /* Returns true when GOLEM_BUG_REPORT_ENABLED=1 (dev launches only). */
 bool GolemOverlay_IsBugReportingEnabled(void);
 

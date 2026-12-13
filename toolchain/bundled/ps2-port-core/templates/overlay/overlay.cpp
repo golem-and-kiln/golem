@@ -72,7 +72,6 @@ bool drawn; // the Vulkan presenter: this vblank's draw lists are ImGui's draw d
 bool text_input_active;
 bool overlay_open;
 bool debug_f8_open;
-bool pad_quiet = false;
 Uint32 pad_absorb_until_ms = 0;
 bool bug_staging;
 bool bug_report_open;
@@ -279,7 +278,7 @@ bool ensure_ext_window() {
         destroy_ext_window();
         return false;
     }
-    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_AutoAll);
+    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
     ImGui::SetCurrentContext(prev != nullptr ? prev : main_ctx);
     ext_win_id = SDL_GetWindowID(ext_win);
     if (!ext_atexit_registered) {
@@ -387,12 +386,13 @@ void set_open(bool value) {
         return;
     overlay_open = value;
     if (overlay_open) {
-        pad_quiet = true;
+        GolemOverlay_ResetGamepadNav(true, SDL_GetTicks());
         pad_absorb_until_ms = 0;
         if (!shot_mode) {
             g_state.active_tab = GolemOverlayTab::QuickMenu;
         }
     } else {
+        GolemOverlay_ResetGamepadNav(false, SDL_GetTicks());
         pad_absorb_until_ms = SDL_GetTicks() + 240u;
     }
     if (overlay_open && !show_settings && !show_about)
@@ -2568,7 +2568,7 @@ extern "C" void port_overlay_init(void *sdl_window, void *sdl_renderer) {
         std::fprintf(stderr, "[overlay] Dear ImGui did not start: no overlay\n");
         return;
     }
-    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_AutoAll);
+    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
     ready = true;
     std::fprintf(stderr, "[overlay] F1 opens the settings\n");
 }
@@ -2822,8 +2822,6 @@ extern "C" void port_overlay_draw(int x, int y, int width, int height) {
     // the controller does not steer the overlay while a slot waits for its button, nor until that
     // button is let go (else the press that binds it would also press the slot again)
     bool listening = port_controls_listening(nullptr, nullptr) != 0;
-    if (listening)
-        pad_quiet = true;
 
     const bool use_ext = want_ext_window() && ensure_ext_window();
     if (use_ext) {
@@ -2864,20 +2862,11 @@ extern "C" void port_overlay_draw(int x, int y, int width, int height) {
         ImGui::SetCurrentContext(ext_ctx);
         sync_scale_for_target(ext_win, true, ext_applied_scale, ext_applied_ui_scale);
         ImGuiIO &ext_io = ImGui::GetIO();
-        if (pad_quiet)
-            ext_io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
-        else
-            ext_io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
         ext_io.MouseDrawCursor = false;
         ImGui_ImplSDLRenderer2_NewFrame();
         ImGui_ImplSDL2_NewFrame();
+        GolemOverlay_PollGamepadNav(SDL_GetTicks(), listening);
         ImGui::NewFrame();
-        if (pad_quiet && !listening) {
-            bool held = false;
-            for (int key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown; key++)
-                held |= ImGui::IsKeyDown((ImGuiKey)key);
-            pad_quiet = held;
-        }
         if (bug_report_open) {
             bug_report_window(true);
         } else if (overlay_open) {
@@ -2901,11 +2890,6 @@ extern "C" void port_overlay_draw(int x, int y, int width, int height) {
     if (ext_shown)
         hide_ext_window();
 
-    if (pad_quiet)
-        io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
-    else
-        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
-
     bool show_cursor = menu_cursor_visible();
     if (show_cursor) {
         ensure_custom_cursor_rect();
@@ -2921,6 +2905,7 @@ extern "C" void port_overlay_draw(int x, int y, int width, int height) {
 #endif
     }
     ImGui_ImplSDL2_NewFrame();
+    GolemOverlay_PollGamepadNav(SDL_GetTicks(), listening);
     if (show_cursor) {
         int mx = 0, my = 0;
         SDL_GetMouseState(&mx, &my);
@@ -2929,12 +2914,6 @@ extern "C" void port_overlay_draw(int x, int y, int width, int height) {
     ImGui::NewFrame();
     if (show_cursor) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
-    }
-    if (pad_quiet && !listening) {
-        bool held = false;
-        for (int key = ImGuiKey_GamepadStart; key <= ImGuiKey_GamepadRStickDown; key++)
-            held |= ImGui::IsKeyDown((ImGuiKey)key);
-        pad_quiet = held;
     }
     draw_toast();
     draw_fast_forward_badge();

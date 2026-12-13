@@ -388,6 +388,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     await ctx.Request.Body.CopyToAsync(fs, ct).ConfigureAwait(false);
                 }
 
+                bool forceOverwrite = string.Equals(ctx.Request.Query["force"].FirstOrDefault(), "1", StringComparison.Ordinal);
                 SaveRevisionState localRev = storage.RefreshSaveRevision(safeId, "Golem Play");
                 SaveSyncResponse response = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
                     tmpZip,
@@ -398,7 +399,8 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
                     localRevisionState: localRev,
                     localRevisionStatePath: storage.GetSaveRevisionPath(safeId),
                     incomingOrigin: "Golem",
-                    ct: ct).ConfigureAwait(false);
+                    ct: ct,
+                    forceOverwrite: forceOverwrite).ConfigureAwait(false);
 
                 if (response.Status == SaveSyncStatus.AutoPromoted)
                 {

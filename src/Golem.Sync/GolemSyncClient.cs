@@ -247,11 +247,12 @@ public sealed class GolemSyncClient : IDisposable
         string saveZipPath,
         IProgress<TransferProgress>? progress = null,
         CancellationToken ct = default,
-        string? authToken = null)
+        string? authToken = null,
+        bool forceOverwrite = false)
     {
         string fileName = Path.GetFileName(saveZipPath);
         long size = new FileInfo(saveZipPath).Length;
-        string url = $"{BuildBaseUrl(host, port)}/api/saves/{Uri.EscapeDataString(gameId)}";
+        string url = $"{BuildBaseUrl(host, port)}/api/saves/{Uri.EscapeDataString(gameId)}{(forceOverwrite ? "?force=1" : "")}";
 
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         ApplyAuth(req, authToken);
