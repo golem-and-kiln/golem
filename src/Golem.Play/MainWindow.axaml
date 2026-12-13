@@ -1675,30 +1675,6 @@
       </Border>
     </Border>
 
-    <!-- Non-intrusive Controller Active Indicator Pill -->
-    <Border x:Name="GamepadModePill"
-            Grid.Row="1"
-            ZIndex="490"
-            IsHitTestVisible="False"
-            IsVisible="False"
-            HorizontalAlignment="Right"
-            VerticalAlignment="Bottom"
-            Margin="0,0,18,14"
-            Padding="12,6"
-            CornerRadius="16"
-            Background="#DD0F172A"
-            BorderBrush="#38BDF8"
-            BorderThickness="1.2">
-      <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <Ellipse Width="8" Height="8" Fill="#38BDF8" VerticalAlignment="Center" />
-        <TextBlock Text="L-Stick / D-Pad: Move  ·  R-Stick: Scroll  ·  A: Select  ·  B: Back"
-                   FontSize="11"
-                   FontWeight="SemiBold"
-                   Foreground="#E0F2FE"
-                   VerticalAlignment="Center" />
-      </StackPanel>
-    </Border>
-
     <!-- Dedicated High-Contrast Gamepad Selection Ring Overlay -->
     <Canvas x:Name="GamepadFocusLayer"
             Grid.Row="0"

@@ -7936,7 +7936,6 @@ public partial class MainWindow : Window
         _highlightedGamepadControl?.Classes.Set("gpSelected", false);
         _highlightedGamepadControl = null;
         if (GamepadFocusRing is not null) GamepadFocusRing.IsVisible = false;
-        if (GamepadModePill is not null) GamepadModePill.IsVisible = false;
     }
 
     private void UpdateGamepadFocusRingPosition()
@@ -7974,10 +7973,6 @@ public partial class MainWindow : Window
         GamepadFocusRing.Width = Math.Ceiling(c.Bounds.Width + 6.0);
         GamepadFocusRing.Height = Math.Ceiling(c.Bounds.Height + 6.0);
         GamepadFocusRing.IsVisible = true;
-        if (GamepadModePill is not null && !_runningSelfTest && !_headlessRender)
-        {
-            GamepadModePill.IsVisible = true;
-        }
     }
 
     private void SetGamepadFocus(Control? c, bool bringIntoView = false, bool activateVisual = true)
@@ -8018,10 +8013,6 @@ public partial class MainWindow : Window
         if (activateVisual)
         {
             _gamepadNavActive = true;
-            if (GamepadModePill is not null)
-            {
-                GamepadModePill.IsVisible = true;
-            }
             UpdateGamepadFocusRingPosition();
             Dispatcher.UIThread.Post(UpdateGamepadFocusRingPosition, DispatcherPriority.Render);
         }
@@ -8337,10 +8328,6 @@ public partial class MainWindow : Window
 
         CancelSmoothScroll();
         _gamepadNavActive = true;
-        if (GamepadModePill is not null)
-        {
-            GamepadModePill.IsVisible = true;
-        }
 
         double maxY = Math.Max(0.0, scroller.Extent.Height - scroller.Viewport.Height);
         if (scroller.ScrollBarMaximum.Y > maxY) maxY = scroller.ScrollBarMaximum.Y;
@@ -8486,35 +8473,10 @@ public partial class MainWindow : Window
         switch (action)
         {
             case GamepadNavAction.PrevTab:
-                if (_activePage == PageDetail)
-                {
-                    SmoothScrollViewerToY(DetailView, Math.Max(0, DetailView.Offset.Y - 260));
-                }
-                else
-                {
-                    int targetPage = _activePage switch
-                    {
-                        PageLibrary => PageSettings,
-                        PageCatalog => PageLibrary,
-                        _ => PageCatalog
-                    };
-                    SwitchPage(targetPage);
-                    if (targetPage == PageCatalog && _catalog.Count == 0 && !_headlessRender) _ = LoadCatalogAsync();
-                }
-                return;
             case GamepadNavAction.NextTab:
-                if (_activePage == PageDetail)
+                if (IsBrowsePage(_activePage))
                 {
-                    SmoothScrollViewerToY(DetailView, DetailView.Offset.Y + 260);
-                }
-                else
-                {
-                    int targetPage = _activePage switch
-                    {
-                        PageLibrary => PageCatalog,
-                        PageCatalog => PageSettings,
-                        _ => PageLibrary
-                    };
+                    int targetPage = _activePage == PageCatalog ? PageLibrary : PageCatalog;
                     SwitchPage(targetPage);
                     if (targetPage == PageCatalog && _catalog.Count == 0 && !_headlessRender) _ = LoadCatalogAsync();
                 }
@@ -8551,10 +8513,6 @@ public partial class MainWindow : Window
     private void MoveGamepadFocus(GamepadNavAction dir)
     {
         _gamepadNavActive = true;
-        if (GamepadModePill is not null)
-        {
-            GamepadModePill.IsVisible = true;
-        }
 
         List<Control> focusables = CollectActiveGamepadFocusables();
         if (focusables.Count == 0) return;
@@ -9857,9 +9815,33 @@ public partial class MainWindow : Window
                 UpdateGamepadFocusRingPosition();
                 Assert(_gamepadNavActive && GamepadFocusRing.IsVisible && GamepadFocusRing.Width > 20 && GamepadFocusRing.Height > 20,
                     $"GamepadFocusRing must be visible and sized over focused control (vis={GamepadFocusRing.IsVisible}, w={GamepadFocusRing.Width}, h={GamepadFocusRing.Height})");
-                Assert(GamepadModePill.IsVisible, "GamepadModePill must be visible during controller navigation");
                 ClearGamepadVisualHighlight();
-                Console.WriteLine("[self-test] Pure cover cards, Right-Stick scroll, top-toolbar gate, visible FocusRing & metadata catalog (OK)");
+
+                // L1 (PrevTab) and R1 (NextTab) both toggle cleanly between Library and Catalog (no Settings jump, no Detail yank)
+                SwitchPage(PageLibrary);
+                HandleGamepadAction(GamepadNavAction.NextTab);
+                Assert(_activePage == PageCatalog, $"R1 from Library must switch to Catalog (got {_activePage})");
+                HandleGamepadAction(GamepadNavAction.NextTab);
+                Assert(_activePage == PageLibrary, $"R1 from Catalog must switch back to Library (got {_activePage})");
+                HandleGamepadAction(GamepadNavAction.PrevTab);
+                Assert(_activePage == PageCatalog, $"L1 from Library must switch to Catalog (got {_activePage})");
+                HandleGamepadAction(GamepadNavAction.PrevTab);
+                Assert(_activePage == PageLibrary, $"L1 from Catalog must switch back to Library (got {_activePage})");
+
+                SwitchPage(PageDetail);
+                HandleGamepadAction(GamepadNavAction.PrevTab);
+                Assert(_activePage == PageDetail, $"L1 must stay on Detail page (got {_activePage})");
+                HandleGamepadAction(GamepadNavAction.NextTab);
+                Assert(_activePage == PageDetail, $"R1 must stay on Detail page (got {_activePage})");
+
+                SwitchPage(PageSettings);
+                HandleGamepadAction(GamepadNavAction.PrevTab);
+                Assert(_activePage == PageSettings, $"L1 must stay on Settings page (got {_activePage})");
+                HandleGamepadAction(GamepadNavAction.NextTab);
+                Assert(_activePage == PageSettings, $"R1 must stay on Settings page (got {_activePage})");
+
+                SwitchPage(PageLibrary);
+                Console.WriteLine("[self-test] Pure cover cards, Right-Stick scroll, top-toolbar gate, L1/R1 Library<->Catalog toggle & visible FocusRing (OK)");
 
                 // 12. Gamepad deduplication, stick filter (dominant-axis lock, hysteresis, snapback guard), R-stick curve, & same-row edge lock
                 var rawLinuxPads = new List<LinuxJsDeviceInfo>
