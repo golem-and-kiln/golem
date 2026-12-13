@@ -1050,6 +1050,54 @@ public static class PortBugReportService
         sb.AppendLine();
         sb.AppendLine(report.IsAutonomous ? "## Autonomous Report Note" : "## Player Note");
         sb.AppendLine(string.IsNullOrWhiteSpace(report.PlayerNote) ? "(No note recorded)" : report.PlayerNote.Trim());
+
+        if (!string.IsNullOrWhiteSpace(report.UnpackedDir) && Directory.Exists(report.UnpackedDir))
+        {
+            string sysPath = Path.Combine(report.UnpackedDir, "system.txt");
+            string[] sysLines = ReadCleanExcerpt(sysPath, maxLines: 35, takeTail: false, skipLdPreloadNoise: false);
+            if (sysLines.Length > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("## System & Environment (system.txt)");
+                foreach (string l in sysLines) sb.AppendLine(l);
+            }
+
+            string diagPath = Path.Combine(report.UnpackedDir, "launch_diagnostics.txt");
+            string[] diagLines = ReadCleanExcerpt(diagPath, maxLines: 55, takeTail: false, skipLdPreloadNoise: true);
+            if (diagLines.Length > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("## Launch Diagnostics (launch_diagnostics.txt)");
+                foreach (string l in diagLines) sb.AppendLine(l);
+            }
+
+            string portLogPath = Path.Combine(report.UnpackedDir, "port.log");
+            string[] portLogLines = ReadCleanExcerpt(portLogPath, maxLines: 35, takeTail: true, skipLdPreloadNoise: true);
+            var crashLogSections = new List<(string RelPath, string[] Lines)>();
+            foreach (string rel in report.Files.Where(f => f.StartsWith("crash_logs/", StringComparison.OrdinalIgnoreCase)).Take(2))
+            {
+                string fullCrash = Path.Combine(report.UnpackedDir, rel);
+                string[] cLines = ReadCleanExcerpt(fullCrash, maxLines: 30, takeTail: true, skipLdPreloadNoise: true);
+                if (cLines.Length > 0) crashLogSections.Add((rel, cLines));
+            }
+
+            if (portLogLines.Length > 0 || crashLogSections.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("## Log & Crash Excerpts");
+                if (portLogLines.Length > 0)
+                {
+                    sb.AppendLine("### port.log (tail)");
+                    foreach (string l in portLogLines) sb.AppendLine(l);
+                }
+                foreach (var (rel, lines) in crashLogSections)
+                {
+                    sb.AppendLine($"### {rel} (tail)");
+                    foreach (string l in lines) sb.AppendLine(l);
+                }
+            }
+        }
+
         sb.AppendLine();
         sb.AppendLine("## Captured Files (Read Directly From Disk)");
         if (report.Files.Count == 0)
@@ -1065,8 +1113,29 @@ public static class PortBugReportService
         }
         sb.AppendLine();
         sb.AppendLine("## Request");
-        sb.AppendLine("Please inspect the unpacked report files directly (`note.txt`, `system.txt`, `settings.json`, `state.json`, `screenshot.jpg`/`screenshot.png`, audio if needed), diagnose the root cause(s) in the PC port (and semantic decomp if relevant), fix them cleanly, rebuild the port executable, and apply any generalizable safeguard/standard updates in Golem too.");
+        sb.AppendLine("Please inspect the unpacked report files directly (`note.txt`, `system.txt`, `launch_diagnostics.txt`, `port.log`, `crash_logs/*`, `settings.json`, `state.json`, `screenshot.jpg`/`screenshot.png`, audio if needed), diagnose the root cause(s) in the PC port (and semantic decomp if relevant), fix them cleanly, rebuild the port executable, and apply any generalizable safeguard/standard updates in Golem too.");
         return sb.ToString();
+    }
+
+    private static string[] ReadCleanExcerpt(string path, int maxLines, bool takeTail, bool skipLdPreloadNoise)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return [];
+            IEnumerable<string> lines = File.ReadLines(path)
+                .Select(l => l.TrimEnd())
+                .Where(l => !string.IsNullOrWhiteSpace(l));
+            if (skipLdPreloadNoise)
+            {
+                lines = lines.Where(l => !l.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase)
+                                      && !l.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase));
+            }
+            return takeTail ? lines.TakeLast(maxLines).ToArray() : lines.Take(maxLines).ToArray();
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     private static string ComputeStaticSettingsHash(PortBugReportItem report)
@@ -1257,6 +1326,19 @@ public static class PortBugReportService
             if (inspectList.Count > 0)
             {
                 sb.AppendLine($"   - Inspect: {string.Join(", ", inspectList)}");
+            }
+            if (!string.IsNullOrWhiteSpace(r.UnpackedDir) && Directory.Exists(r.UnpackedDir))
+            {
+                string[] diagExcerpt = ReadCleanExcerpt(Path.Combine(r.UnpackedDir, "launch_diagnostics.txt"), maxLines: 12, takeTail: false, skipLdPreloadNoise: true);
+                if (diagExcerpt.Length > 0)
+                {
+                    sb.AppendLine($"   - Diagnostics: {string.Join(" | ", diagExcerpt)}");
+                }
+                string[] portTail = ReadCleanExcerpt(Path.Combine(r.UnpackedDir, "port.log"), maxLines: 8, takeTail: true, skipLdPreloadNoise: true);
+                if (portTail.Length > 0)
+                {
+                    sb.AppendLine($"   - Log Tail: {string.Join(" | ", portTail)}");
+                }
             }
             sb.AppendLine();
         }
@@ -2181,6 +2263,40 @@ public static class PortBugReportService
             if (!DeleteReport(inspectScan[0]) || Directory.EnumerateFileSystemEntries(reportsDir).Any())
             {
                 throw new InvalidOperationException("PortBugReportService failed to clean up autonomous inspection self-test report.");
+            }
+
+            // 5) Verbose launch crash report prompt + ArchiveReport rebasing
+            string verboseCrashZip = Path.Combine(reportsDir, "golem_br-test_game-crash-55555.zip");
+            using (ZipArchive zip = ZipFile.Open(verboseCrashZip, ZipArchiveMode.Create))
+            {
+                AddTextEntry(zip, "note.txt", "[AUTO LAUNCH FAILURE REPORT] Test Game (v1.0.10) failed on win-x64 (Proton) (ExitCode=1).\n");
+                AddTextEntry(zip, "system.txt", "Game: Test Game\nOS Description: SteamOS 3.7\nLaunch Mode: win-x64 (Proton)\nExit Code: 1\n");
+                AddTextEntry(zip, "launch_diagnostics.txt", "[Attempt: Primary]\nRunner: /home/deck/.steam/steam/steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point\nResult: ExitCode=1 | Elapsed=1.50s\n");
+                AddTextEntry(zip, "port.log", "ERROR: ld.so: object 'gameoverlayrenderer.so' ignored.\n[ProtonRecovery:C] Trying DirectPython\nfatal: wine init failed\n");
+                AddTextEntry(zip, "crash_logs/steam-0.log", "Proton: Upgrading prefix\nwine: failed to initialize\n");
+                AddTextEntry(zip, "state.json", "{\"origin\":\"player\",\"launch_failed\":true}\n");
+            }
+            List<PortBugReportItem> verboseScan = ScanAndUnpackReports(tempRoot, "Test Game");
+            if (verboseScan.Count != 1)
+            {
+                throw new InvalidOperationException("PortBugReportService failed to unpack verbose crash report.");
+            }
+            if (!ArchiveReport(verboseScan[0]) || !verboseScan[0].UnpackedDir.Contains(ArchivedDirName, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("ArchiveReport must rebase item.UnpackedDir into archived/unpacked.");
+            }
+            string verbosePrompt = BuildPromptForReport("Test Game", "n64", tempRoot, null, verboseScan[0]);
+            if (!verbosePrompt.Contains("## System & Environment (system.txt)", StringComparison.Ordinal)
+                || !verbosePrompt.Contains("## Launch Diagnostics (launch_diagnostics.txt)", StringComparison.Ordinal)
+                || !verbosePrompt.Contains("## Log & Crash Excerpts", StringComparison.Ordinal)
+                || !verbosePrompt.Contains("fatal: wine init failed", StringComparison.Ordinal)
+                || !verbosePrompt.Contains("wine: failed to initialize", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("BuildPromptForReport did not include full inline diagnostics and crash excerpts.");
+            }
+            if (!DeleteReport(verboseScan[0]) || Directory.EnumerateFileSystemEntries(reportsDir).Any())
+            {
+                throw new InvalidOperationException("PortBugReportService failed to clean up verbose crash self-test report.");
             }
         }
         finally

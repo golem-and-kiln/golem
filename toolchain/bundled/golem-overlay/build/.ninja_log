@@ -40,3 +40,9 @@
 967	1386	8188215284061573	libgolem_overlay.a	f59000280e240ca8
 153	1845	8188215275908935	CMakeFiles/GolemOverlayPreview.dir/preview/preview_main.cpp.obj	5bb555109f593a05
 1845	2455	8188215292838789	R:/Golem/toolchain/bundled/golem-overlay/out/GolemOverlayPreview.exe	3612ee6fdfaa673b
+37	822	8188399508443103	CMakeFiles/golem_overlay.dir/src/golem_overlay_pages.cpp.obj	60dc064004d28928
+40	1042	8188399508463151	CMakeFiles/golem_overlay.dir/src/golem_overlay_theme.cpp.obj	4ad9b3a5e89e46
+43	1724	8188399508463151	CMakeFiles/GolemOverlayPreview.dir/preview/preview_main.cpp.obj	5bb555109f593a05
+13	704	8188399576905061	CMakeFiles/golem_overlay.dir/src/golem_overlay.cpp.obj	4af32964bbb01f86
+705	775	8188399583831737	libgolem_overlay.a	f59000280e240ca8
+775	959	8188399584540299	R:/Golem/toolchain/bundled/golem-overlay/out/GolemOverlayPreview.exe	3612ee6fdfaa673b

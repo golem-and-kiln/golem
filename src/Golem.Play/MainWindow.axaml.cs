@@ -4174,7 +4174,8 @@ public partial class MainWindow : Window
                         res.LaunchMode,
                         res.ExitCode,
                         res.Message,
-                        res.ExtraCrashLogPaths);
+                        res.ExtraCrashLogPaths,
+                        res.DiagnosticsReport);
                     if (!string.IsNullOrWhiteSpace(autoReportStatus))
                     {
                         failureSummary = $"{failureSummary}\n\n{autoReportStatus}";
@@ -4684,13 +4685,15 @@ public partial class MainWindow : Window
 
             List<string> logs = GameLauncherService.CollectSessionCrashLogs(rec.ReleaseDir, rec.ExeDir, startedUtc);
             string summary = "[AUTO HANG / FORCE-QUIT REPORT] Previous session did not exit cleanly (game hung or was force-quit).";
+            string hangDiag = $"Unclean prior session recovered\nReleaseDir: {rec.ReleaseDir}\nExeDir: {rec.ExeDir}\nStartedUtc: {rec.StartedUtc}\nLaunchMode: {rec.LaunchMode}\nExtraLogsFound: {(logs.Count > 0 ? string.Join(", ", logs.Select(Path.GetFileName)) : "<none>")}";
             string crashZip = await BugBundlePacker.CreateLaunchFailureBugBundleAsync(
                 _storage,
                 game,
                 string.IsNullOrWhiteSpace(rec.LaunchMode) ? "unknown" : rec.LaunchMode,
                 -9,
                 summary,
-                logs);
+                logs,
+                launchDiagnostics: hangDiag);
 
             BugBundlePacker.EnqueuePendingBugReport(_storage, rec.GameId, rec.GameTitle, crashZip);
             SetStatus($"Recovered crash/hang report from previous {rec.GameTitle} session.");
@@ -4706,7 +4709,8 @@ public partial class MainWindow : Window
         string launchMode,
         int exitCode,
         string failureSummary,
-        IEnumerable<string>? extraLogPaths)
+        IEnumerable<string>? extraLogPaths,
+        string? launchDiagnostics = null)
     {
         if (!IsBugReportingEnabledForLaunch) return "";
         try
@@ -4717,7 +4721,8 @@ public partial class MainWindow : Window
                 launchMode,
                 exitCode,
                 failureSummary,
-                extraLogPaths);
+                extraLogPaths,
+                launchDiagnostics: launchDiagnostics);
 
             if (CanReachAnyBuildPeer())
             {
@@ -9651,7 +9656,46 @@ public partial class MainWindow : Window
                     && pEnv["PROTON_LOG"] == "1"
                     && pEnv.ContainsKey("STEAM_COMPAT_MOUNTS"),
                     "ConfigureProtonEnvironment must populate STEAM_COMPAT_INSTALL_PATH, TOOL_PATHS, MOUNTS, and PROTON_LOG=1 when diagnostic capture enabled");
-                Console.WriteLine("[self-test] Proton Sniper environment isolation, broken-release filter & LD_PRELOAD filtering (OK)");
+
+                var diagGame = new InstalledGameState
+                {
+                    GameId = "n64-self-test-diag",
+                    GameTitle = "Diag Test Game",
+                    Platform = "n64",
+                    ActiveVersion = "v1.0.99"
+                };
+                string? createdDiagZip = null;
+                try
+                {
+                    createdDiagZip = BugBundlePacker.CreateLaunchFailureBugBundleAsync(
+                        _storage,
+                        diagGame,
+                        "win-x64 (Proton)",
+                        1,
+                        "Diag Test Game exited with code 1 (win-x64 (Proton)).",
+                        extraLogPaths: null,
+                        launchDiagnostics: "[Attempt: Primary]\nRunner: /usr/bin/python3\nResult: ExitCode=1 | Elapsed=1.20s\n").GetAwaiter().GetResult();
+                    Assert(File.Exists(createdDiagZip), "CreateLaunchFailureBugBundleAsync must create a zip archive");
+                    using var z = System.IO.Compression.ZipFile.OpenRead(createdDiagZip);
+                    Assert(z.GetEntry("launch_diagnostics.txt") is not null, "Crash zip must contain launch_diagnostics.txt");
+                    string noteContent;
+                    using (var sr = new StreamReader(z.GetEntry("note.txt")!.Open())) noteContent = sr.ReadToEnd();
+                    string sysContent;
+                    using (var sr = new StreamReader(z.GetEntry("system.txt")!.Open())) sysContent = sr.ReadToEnd();
+                    Assert(noteContent.Contains("--- Launch Diagnostics Summary ---", StringComparison.Ordinal)
+                        && noteContent.Contains("[Attempt: Primary]", StringComparison.Ordinal),
+                        "Crash zip note.txt must inline Launch Diagnostics Summary");
+                    Assert(sysContent.Contains("Golem Play Version:", StringComparison.Ordinal)
+                        && sysContent.Contains("OS Description:", StringComparison.Ordinal),
+                        "Crash zip system.txt must include Golem Play Version and OS Description");
+                }
+                finally
+                {
+                    try { if (!string.IsNullOrWhiteSpace(createdDiagZip) && File.Exists(createdDiagZip)) File.Delete(createdDiagZip); } catch { }
+                    try { string bDir = _storage.GetGameBugBundleDir(diagGame.GameId); if (Directory.Exists(bDir) && !Directory.EnumerateFileSystemEntries(bDir).Any()) Directory.Delete(bDir); } catch { }
+                }
+
+                Console.WriteLine("[self-test] Proton Sniper environment isolation, broken-release filter & verbose bug bundle (OK)");
             }
             finally
             {

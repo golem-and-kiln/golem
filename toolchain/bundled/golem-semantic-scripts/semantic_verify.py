@@ -553,6 +553,8 @@ def slugify_game_title(title: str) -> str:
 
 
 def find_export_dir(repo: Path, game_title: str) -> Path | None:
+    if repo.parent.name.lower() == "exports" and repo.name.endswith("-decomp") and check_export_ready(repo):
+        return repo
     exports_roots: list[Path] = []
     if repo.name.lower() in ("decomp", "decompiled") and repo.parent.parent.name.lower() == "semantic":
         exports_roots.append(repo.parents[2] / "exports")

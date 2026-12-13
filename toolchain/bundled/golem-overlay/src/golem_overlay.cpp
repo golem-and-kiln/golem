@@ -1,5 +1,12 @@
 #include "golem_overlay_internal.h"
 
+#if defined(__has_include)
+#if __has_include("imgui_internal.h")
+#include "imgui_internal.h"
+#define GOLEM_HAS_IMGUI_INTERNAL 1
+#endif
+#endif
+
 #include <SDL.h>
 #include <algorithm>
 #include <cctype>
@@ -170,16 +177,47 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
     static uint32_t s_last_render_ms = 0;
     static uint32_t s_opened_ms = 0;
     static GolemOverlayTab s_prev_tab = GolemOverlayTab::Count;
+    static bool s_focus_sidebar_next = false;
+    static bool s_focus_content_next = false;
     bool need_content_focus = false;
+    bool opened_fresh_frame = false;
     if (s_last_render_ms == 0 || (now_ms - s_last_render_ms) > 250u) {
         s_opened_ms = now_ms;
         need_content_focus = true;
+        opened_fresh_frame = true;
+        s_focus_sidebar_next = false;
+        s_focus_content_next = true;
     }
     if (st.active_tab != s_prev_tab) {
         s_prev_tab = st.active_tab;
-        need_content_focus = true;
+        if (!s_focus_sidebar_next) {
+            need_content_focus = true;
+        }
     }
     s_last_render_ms = now_ms;
+
+    const bool nav_key_pressed =
+        ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_UpArrow, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_DownArrow, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_RightArrow, false);
+#if defined(GOLEM_HAS_IMGUI_INTERNAL) && IMGUI_VERSION_NUM >= 19190
+    if (GImGui && (opened_fresh_frame || need_content_focus || s_focus_content_next || s_focus_sidebar_next || nav_key_pressed)) {
+        GImGui->NavCursorVisible = true;
+    }
+#endif
 
     unsigned flags = GOLEM_ACT_NONE;
     const GolemPalette pal = GolemOverlay_GetPalette(st.theme);
@@ -239,8 +277,20 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
         }
         const bool popup_or_active = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) || ImGui::IsAnyItemActive();
         if (!popup_or_active && (now_ms - s_opened_ms) >= 200u &&
-            (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))) {
-            flags |= GOLEM_ACT_CLOSE_OVERLAY;
+            (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))) {
+            if (st.theme_inspector_open) {
+                st.theme_inspector_open = false;
+            } else if (st.search_query[0] != '\0') {
+                st.search_query[0] = '\0';
+                s_focus_content_next = true;
+            } else if (st.active_tab != GolemOverlayTab::QuickMenu) {
+                st.active_tab = GolemOverlayTab::QuickMenu;
+                s_prev_tab = st.active_tab;
+                s_focus_sidebar_next = false;
+                s_focus_content_next = true;
+            } else {
+                flags |= GOLEM_ACT_CLOSE_OVERLAY;
+            }
         }
     }
 
@@ -338,10 +388,17 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
     /* Left Sidebar */
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.sidebar_bg);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * s, 8.0f * s));
+    const bool sidebar_focus_req = s_focus_sidebar_next;
+    if (sidebar_focus_req) {
+        ImGui::SetNextWindowFocus();
+    }
     ImGui::BeginChild("##GolemSidebar", ImVec2(sidebar_w, body_h),
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     {
+        if (sidebar_focus_req) {
+            s_focus_sidebar_next = false;
+        }
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * s, 4.0f * s));
         ImGui::SetNextItemWidth(st.search_query[0] ? (ImGui::GetContentRegionAvail().x - 26.0f * s) : -1.0f);
         ImGui::InputTextWithHint("##SearchSettings", "Search...", st.search_query, sizeof(st.search_query));
@@ -368,12 +425,24 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
 #ifdef ImGuiButtonFlags_EnableNav
             nav_flags |= ImGuiButtonFlags_EnableNav;
 #endif
+            if (sidebar_focus_req && st.active_tab == tm.tab) {
+                ImGui::SetKeyboardFocusHere();
+            }
             if (ImGui::InvisibleButton("##NavItem", ImVec2(bw, btn_h), nav_flags)) {
                 st.active_tab = tm.tab;
                 st.search_query[0] = '\0';
+                s_focus_content_next = true;
             }
             bool hovered = ImGui::IsItemHovered();
             bool focused = ImGui::IsItemFocused();
+            if (focused && !capturing && !typing &&
+                (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false) ||
+                 ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, false) ||
+                 ImGui::IsKeyPressed(ImGuiKey_RightArrow, false))) {
+                st.active_tab = tm.tab;
+                st.search_query[0] = '\0';
+                s_focus_content_next = true;
+            }
             ImDrawList* dl = ImGui::GetWindowDrawList();
 
             if (selected) {
@@ -386,8 +455,7 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
                                   ImGui::ColorConvertFloat4ToU32(ImVec4(1, 1, 1, 0.06f)), 5.0f * s);
             }
             if (focused) {
-                dl->AddRect(p, ImVec2(p.x + bw, p.y + btn_h),
-                            ImGui::ColorConvertFloat4ToU32(pal.accent_hover), 5.0f * s, 0, 1.5f * s);
+                GolemUI::DrawFocusHighlightRect(dl, p, ImVec2(p.x + bw, p.y + btn_h), 5.0f * s, s);
             }
 
             ImU32 icon_col = ImGui::ColorConvertFloat4ToU32(selected ? pal.accent_hover : pal.text_muted);
@@ -453,19 +521,32 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
     /* Right Content Pane */
     ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.canvas_bg);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * s, 10.0f * s));
-    if (need_content_focus) {
+    const bool content_focus_req = need_content_focus || s_focus_content_next;
+    if (content_focus_req) {
         ImGui::SetNextWindowFocus();
     }
     ImGui::BeginChild("##GolemContent", ImVec2(-1.0f, body_h), ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     {
+        s_focus_content_next = false;
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * s, 7.0f * s));
         GolemUI::BeginHelpTracking(&st.hovered_help);
         if (st.search_query[0] != '\0') {
             flags |= GolemOverlay_DrawSearchResults(st, pal);
         } else {
             switch (st.active_tab) {
-                case GolemOverlayTab::QuickMenu: flags |= GolemOverlay_DrawQuickMenuPage(st, pal); break;
+                case GolemOverlayTab::QuickMenu:
+                    flags |= GolemOverlay_DrawQuickMenuPage(st, pal, content_focus_req);
+                    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+                        !capturing && !typing &&
+                        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+                        !ImGui::IsAnyItemActive() &&
+                        (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) ||
+                         ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, false) ||
+                         ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false))) {
+                        s_focus_sidebar_next = true;
+                    }
+                    break;
                 case GolemOverlayTab::Display:   flags |= GolemOverlay_DrawDisplayPage(st, pal); break;
                 case GolemOverlayTab::Audio:    flags |= GolemOverlay_DrawAudioPage(st, pal); break;
                 case GolemOverlayTab::Controls: flags |= GolemOverlay_DrawControlsPage(st, pal); break;
@@ -492,13 +573,20 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
                       ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
     {
-        const float pills_w = key_pill_width("LB/RB", "Tab", s) + key_pill_width("A", "Select", s) +
-                              key_pill_width("B/F1", "Close", s) + 22.0f * s;
+        const float pills_full_w = key_pill_width("D-Pad/Stick", "Move", s) +
+                                   key_pill_width("A", "Select", s) +
+                                   key_pill_width("B", "Back", s) +
+                                   key_pill_width("LB/RB", "Tab", s) + 32.0f * s;
+        const float pills_compact_w = key_pill_width("LB/RB", "Tab", s) +
+                                      key_pill_width("A", "Select", s) +
+                                      key_pill_width("B", "Back", s) + 22.0f * s;
         const float win_w = ImGui::GetWindowWidth();
+        const bool show_move_pill = (win_w - pills_full_w) > 220.0f * s;
+        const float pills_w = show_move_pill ? pills_full_w : pills_compact_w;
         const float avail_x = win_w - pills_w - 12.0f * s;
 
         const char* footer_text = !st.hovered_help.empty() ? st.hovered_help.c_str()
-                                : (st.status_msg[0] ? st.status_msg : "Hover or focus any setting to see what it does.");
+                                : (st.status_msg[0] ? st.status_msg : "Use D-Pad or Left Stick to highlight options.");
         ImVec2 fmin = ImGui::GetWindowPos();
         ImVec2 fmax(fmin.x + std::max(80.0f * s, avail_x - 8.0f * s), fmin.y + footer_h);
         ImGui::PushClipRect(fmin, fmax, true);
@@ -509,16 +597,45 @@ unsigned GolemOverlay_RenderMain(GolemOverlayState& st, bool docked_fill_viewpor
         if (avail_x > 120.0f * s) {
             ImGui::SameLine(avail_x);
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 3.0f * s);
+            if (show_move_pill) {
+                GolemUI::KeyPill("D-Pad/Stick", "Move");
+                ImGui::SameLine(0.0f, 8.0f * s);
+            }
             GolemUI::KeyPill("LB/RB", "Tab");
             ImGui::SameLine(0.0f, 8.0f * s);
             GolemUI::KeyPill("A", "Select");
             ImGui::SameLine(0.0f, 8.0f * s);
-            GolemUI::KeyPill("B/F1", "Close");
+            GolemUI::KeyPill("B", st.active_tab == GolemOverlayTab::QuickMenu ? "Close" : "Back");
         }
     }
     ImGui::EndChild();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
+
+#if defined(GOLEM_HAS_IMGUI_INTERNAL) && IMGUI_VERSION_NUM >= 19190
+    if (GImGui) {
+        ImGuiContext& g = *GImGui;
+        ImGuiWindow* nw = g.NavWindow;
+        if (nw && g.NavId != 0 && g.NavCursorVisible && !nw->Hidden && !nw->Collapsed &&
+            nw->Name && std::strstr(nw->Name, "##GolemSidebar") == nullptr &&
+            std::strstr(nw->Name, "CardQuickMenu") == nullptr &&
+            !(st.active_tab == GolemOverlayTab::QuickMenu && std::strstr(nw->Name, "##GolemContent") != nullptr)) {
+            const ImRect& rel = nw->NavRectRel[ImGuiNavLayer_Main];
+            if (rel.GetWidth() > 2.0f && rel.GetHeight() > 2.0f) {
+                ImVec2 rmin(nw->Pos.x + rel.Min.x, nw->Pos.y + rel.Min.y);
+                ImVec2 rmax(nw->Pos.x + rel.Max.x, nw->Pos.y + rel.Max.y);
+                ImDrawList* fg_dl = ImGui::GetForegroundDrawList();
+                ImRect clip = nw->InnerClipRect;
+                if (clip.GetWidth() > 4.0f && clip.GetHeight() > 4.0f) {
+                    fg_dl->PushClipRect(ImVec2(clip.Min.x - 4.0f * s, clip.Min.y - 4.0f * s),
+                                        ImVec2(clip.Max.x + 4.0f * s, clip.Max.y + 4.0f * s), true);
+                    GolemUI::DrawFocusHighlightRect(fg_dl, rmin, rmax, ImGui::GetStyle().FrameRounding, s);
+                    fg_dl->PopClipRect();
+                }
+            }
+        }
+    }
+#endif
 
     ImGui::End();
     return flags;

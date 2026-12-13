@@ -72,6 +72,7 @@ void RegisterHelp(const char* help_text);
 void DrawIcon(ImDrawList* dl, GolemIcon icon, ImVec2 center, float size, ImU32 color);
 void Badge(const char* text, ImVec4 bg, ImVec4 fg);
 void KeyPill(const char* key_label, const char* action_label);
+void DrawFocusHighlightRect(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float rounding, float scale);
 
 bool BeginCard(const char* id, const char* title, const char* subtitle = nullptr, GolemIcon icon = GolemIcon::Display);
 void EndCard();

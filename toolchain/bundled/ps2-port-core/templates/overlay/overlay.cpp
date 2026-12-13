@@ -72,6 +72,8 @@ bool drawn; // the Vulkan presenter: this vblank's draw lists are ImGui's draw d
 bool text_input_active;
 bool overlay_open;
 bool debug_f8_open;
+bool pad_quiet = false;
+Uint32 pad_absorb_until_ms = 0;
 bool bug_staging;
 bool bug_report_open;
 bool bug_note_focus;
@@ -365,7 +367,9 @@ void hide_ext_window() {
 }
 
 void update_controls_block() {
-    port_controls_block(overlay_open || debug_f8_open || bug_report_open);
+    const bool absorbing = pad_absorb_until_ms != 0 && (int32_t)(pad_absorb_until_ms - SDL_GetTicks()) > 0;
+    if (!absorbing) pad_absorb_until_ms = 0;
+    port_controls_block(overlay_open || debug_f8_open || bug_report_open || absorbing);
 }
 
 void set_text_input(bool want) {
@@ -382,8 +386,15 @@ void set_open(bool value) {
     if (overlay_open == value)
         return;
     overlay_open = value;
-    if (overlay_open && !shot_mode)
-        g_state.active_tab = GolemOverlayTab::QuickMenu;
+    if (overlay_open) {
+        pad_quiet = true;
+        pad_absorb_until_ms = 0;
+        if (!shot_mode) {
+            g_state.active_tab = GolemOverlayTab::QuickMenu;
+        }
+    } else {
+        pad_absorb_until_ms = SDL_GetTicks() + 240u;
+    }
     if (overlay_open && !show_settings && !show_about)
         show_settings = true;
     update_controls_block();
@@ -2765,6 +2776,7 @@ extern "C" void port_overlay_notify_controls(void) {
 extern "C" void port_overlay_vblank(void) {
     if (!ready)
         return;
+    update_controls_block();
     update_mouse_cursor_idle();
     if (ext_shown && !want_ext_window())
         hide_ext_window();
@@ -2809,7 +2821,6 @@ extern "C" void port_overlay_draw(int x, int y, int width, int height) {
 
     // the controller does not steer the overlay while a slot waits for its button, nor until that
     // button is let go (else the press that binds it would also press the slot again)
-    static bool pad_quiet;
     bool listening = port_controls_listening(nullptr, nullptr) != 0;
     if (listening)
         pad_quiet = true;

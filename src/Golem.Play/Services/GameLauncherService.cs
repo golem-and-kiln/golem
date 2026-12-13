@@ -14,6 +14,7 @@ public sealed class LaunchResult
     public string LaunchMode { get; set; } = "";
     public int ExitCode { get; set; }
     public string Message { get; set; } = "";
+    public string DiagnosticsReport { get; set; } = "";
     public List<string> NewInGameReports { get; set; } = [];
     public List<string> ExtraCrashLogPaths { get; set; } = [];
 }
@@ -307,11 +308,42 @@ public sealed class GameLauncherService
         }
 
         string logPath = _storage.GetGameLogPath(game.GameId);
+        var diagSb = new StringBuilder();
+        diagSb.AppendLine($"Game: {game.GameTitle} ({game.GameId}) | Platform={game.Platform} | RC={game.ActiveVersion}");
+        diagSb.AppendLine($"LaunchMode: {launchMode}");
+        diagSb.AppendLine($"TargetExe: {targetExe} (Exists={File.Exists(targetExe)})");
+        diagSb.AppendLine($"WorkDir: {exeDir} (Exists={Directory.Exists(exeDir)})");
+        try
+        {
+            if (Directory.Exists(exeDir))
+            {
+                string[] exeDirFiles = Directory.EnumerateFiles(exeDir, "*", SearchOption.TopDirectoryOnly)
+                    .Select(f =>
+                    {
+                        var fi = new FileInfo(f);
+                        return $"{fi.Name}({fi.Length}B)";
+                    })
+                    .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                    .Take(32)
+                    .ToArray();
+                diagSb.AppendLine($"ExeDirFiles: {(exeDirFiles.Length > 0 ? string.Join(", ", exeDirFiles) : "<empty>")}");
+            }
+        }
+        catch { }
+
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
         if (useProton)
         {
             DisableBundledWindowsDxvkForProton(exeDir, line => AppendLogLine(logPath, line));
-            AppendLogLine(logPath, $"[ProtonCandidates] {string.Join(", ", protonCandidates.Select(c => c.IsKnownBroken ? $"{c.Name}(known-broken)" : c.Name))}");
+            string candSummary = string.Join(", ", protonCandidates.Select(c => c.IsKnownBroken ? $"{c.Name}(known-broken)" : c.Name));
+            AppendLogLine(logPath, $"[ProtonCandidates] {candSummary}");
+            diagSb.AppendLine($"ProtonCandidates: {candSummary}");
+            diagSb.AppendLine($"SniperEntry: {sniperEntry ?? "<missing>"}");
+            diagSb.AppendLine($"SteamClientRoot: {ProtonManagerService.DiscoverSteamClientRoot()}");
+            string pfxVerFile = Path.Combine(prefixDir!, "version");
+            string pfxVer = File.Exists(pfxVerFile) ? (File.ReadAllText(pfxVerFile).Trim()) : "<none>";
+            diagSb.AppendLine($"PrefixDir: {prefixDir} | PfxExists={Directory.Exists(Path.Combine(prefixDir!, "pfx"))} | PrefixVersion={pfxVer}");
+            diagSb.AppendLine($"ProtonLogDir: {protonLogDir}");
         }
         string? envSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
         string? envSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
@@ -320,6 +352,7 @@ public sealed class GameLauncherService
         AppendLogLine(
             logPath,
             $"[Env] SteamAppId={envSteamAppId ?? "<unset>"} | SteamGameId={envSteamGameId ?? "<unset>"} | STEAM_COMPAT_APP_ID={envCompatAppId ?? "<unset>"} | SDL_GAMECONTROLLERCONFIG={(string.IsNullOrEmpty(sdlGcConfig) ? "missing" : $"present(len={sdlGcConfig.Length})")}");
+        diagSb.AppendLine($"InheritedEnv: SteamAppId={envSteamAppId ?? "<unset>"} | SteamGameId={envSteamGameId ?? "<unset>"} | STEAM_COMPAT_APP_ID={envCompatAppId ?? "<unset>"}");
 
         _gamepad.Pause();
         int exitCode = -1;
@@ -410,6 +443,49 @@ public sealed class GameLauncherService
                 int code = proc.ExitCode;
                 TimeSpan elapsed = DateTime.UtcNow - attemptStartUtc;
                 AppendLogLine(logPath, $"=== Attempt End ({label}) {DateTime.UtcNow:O} | ExitCode={code} | Elapsed={elapsed.TotalSeconds:F2}s ===");
+
+                diagSb.AppendLine();
+                diagSb.AppendLine($"[Attempt: {label}]");
+                diagSb.AppendLine($"Runner: {attemptPsi.FileName}");
+                if (cand is not null)
+                {
+                    diagSb.AppendLine($"Proton: {cand.Name} (Managed={cand.IsManaged}, KnownBroken={cand.IsKnownBroken}, Script={cand.ProtonScriptPath})");
+                }
+                diagSb.AppendLine($"Args: {string.Join(" ", attemptPsi.ArgumentList.Select(a => a.Contains(' ') ? $"\"{a}\"" : a))}");
+                if (useProton)
+                {
+                    foreach (string k in new[] { "PROTON_LOG", "WINEDEBUG", "STEAM_COMPAT_APP_ID", "STEAM_COMPAT_INSTALL_PATH", "STEAM_COMPAT_TOOL_PATHS", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_MOUNTS", "DXVK_CONFIG_FILE", "LD_PRELOAD" })
+                    {
+                        if (attemptPsi.Environment.TryGetValue(k, out string? evVal) && !string.IsNullOrEmpty(evVal))
+                        {
+                            diagSb.AppendLine($"Env {k}={evVal}");
+                        }
+                    }
+                }
+                diagSb.AppendLine($"Result: ExitCode={code} | Elapsed={elapsed.TotalSeconds:F2}s");
+                string[] meaningfulAttemptLines;
+                lock (outputTail)
+                {
+                    meaningfulAttemptLines = outputTail
+                        .Where(l => !string.IsNullOrWhiteSpace(l)
+                                 && !l.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase)
+                                 && !l.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase))
+                        .TakeLast(15)
+                        .ToArray();
+                }
+                if (meaningfulAttemptLines.Length > 0)
+                {
+                    diagSb.AppendLine("CapturedOutputTail:");
+                    foreach (string ol in meaningfulAttemptLines)
+                    {
+                        diagSb.AppendLine($"  {ol}");
+                    }
+                }
+                else
+                {
+                    diagSb.AppendLine("CapturedOutputTail: <none (no meaningful stdout/stderr lines)>");
+                }
+
                 return (code, elapsed, true, null);
             }
 
@@ -425,6 +501,7 @@ public sealed class GameLauncherService
                         ProcessAttempted = processAttempted,
                         LaunchMode = launchMode,
                         ExitCode = exitCode,
+                        DiagnosticsReport = diagSb.ToString(),
                         ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
                         Message = primary.ErrorMessage ?? "Process failed to start."
                     };
@@ -504,6 +581,7 @@ public sealed class GameLauncherService
                         ProcessAttempted = processAttempted,
                         LaunchMode = launchMode,
                         ExitCode = exitCode,
+                        DiagnosticsReport = diagSb.ToString(),
                         ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
                         Message = attempt.ErrorMessage ?? "Process failed to start."
                     };
@@ -515,12 +593,14 @@ public sealed class GameLauncherService
         catch (Exception ex)
         {
             AppendLogLine(logPath, $"[FATAL] Launch exception: {ex.Message}");
+            diagSb.AppendLine($"FatalException: {ex}");
             return new LaunchResult
             {
                 Success = false,
                 ProcessAttempted = processAttempted,
                 LaunchMode = launchMode,
                 ExitCode = exitCode,
+                DiagnosticsReport = diagSb.ToString(),
                 ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
                 Message = $"Launch failed ({launchMode}): {ex.Message}"
             };
@@ -564,15 +644,19 @@ public sealed class GameLauncherService
             }
         }
 
-        List<string> crashLogs = (!enableBugReporting || exitCode == 0)
+        List<string> crashLogs = exitCode == 0
             ? []
             : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir);
 
+        if (exitCode != 0 && crashLogs.Count > 0)
+        {
+            diagSb.AppendLine();
+            diagSb.AppendLine($"SessionCrashLogsFound ({crashLogs.Count}): {string.Join(", ", crashLogs.Select(Path.GetFileName))}");
+        }
+
         if (exitCode != 0 && !HasMeaningfulOutputTail(outputTail))
         {
-            List<string> probeLogs = crashLogs.Count > 0
-                ? crashLogs
-                : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir);
+            List<string> probeLogs = crashLogs;
             foreach (string extraFile in probeLogs)
             {
                 try
@@ -609,6 +693,7 @@ public sealed class GameLauncherService
             ExitCode = exitCode,
             NewInGameReports = newReports,
             ExtraCrashLogPaths = crashLogs,
+            DiagnosticsReport = exitCode == 0 ? "" : diagSb.ToString(),
             Message = exitCode == 0
                 ? $"Exited cleanly ({launchMode})."
                 : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}{brokenProtonHint}"

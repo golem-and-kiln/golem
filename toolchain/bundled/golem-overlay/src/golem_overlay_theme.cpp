@@ -227,7 +227,7 @@ void GolemOverlay_ApplyTheme(const GolemThemeConfig& cfg) {
     c[ImGuiCol_TableRowBg]           = rgba(0, 0, 0, 0);
     c[ImGuiCol_TableRowBgAlt]        = rgba(1.0f, 1.0f, 1.0f, 0.025f);
     c[ImGuiCol_TextSelectedBg]       = with_alpha(p.accent, 0.35f);
-    c[ImGuiCol_NavCursor]            = p.accent_hover;
+    c[ImGuiCol_NavCursor]            = rgba(0.22f, 0.74f, 0.97f, 1.0f);
 
     st.ScaleAllSizes(scale);
     st.FontScaleMain = scale;
@@ -469,10 +469,27 @@ void KeyPill(const char* key_label, const char* action_label) {
     dl->AddText(ImVec2(p.x + box_w + 5.0f * s, p.y + pad_y), ImGui::ColorConvertFloat4ToU32(mt), action_label);
 }
 
+void DrawFocusHighlightRect(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float rounding, float scale) {
+    if (!dl) return;
+    const float s = std::max(0.5f, scale);
+    const float r_inner = rounding + 1.0f * s;
+    const float r_outer = rounding + 3.0f * s;
+    dl->AddRectFilled(p0, p1, IM_COL32(56, 189, 248, 28), rounding);
+    dl->AddRect(ImVec2(p0.x - 3.0f * s, p0.y - 3.0f * s),
+                ImVec2(p1.x + 3.0f * s, p1.y + 3.0f * s),
+                IM_COL32(56, 189, 248, 95), r_outer, 0, std::max(2.0f, 3.5f * s));
+    dl->AddRect(ImVec2(p0.x - 1.0f * s, p0.y - 1.0f * s),
+                ImVec2(p1.x + 1.0f * s, p1.y + 1.0f * s),
+                IM_COL32(56, 189, 248, 255), r_inner, 0, std::max(1.5f, 2.4f * s));
+}
+
 bool BeginCard(const char* id, const char* title, const char* subtitle, GolemIcon icon) {
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, ImGui::GetStyle().ChildRounding);
-    bool open = ImGui::BeginChild(id, ImVec2(-1.0f, 0.0f),
-                                  ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGuiChildFlags cflags = ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding;
+#if IMGUI_VERSION_NUM >= 19090
+    cflags |= ImGuiChildFlags_NavFlattened;
+#endif
+    bool open = ImGui::BeginChild(id, ImVec2(-1.0f, 0.0f), cflags);
     ImGui::PopStyleVar();
     if (!open) return false;
 
@@ -561,9 +578,11 @@ bool ToggleSwitch(const char* id, const char* label, bool* value, bool modified,
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float rad = h * 0.5f;
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::ColorConvertFloat4ToU32(track_col), rad);
-    if (hovered || focused) {
+    if (focused) {
+        DrawFocusHighlightRect(dl, p, ImVec2(p.x + w, p.y + h), rad, s);
+    } else if (hovered) {
         ImVec4 bd = t_has_pal ? t_active_pal.accent_hover : rgba(1, 1, 1, 0.85f);
-        dl->AddRect(p, ImVec2(p.x + w, p.y + h), ImGui::ColorConvertFloat4ToU32(bd), rad, 0, focused ? (2.2f * s) : (1.5f * s));
+        dl->AddRect(p, ImVec2(p.x + w, p.y + h), ImGui::ColorConvertFloat4ToU32(bd), rad, 0, 1.5f * s);
     }
     float knob_r = rad - 3.0f * s;
     float kx = p.x + rad + cur * (w - h);
@@ -636,6 +655,13 @@ bool SegmentedControl(const char* id,
                 *current_idx = i;
                 changed = true;
             }
+        }
+        if (ImGui::IsItemFocused()) {
+            DrawFocusHighlightRect(ImGui::GetWindowDrawList(),
+                                   ImGui::GetItemRectMin(),
+                                   ImGui::GetItemRectMax(),
+                                   ImGui::GetStyle().FrameRounding,
+                                   s);
         }
         if (sel) ImGui::PopStyleColor(3);
         RegisterHelp(help);

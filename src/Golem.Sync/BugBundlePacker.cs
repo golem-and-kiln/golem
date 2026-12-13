@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -68,6 +70,7 @@ public static class BugBundlePacker
         sysSb.AppendLine($"Last Launch Mode: {game.LastLaunchMode ?? "unknown"}");
         sysSb.AppendLine($"Last Exit Code: {(game.LastExitCode.HasValue ? game.LastExitCode.Value.ToString() : "n/a")}");
         sysSb.AppendLine($"Last Launch UTC: {game.LastLaunchUtc ?? "n/a"}");
+        AppendHostDiagnostics(sysSb, storage, game);
         await WriteTextEntryAsync(zip, "system.txt", sysSb.ToString(), ct).ConfigureAwait(false);
 
         var stateObj = new
@@ -120,7 +123,8 @@ public static class BugBundlePacker
         int exitCode,
         string failureSummary,
         IEnumerable<string>? extraLogPaths = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? launchDiagnostics = null)
     {
         string bundleDir = storage.GetGameBugBundleDir(game.GameId);
         string slug = SyncPathHelper.SlugifyGameId(game.GameTitle).Replace("-", "_");
@@ -135,59 +139,12 @@ public static class BugBundlePacker
 
         string logPath = storage.GetGameLogPath(game.GameId);
         string settingsPath = storage.GetGameSettingsFile(game.GameId);
+        string logTail = File.Exists(logPath) ? ReadTail(logPath, 512 * 1024) : "";
+        string[] meaningfulLogTail = ExtractMeaningfulTailLines(logTail, 30);
 
         using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
 
-        string summaryText = string.IsNullOrWhiteSpace(failureSummary)
-            ? $"Process exited with code {exitCode}."
-            : failureSummary.Trim();
-        string noteText = $"[AUTO LAUNCH FAILURE REPORT] {game.GameTitle} ({game.ActiveVersion}) failed on {launchMode} (ExitCode={exitCode}).\n\n{summaryText}";
-        await WriteTextEntryAsync(zip, "note.txt", noteText, ct).ConfigureAwait(false);
-
-        var sysSb = new StringBuilder();
-        sysSb.AppendLine($"Game: {game.GameTitle}");
-        sysSb.AppendLine($"GameId: {game.GameId}");
-        sysSb.AppendLine($"Platform: {game.Platform}");
-        sysSb.AppendLine($"RC Version: {game.ActiveVersion}");
-        sysSb.AppendLine($"Device Alias: {storage.Settings.DeviceAlias}");
-        sysSb.AppendLine($"Host OS: {Environment.OSVersion}");
-        sysSb.AppendLine($"Launch Mode: {launchMode}");
-        sysSb.AppendLine($"Exit Code: {exitCode}");
-        sysSb.AppendLine($"Captured UTC: {DateTime.UtcNow:O}");
-        await WriteTextEntryAsync(zip, "system.txt", sysSb.ToString(), ct).ConfigureAwait(false);
-
-        var stateObj = new
-        {
-            origin = "player",
-            source = "golem_play_auto_crash",
-            launch_failed = true,
-            device_alias = storage.Settings.DeviceAlias,
-            game_id = game.GameId,
-            game_title = game.GameTitle,
-            platform = game.Platform,
-            rc_version = game.ActiveVersion,
-            launch_mode = launchMode,
-            exit_code = exitCode,
-            failure_summary = summaryText,
-            timestamp_utc = DateTime.UtcNow.ToString("O")
-        };
-        await WriteTextEntryAsync(zip, "state.json", JsonSerializer.Serialize(stateObj, GolemSyncDefaults.JsonOptions), ct).ConfigureAwait(false);
-
-        if (File.Exists(settingsPath))
-        {
-            await WriteFileEntryAsync(zip, settingsPath, "settings.json", ct).ConfigureAwait(false);
-        }
-        else
-        {
-            await WriteTextEntryAsync(zip, "settings.json", "{}", ct).ConfigureAwait(false);
-        }
-
-        if (File.Exists(logPath))
-        {
-            string logTail = ReadTail(logPath, 512 * 1024);
-            await WriteTextEntryAsync(zip, "port.log", logTail, ct).ConfigureAwait(false);
-        }
-
+        var writtenExtraLogs = new List<string>();
         if (extraLogPaths is not null)
         {
             var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -207,11 +164,219 @@ public static class BugBundlePacker
                     entryName = $"{stem}_{suffix}{ext}";
                     suffix++;
                 }
-                await WriteTextEntryAsync(zip, $"crash_logs/{entryName}", tail, ct).ConfigureAwait(false);
+                string archiveEntry = $"crash_logs/{entryName}";
+                await WriteTextEntryAsync(zip, archiveEntry, tail, ct).ConfigureAwait(false);
+                writtenExtraLogs.Add(archiveEntry);
             }
         }
 
+        string summaryText = string.IsNullOrWhiteSpace(failureSummary)
+            ? $"Process exited with code {exitCode}."
+            : failureSummary.Trim();
+
+        var noteSb = new StringBuilder();
+        noteSb.AppendLine($"[AUTO LAUNCH FAILURE REPORT] {game.GameTitle} ({game.ActiveVersion}) failed on {launchMode} (ExitCode={exitCode}).");
+        noteSb.AppendLine();
+        noteSb.AppendLine(summaryText);
+        if (!string.IsNullOrWhiteSpace(launchDiagnostics))
+        {
+            string[] diagLines = launchDiagnostics
+                .Replace("\r\n", "\n")
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                .Take(45)
+                .ToArray();
+            if (diagLines.Length > 0)
+            {
+                noteSb.AppendLine();
+                noteSb.AppendLine("--- Launch Diagnostics Summary ---");
+                foreach (string dl in diagLines) noteSb.AppendLine(dl);
+            }
+        }
+        if (meaningfulLogTail.Length > 0)
+        {
+            noteSb.AppendLine();
+            noteSb.AppendLine("--- port.log Tail ---");
+            foreach (string ll in meaningfulLogTail) noteSb.AppendLine(ll);
+        }
+        await WriteTextEntryAsync(zip, "note.txt", noteSb.ToString().TrimEnd() + "\n", ct).ConfigureAwait(false);
+
+        var sysSb = new StringBuilder();
+        sysSb.AppendLine($"Game: {game.GameTitle}");
+        sysSb.AppendLine($"GameId: {game.GameId}");
+        sysSb.AppendLine($"Platform: {game.Platform}");
+        sysSb.AppendLine($"RC Version: {game.ActiveVersion}");
+        sysSb.AppendLine($"Device Alias: {storage.Settings.DeviceAlias}");
+        sysSb.AppendLine($"Host OS: {Environment.OSVersion}");
+        sysSb.AppendLine($"Launch Mode: {launchMode}");
+        sysSb.AppendLine($"Exit Code: {exitCode}");
+        sysSb.AppendLine($"Captured UTC: {DateTime.UtcNow:O}");
+        AppendHostDiagnostics(sysSb, storage, game);
+        await WriteTextEntryAsync(zip, "system.txt", sysSb.ToString(), ct).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(launchDiagnostics))
+        {
+            await WriteTextEntryAsync(zip, "launch_diagnostics.txt", launchDiagnostics, ct).ConfigureAwait(false);
+        }
+
+        var stateObj = new
+        {
+            origin = "player",
+            source = "golem_play_auto_crash",
+            launch_failed = true,
+            device_alias = storage.Settings.DeviceAlias,
+            game_id = game.GameId,
+            game_title = game.GameTitle,
+            platform = game.Platform,
+            rc_version = game.ActiveVersion,
+            launch_mode = launchMode,
+            exit_code = exitCode,
+            failure_summary = summaryText,
+            has_launch_diagnostics = !string.IsNullOrWhiteSpace(launchDiagnostics),
+            extra_log_files = writtenExtraLogs,
+            port_log_tail = meaningfulLogTail,
+            timestamp_utc = DateTime.UtcNow.ToString("O")
+        };
+        await WriteTextEntryAsync(zip, "state.json", JsonSerializer.Serialize(stateObj, GolemSyncDefaults.JsonOptions), ct).ConfigureAwait(false);
+
+        if (File.Exists(settingsPath))
+        {
+            await WriteFileEntryAsync(zip, settingsPath, "settings.json", ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await WriteTextEntryAsync(zip, "settings.json", "{}", ct).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrEmpty(logTail))
+        {
+            await WriteTextEntryAsync(zip, "port.log", logTail, ct).ConfigureAwait(false);
+        }
+
         return zipPath;
+    }
+
+    private static string[] ExtractMeaningfulTailLines(string rawLog, int maxLines)
+    {
+        if (string.IsNullOrWhiteSpace(rawLog)) return [];
+        return rawLog
+            .Replace("\r\n", "\n")
+            .Split('\n')
+            .Select(l => l.TrimEnd())
+            .Where(l => !string.IsNullOrWhiteSpace(l)
+                     && !l.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase)
+                     && !l.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase))
+            .TakeLast(maxLines)
+            .ToArray();
+    }
+
+    private static void AppendHostDiagnostics(StringBuilder sysSb, HandheldStorageManager storage, InstalledGameState game)
+    {
+        try
+        {
+            Assembly? entryAsm = Assembly.GetEntryAssembly();
+            string? playVer = entryAsm?
+                .GetCustomAttributes<AssemblyMetadataAttribute>()
+                .FirstOrDefault(a => string.Equals(a.Key, "GolemPlayVersion", StringComparison.Ordinal))?
+                .Value;
+            if (string.IsNullOrWhiteSpace(playVer))
+            {
+                playVer = entryAsm?.GetName().Version?.ToString() ?? "unknown";
+            }
+            sysSb.AppendLine($"Golem Play Version: {playVer}");
+            sysSb.AppendLine($"OS Description: {RuntimeInformation.OSDescription}");
+            sysSb.AppendLine($"Architecture: {RuntimeInformation.OSArchitecture} / Process={RuntimeInformation.ProcessArchitecture}");
+
+            if (OperatingSystem.IsLinux())
+            {
+                try
+                {
+                    if (File.Exists("/etc/os-release"))
+                    {
+                        string[] osRel = File.ReadAllLines("/etc/os-release");
+                        string? pretty = osRel.FirstOrDefault(l => l.StartsWith("PRETTY_NAME=", StringComparison.Ordinal));
+                        string? verId = osRel.FirstOrDefault(l => l.StartsWith("VERSION_ID=", StringComparison.Ordinal));
+                        if (!string.IsNullOrWhiteSpace(pretty)) sysSb.AppendLine($"Linux Distro: {pretty["PRETTY_NAME=".Length..].Trim('"')}");
+                        if (!string.IsNullOrWhiteSpace(verId)) sysSb.AppendLine($"Linux Version ID: {verId["VERSION_ID=".Length..].Trim('"')}");
+                    }
+                    if (File.Exists("/proc/version"))
+                    {
+                        string kver = File.ReadLines("/proc/version").FirstOrDefault() ?? "";
+                        if (!string.IsNullOrWhiteSpace(kver)) sysSb.AppendLine($"Kernel: {kver}");
+                    }
+                }
+                catch { }
+
+                string[] sessionVars = ["SteamDeck", "STEAM_GAMEPADUI", "GAMESCOPE_WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"];
+                var present = new List<string>();
+                foreach (string k in sessionVars)
+                {
+                    string? v = Environment.GetEnvironmentVariable(k);
+                    if (!string.IsNullOrWhiteSpace(v)) present.Add($"{k}={v}");
+                }
+                sysSb.AppendLine($"Linux Session Env: {(present.Count > 0 ? string.Join("; ", present) : "<none>")}");
+            }
+
+            sysSb.AppendLine($"Proton Selected Setting: {storage.Settings.SelectedProtonVersion}");
+            sysSb.AppendLine($"Proton Tracked Latest Tag: {(string.IsNullOrWhiteSpace(storage.Settings.InstalledProtonLatestTag) ? "<none>" : storage.Settings.InstalledProtonLatestTag)}");
+            if (Directory.Exists(storage.ProtonRuntimesDir))
+            {
+                string[] protonDirs = Directory.EnumerateDirectories(storage.ProtonRuntimesDir)
+                    .Select(Path.GetFileName)
+                    .Where(n => !string.IsNullOrWhiteSpace(n) && !n.StartsWith('.'))
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToArray()!;
+                sysSb.AppendLine($"Managed Proton Runtimes: {(protonDirs.Length > 0 ? string.Join(", ", protonDirs) : "<none>")}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(game.ActiveReleaseDir))
+            {
+                sysSb.AppendLine($"ActiveReleaseDir: {game.ActiveReleaseDir} (Exists={Directory.Exists(game.ActiveReleaseDir)})");
+                if (Directory.Exists(game.ActiveReleaseDir))
+                {
+                    var interestingExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ".exe", ".dll", ".so", ".conf", ".json", ".ini"
+                    };
+                    var files = Directory.EnumerateFiles(game.ActiveReleaseDir, "*", SearchOption.AllDirectories)
+                        .Where(f => interestingExts.Contains(Path.GetExtension(f)))
+                        .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                        .Take(40)
+                        .ToList();
+                    if (files.Count > 0)
+                    {
+                        sysSb.AppendLine("Release Binary/Config Inventory:");
+                        foreach (string f in files)
+                        {
+                            try
+                            {
+                                var fi = new FileInfo(f);
+                                string rel = SyncPathHelper.NormalizeForwardSlashes(Path.GetRelativePath(game.ActiveReleaseDir, f));
+                                sysSb.AppendLine($"  - {rel} ({fi.Length} bytes)");
+                            }
+                            catch { }
+                        }
+                    }
+                }
+            }
+
+            try
+            {
+                string? pairedRom = game.Manifest is not null ? storage.ResolveRomPath(game.Manifest) : null;
+                if (!string.IsNullOrWhiteSpace(pairedRom) && File.Exists(pairedRom))
+                {
+                    var rfi = new FileInfo(pairedRom);
+                    sysSb.AppendLine($"Paired ROM: {Path.GetFileName(pairedRom)} ({rfi.Length} bytes)");
+                }
+                else if (game.Manifest is not null && !string.Equals(game.Manifest.Platform, "pc", StringComparison.OrdinalIgnoreCase))
+                {
+                    sysSb.AppendLine($"Paired ROM: <missing> (Expected={game.Manifest.RomFileName ?? "unknown"})");
+                }
+            }
+            catch { }
+        }
+        catch
+        {
+        }
     }
 
     public static void EnqueuePendingBugReport(HandheldStorageManager storage, string gameId, string gameTitle, string zipPath)
