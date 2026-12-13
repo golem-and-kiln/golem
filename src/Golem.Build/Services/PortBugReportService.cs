@@ -1939,9 +1939,7 @@ public static class PortBugReportService
     {
         var sys = new List<(string Label, string Value)>();
         var cap = new List<(string Label, string Value)>();
-
-        if (!string.IsNullOrWhiteSpace(ts)) cap.Add(("Captured", ts));
-        if (!string.IsNullOrWhiteSpace(vb)) cap.Add(("VBlank", vb));
+        var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         if (!string.IsNullOrWhiteSpace(sysRaw))
         {
@@ -1952,33 +1950,76 @@ public static class PortBugReportService
                 string k = line[..idx].Trim();
                 string v = line[(idx + 1)..].Trim();
                 if (string.IsNullOrEmpty(k) || string.IsNullOrEmpty(v)) continue;
-
-                switch (k.ToLowerInvariant())
-                {
-                    case "renderer":
-                    case "presenter":
-                    case "widescreen":
-                    case "native scale":
-                        cap.Add((k, v));
-                        break;
-                    case "frame rate setting":
-                        cap.Add(("Frame Rate", $"{v} FPS"));
-                        break;
-                    case "vblank":
-                        if (string.IsNullOrWhiteSpace(vb)) cap.Add(("VBlank", v));
-                        break;
-                    case "cpu cores":
-                        sys.Add(("CPU", $"{v} cores"));
-                        break;
-                    case "system ram":
-                        sys.Add(("RAM", v));
-                        break;
-                    default:
-                        sys.Add((k, v));
-                        break;
-                }
+                fields.TryAdd(k, v);
             }
         }
+
+        string? GetField(params string[] keys)
+        {
+            foreach (string key in keys)
+            {
+                if (fields.TryGetValue(key, out string? val) && !string.IsNullOrWhiteSpace(val))
+                {
+                    return val.Trim();
+                }
+            }
+            return null;
+        }
+
+        // Concise user-facing SYSTEM card (full diagnostics remain in system.txt + Copy LLM Prompt)
+        if (GetField("Device Alias", "Device") is { } deviceVal)
+        {
+            sys.Add(("Device", deviceVal));
+        }
+
+        string? osBase = GetField("OS Description", "Linux Distro");
+        string? verId = GetField("Linux Version ID");
+        string? osVal = !string.IsNullOrEmpty(osBase)
+            ? (!string.IsNullOrEmpty(verId) && !osBase.Contains(verId, StringComparison.OrdinalIgnoreCase)
+                ? $"{osBase} {verId}"
+                : osBase)
+            : GetField("OS", "Host OS");
+        if (!string.IsNullOrEmpty(osVal))
+        {
+            sys.Add(("OS", osVal));
+        }
+
+        if (GetField("CPU") is { } cpuVal)
+        {
+            sys.Add(("CPU", cpuVal));
+        }
+        else if (GetField("CPU Cores") is { } coresVal)
+        {
+            sys.Add(("CPU", int.TryParse(coresVal, out _) ? $"{coresVal} cores" : coresVal));
+        }
+
+        if (GetField("GPU") is { } gpuVal)
+        {
+            sys.Add(("GPU", gpuVal));
+        }
+        if (GetField("RAM", "System RAM") is { } ramVal)
+        {
+            sys.Add(("RAM", ramVal));
+        }
+        if (GetField("Golem Play Version") is { } playVerVal)
+        {
+            sys.Add(("Golem Play", char.IsDigit(playVerVal[0]) ? $"v{playVerVal}" : playVerVal));
+        }
+
+        // Concise CAPTURE DETAILS card
+        if (!string.IsNullOrWhiteSpace(ts)) cap.Add(("Captured", ts));
+        if (GetField("RC Version", "Port Version", "Version") is { } verVal) cap.Add(("Version", verVal));
+        if (GetField("Launch Mode") is { } modeVal) cap.Add(("Mode", modeVal));
+        if (GetField("Exit Code") is { } exitVal) cap.Add(("Exit Code", exitVal));
+
+        string? vblankVal = !string.IsNullOrWhiteSpace(vb) ? vb.Trim() : GetField("VBlank");
+        if (!string.IsNullOrEmpty(vblankVal)) cap.Add(("VBlank", vblankVal));
+
+        if (GetField("Renderer") is { } rendererVal) cap.Add(("Renderer", rendererVal));
+        if (GetField("Presenter") is { } presenterVal) cap.Add(("Presenter", presenterVal));
+        if (GetField("Frame Rate Setting") is { } fpsVal) cap.Add(("Frame Rate", $"{fpsVal} FPS"));
+        if (GetField("Widescreen") is { } widescreenVal) cap.Add(("Widescreen", widescreenVal));
+        if (GetField("Native Scale") is { } nativeScaleVal) cap.Add(("Native Scale", nativeScaleVal));
 
         return (sys, cap);
     }
@@ -2059,7 +2100,7 @@ public static class PortBugReportService
             using (ZipArchive zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
             {
                 AddTextEntry(zip, "note.txt", "Timestamp: 2026-11-30 01:02:03\nVBlank: 123\n\n--- Player Note ---\nAudio stutters in intro\n");
-                AddTextEntry(zip, "system.txt", "Game: test-pc\nRenderer: pc\nPresenter: vulkan\nFrame rate setting: 30\nWidescreen: on\n");
+                AddTextEntry(zip, "system.txt", "Game: test-pc\nOS: Windows 11\nSystem RAM: 16 GB\nRenderer: pc\nPresenter: vulkan\nFrame rate setting: 30\nWidescreen: on\n");
                 AddTextEntry(zip, "state.json", "{\"vblank\": 123}\n");
                 ZipArchiveEntry jpgEntry = zip.CreateEntry("screenshot.jpg");
                 using (Stream js = jpgEntry.Open())
@@ -2106,7 +2147,7 @@ public static class PortBugReportService
             Directory.CreateDirectory(secondUnpacked);
             File.WriteAllText(Path.Combine(first[0].UnpackedDir, "settings.json"), "{\"v\":1}\n");
             File.WriteAllText(Path.Combine(secondUnpacked, "settings.json"), "{\"v\":1}\n");
-            File.WriteAllText(Path.Combine(secondUnpacked, "system.txt"), "Game: test-pc\nRenderer: pc\nPresenter: vulkan\nFrame rate setting: 30\nWidescreen: on\n");
+            File.WriteAllText(Path.Combine(secondUnpacked, "system.txt"), "Game: test-pc\nOS: Windows 11\nSystem RAM: 16 GB\nRenderer: pc\nPresenter: vulkan\nFrame rate setting: 30\nWidescreen: on\n");
             first[0].Files.Add("settings.json");
 
             var secondMock = new PortBugReportItem
@@ -2270,7 +2311,11 @@ public static class PortBugReportService
             using (ZipArchive zip = ZipFile.Open(verboseCrashZip, ZipArchiveMode.Create))
             {
                 AddTextEntry(zip, "note.txt", "[AUTO LAUNCH FAILURE REPORT] Test Game (v1.0.10) failed on win-x64 (Proton) (ExitCode=1).\n");
-                AddTextEntry(zip, "system.txt", "Game: Test Game\nOS Description: SteamOS 3.7\nLaunch Mode: win-x64 (Proton)\nExit Code: 1\n");
+                AddTextEntry(zip, "system.txt",
+                    "Game: Test Game\nGameId: test-game\nPlatform: n64\nRC Version: v1.0.10\nDevice Alias: Legion Go S\n" +
+                    "Host OS: Unix 7.2.15.1\nLaunch Mode: win-x64 (Proton)\nExit Code: -9\nCaptured UTC: 2026-12-13T06:51:44Z\n" +
+                    "Golem Play Version: 0.1.52\nOS Description: SteamOS\nArchitecture: X64 / Process=X64\n" +
+                    "Linux Distro: SteamOS\nLinux Version ID: 3.9.8\nKernel: Linux version 7.2.15-valve1\n");
                 AddTextEntry(zip, "launch_diagnostics.txt", "[Attempt: Primary]\nRunner: /home/deck/.steam/steam/steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point\nResult: ExitCode=1 | Elapsed=1.50s\n");
                 AddTextEntry(zip, "port.log", "ERROR: ld.so: object 'gameoverlayrenderer.so' ignored.\n[ProtonRecovery:C] Trying DirectPython\nfatal: wine init failed\n");
                 AddTextEntry(zip, "crash_logs/steam-0.log", "Proton: Upgrading prefix\nwine: failed to initialize\n");
@@ -2281,12 +2326,31 @@ public static class PortBugReportService
             {
                 throw new InvalidOperationException("PortBugReportService failed to unpack verbose crash report.");
             }
+            PortBugReportItem vr = verboseScan[0];
+            var noisyLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "Game", "GameId", "Platform", "Host OS", "Captured UTC", "Architecture", "Linux Distro", "Linux Version ID", "Kernel"
+            };
+            if (vr.SystemEntries.Count > 5
+                || !vr.SystemEntries.Any(e => e.Label == "Device" && e.Value == "Legion Go S")
+                || !vr.SystemEntries.Any(e => e.Label == "OS" && e.Value == "SteamOS 3.9.8")
+                || !vr.SystemEntries.Any(e => e.Label == "Golem Play" && e.Value == "v0.1.52")
+                || vr.SystemEntries.Any(e => noisyLabels.Contains(e.Label))
+                || !vr.CaptureEntries.Any(e => e.Label == "Captured")
+                || !vr.CaptureEntries.Any(e => e.Label == "Version" && e.Value == "v1.0.10")
+                || !vr.CaptureEntries.Any(e => e.Label == "Mode" && e.Value == "win-x64 (Proton)")
+                || !vr.CaptureEntries.Any(e => e.Label == "Exit Code" && e.Value == "-9")
+                || !vr.SystemRaw.Contains("Architecture: X64", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("PortBugReportService did not declutter SystemEntries/CaptureEntries while preserving SystemRaw.");
+            }
             if (!ArchiveReport(verboseScan[0]) || !verboseScan[0].UnpackedDir.Contains(ArchivedDirName, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("ArchiveReport must rebase item.UnpackedDir into archived/unpacked.");
             }
             string verbosePrompt = BuildPromptForReport("Test Game", "n64", tempRoot, null, verboseScan[0]);
             if (!verbosePrompt.Contains("## System & Environment (system.txt)", StringComparison.Ordinal)
+                || !verbosePrompt.Contains("Architecture: X64 / Process=X64", StringComparison.Ordinal)
                 || !verbosePrompt.Contains("## Launch Diagnostics (launch_diagnostics.txt)", StringComparison.Ordinal)
                 || !verbosePrompt.Contains("## Log & Crash Excerpts", StringComparison.Ordinal)
                 || !verbosePrompt.Contains("fatal: wine init failed", StringComparison.Ordinal)
