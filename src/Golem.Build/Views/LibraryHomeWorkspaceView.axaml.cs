@@ -445,13 +445,6 @@ public partial class LibraryHomeWorkspaceView : UserControl
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center
             });
-            string decompPart = entry.HasSourceLeakReference
-                ? "Source Leak"
-                : (entry.HasByteMatchReference && entry.Snapshot is null ? "Byte-Match" : "Golem Complete (100%)");
-            string portPart = entry.IsNativePc
-                ? "Native PC"
-                : (entry.Snapshot is null && entry.HasExternalPcPort ? entry.ExternalPcPortName! : "PC Port (100%)");
-            ToolTip.SetTip(modReadySlot, $"Mod Ready — {decompPart} & {portPart}");
             statusArea = modReadySlot;
         }
         else
@@ -475,7 +468,6 @@ public partial class LibraryHomeWorkspaceView : UserControl
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center
                 });
-                ToolTip.SetTip(decompSlot, $"Source Leak Reference: {entry.SourceLeakReference!.Title}");
             }
             else if (entry.HasByteMatchReference && entry.Snapshot is null)
             {
@@ -490,7 +482,6 @@ public partial class LibraryHomeWorkspaceView : UserControl
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center
                 });
-                ToolTip.SetTip(decompSlot, $"Byte-Match Reference: {entry.ByteMatchReference!.Title}");
             }
             else if (entry.DecompComplete)
             {
@@ -506,11 +497,10 @@ public partial class LibraryHomeWorkspaceView : UserControl
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center
                 });
-                ToolTip.SetTip(decompSlot, "Decomp: Golem Complete (100%)");
             }
             else
             {
-                Control decompBar = BuildProgressBar(entry.DecompPercent, "#10B981", "#64B89A", $"Decomp: {entry.DecompPercent:0.0}%");
+                Control decompBar = BuildProgressBar(entry.DecompPercent, "#10B981", "#64B89A");
                 decompBar.VerticalAlignment = VerticalAlignment.Center;
                 decompSlot.Children.Add(decompBar);
             }
@@ -534,7 +524,6 @@ public partial class LibraryHomeWorkspaceView : UserControl
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center
                 });
-                ToolTip.SetTip(pcPortSlot, "Native PC");
             }
             else if (entry.Snapshot is null && entry.HasExternalPcPort)
             {
@@ -551,11 +540,10 @@ public partial class LibraryHomeWorkspaceView : UserControl
                     VerticalAlignment = VerticalAlignment.Center,
                     HorizontalAlignment = HorizontalAlignment.Center
                 });
-                ToolTip.SetTip(pcPortSlot, $"PC Port: {entry.ExternalPcPortName}");
             }
             else
             {
-                Control pcPortBar = BuildProgressBar(entry.PcPortPercent, "#3B82F6", "#7899C2", $"PC Port: {entry.PcPortPercent:0.0}%");
+                Control pcPortBar = BuildProgressBar(entry.PcPortPercent, "#3B82F6", "#7899C2");
                 pcPortBar.VerticalAlignment = VerticalAlignment.Center;
                 pcPortSlot.Children.Add(pcPortBar);
             }
@@ -925,7 +913,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
         }
     }
 
-    private static Control BuildProgressBar(double percent, string fillHex, string labelHex, string tooltip)
+    private static Control BuildProgressBar(double percent, string fillHex, string labelHex, string? tooltip = null)
     {
         const double slotWidth = 150.0;
         double clamped = Math.Clamp(percent, 0.0, 100.0);
@@ -942,7 +930,10 @@ public partial class LibraryHomeWorkspaceView : UserControl
                 CornerRadius = new CornerRadius(2.25),
                 ClipToBounds = true
             };
-            ToolTip.SetTip(emptyTrack, tooltip);
+            if (!string.IsNullOrWhiteSpace(tooltip))
+            {
+                ToolTip.SetTip(emptyTrack, tooltip);
+            }
             return emptyTrack;
         }
 
@@ -1012,7 +1003,10 @@ public partial class LibraryHomeWorkspaceView : UserControl
         Grid.SetColumn(pctText, 1);
         rowGrid.Children.Add(track);
         rowGrid.Children.Add(pctText);
-        ToolTip.SetTip(rowGrid, tooltip);
+        if (!string.IsNullOrWhiteSpace(tooltip))
+        {
+            ToolTip.SetTip(rowGrid, tooltip);
+        }
         return rowGrid;
     }
 
@@ -1023,57 +1017,25 @@ public partial class LibraryHomeWorkspaceView : UserControl
         return $"{clamped:0.0}%";
     }
 
-    private static string BuildCardTooltip(UnifiedGameEntry entry)
+    internal static string BuildCardTooltip(UnifiedGameEntry entry)
     {
-        var parts = new List<string> { entry.DisplayTitle };
-        if (!string.IsNullOrWhiteSpace(entry.Metadata?.Developer))
-        {
-            parts.Add($"Developer: {entry.Metadata.Developer}");
-        }
-        if (!string.IsNullOrWhiteSpace(entry.Metadata?.ReleaseYear))
-        {
-            parts.Add($"Year: {entry.Metadata.ReleaseYear}");
-        }
-        if (entry.HasSourceLeakReference)
-        {
-            parts.Add($"Source Leak: {entry.SourceLeakReference!.Title}");
-        }
-        else if (entry.HasByteMatchReference && entry.Snapshot is null)
-        {
-            parts.Add($"Decomp: Byte-Match ({entry.ByteMatchReference!.Title})");
-        }
-        else if (entry.HasDecomp)
-        {
-            parts.Add(entry.DecompComplete
-                ? "Decomp: Golem Complete (100%)"
-                : $"Decomp: {entry.DecompPercent:0.0}%");
-        }
-        if (entry.HasPcPort)
-        {
-            if (entry.IsNativePc)
-            {
-                parts.Add("Native PC");
-            }
-            else if (entry.Snapshot is null && entry.HasExternalPcPort)
-            {
-                parts.Add($"PC Port: {entry.ExternalPcPortName}");
-            }
-            else
-            {
-                parts.Add($"PC Port: {entry.PcPortPercent:0.0}%");
-            }
-        }
-        if (entry.HasMods)
-        {
-            parts.Add($"Mods: {entry.Mods.Count}");
-        }
-        if (entry.IsPublishedOnGitHub)
-        {
-            string pubStatus = entry.IsPlayableOnGitHub ? "Finished ★" : "Working";
-            parts.Add($"GitHub: sheeshfr-mods/{entry.PublishedRepo!.RepoName} ({pubStatus})");
-            parts.Add($"Unified Folder: Published/{entry.PublishedRepo.RepoName}");
-        }
-        return string.Join("\n", parts);
+        string decompLine = entry.HasSourceLeakReference
+            ? $"Decomp: Source Leak ({entry.SourceLeakReference!.Title})"
+            : (entry.HasByteMatchReference && entry.Snapshot is null
+                ? $"Decomp: Byte-Match ({entry.ByteMatchReference!.Title})"
+                : (entry.DecompComplete
+                    ? "Decomp: Golem Complete (100%)"
+                    : $"Decomp: {entry.DecompPercent:0.0}%"));
+
+        string portLine = entry.IsNativePc
+            ? "PC Port: Native PC"
+            : (entry.Snapshot is null && entry.HasExternalPcPort
+                ? $"PC Port: {entry.ExternalPcPortName}"
+                : (entry.Snapshot is null && entry.CommunityPort is not null
+                    ? $"PC Port: {entry.CommunityPort.Title}"
+                    : $"PC Port: {entry.PcPortPercent:0.0}%"));
+
+        return $"{entry.DisplayTitle}\n{decompLine}\n{portLine}";
     }
 
     private static string BuildMonogram(string title)
