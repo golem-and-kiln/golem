@@ -96,6 +96,7 @@ if [ "$_ISOLATED_MODE" -eq 0 ] && command -v pgrep >/dev/null 2>&1; then
     _EXISTING_PIDS=$(pgrep -x Golem.Play 2>/dev/null || true)
   fi
 
+  _KILLED_ANY=0
   for _pid in $_EXISTING_PIDS; do
     [ "$_pid" = "$$" ] && continue
     [ -r "/proc/$_pid/cmdline" ] || continue
@@ -117,6 +118,7 @@ if [ "$_ISOLATED_MODE" -eq 0 ] && command -v pgrep >/dev/null 2>&1; then
       exit 0
     fi
 
+    _KILLED_ANY=1
     kill -TERM "$_pid" 2>/dev/null || true
     _i=0
     while [ "$_i" -lt 12 ] && kill -0 "$_pid" 2>/dev/null; do
@@ -128,6 +130,9 @@ if [ "$_ISOLATED_MODE" -eq 0 ] && command -v pgrep >/dev/null 2>&1; then
       sleep 0.15
     fi
   done
+  if [ "$_KILLED_ANY" -eq 1 ]; then
+    sleep 0.2
+  fi
 fi
 
 exec "$DIR/Golem.Play" "$@"

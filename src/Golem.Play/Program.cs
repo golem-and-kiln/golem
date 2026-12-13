@@ -27,11 +27,42 @@ public static class Program
 
     private static IDisposable? _singleInstanceLock;
     private static int _terminationRequested;
+    private static int _linuxRestartExecuted;
 
     public static void ReleaseSingleInstanceLock()
     {
         IDisposable? handle = Interlocked.Exchange(ref _singleInstanceLock, null);
         try { handle?.Dispose(); } catch { }
+    }
+
+    public static void ExecutePendingLinuxRestartNow()
+    {
+        if (Interlocked.Exchange(ref _linuxRestartExecuted, 1) != 0)
+        {
+            return;
+        }
+
+        string? execPath = PendingLinuxExecPath;
+        string[] execArgs = PendingLinuxExecArgs ?? [];
+        PendingLinuxExecPath = null;
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(execPath))
+        {
+            return;
+        }
+
+        ReleaseSingleInstanceLock();
+        try
+        {
+            Environment.SetEnvironmentVariable("AVALONIA_GLOBAL_SCALE_FACTOR", null);
+            Environment.SetEnvironmentVariable("AVALONIA_SCREEN_SCALE_FACTORS", null);
+        }
+        catch
+        {
+        }
+        TryEnsureExecutable(execPath);
+        Thread.Sleep(150);
+        TryExecReplaceOnLinux(execPath, execArgs);
+        Environment.Exit(0);
     }
 
     [DllImport("libc", SetLastError = true, EntryPoint = "execv")]
@@ -129,8 +160,7 @@ public static class Program
 
         if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(PendingLinuxExecPath))
         {
-            TryEnsureExecutable(PendingLinuxExecPath);
-            TryExecReplaceOnLinux(PendingLinuxExecPath, PendingLinuxExecArgs ?? []);
+            ExecutePendingLinuxRestartNow();
         }
         Environment.Exit(exitCode);
         return exitCode;

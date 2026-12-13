@@ -7364,10 +7364,40 @@ public partial class MainWindow : Window
 
             if (installRes.ShouldExitForSwap)
             {
+                _shuttingDown = true;
+                Services.GameLauncherService.TerminateActiveGameIfRunning();
+                try { _gamepad?.Dispose(); } catch { }
+                try { _discovery?.Dispose(); } catch { }
+                if (_server is not null)
+                {
+                    try
+                    {
+                        await Task.WhenAny(_server.DisposeAsync().AsTask(), Task.Delay(1000)).ConfigureAwait(true);
+                    }
+                    catch { }
+                }
                 Program.PendingLinuxExecPath = installRes.LinuxExecPath;
                 Program.PendingLinuxExecArgs = installRes.LinuxExecArgs;
                 _pendingAppUpdate = null;
-                Close();
+                Program.ReleaseSingleInstanceLock();
+
+                var restartWatchdog = new Thread(() =>
+                {
+                    Thread.Sleep(1500);
+                    if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Program.PendingLinuxExecPath))
+                    {
+                        Program.ExecutePendingLinuxRestartNow();
+                    }
+                    Environment.Exit(0);
+                })
+                {
+                    IsBackground = true,
+                    Name = "GolemPlayUpdateRestartWatchdog"
+                };
+                restartWatchdog.Start();
+
+                try { Close(); } catch { }
+                try { Program.RequestShutdownCallback?.Invoke(); } catch { }
                 return;
             }
 
@@ -9894,6 +9924,8 @@ public partial class MainWindow : Window
                         && launchRaw.Contains("exec \"$DIR/Golem.Play\"", StringComparison.Ordinal)
                         && launchRaw.Contains("pgrep", StringComparison.Ordinal),
                         "launch_golem_play.sh must stay LF-only and enforce single-instance guard before exec");
+                    Assert(launchRaw.Contains("_KILLED_ANY", StringComparison.Ordinal),
+                        "launch_golem_play.sh must wait briefly for freed sockets after replacing an existing instance");
                     Console.WriteLine("[self-test] Single-instance lock, double-tap rejection & launch_golem_play.sh guard (OK)");
                 }
                 finally

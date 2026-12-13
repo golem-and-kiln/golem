@@ -1094,12 +1094,16 @@ $SrcDir = '{EscapePsSingleQuoted(payloadDir)}'
 $AppDir = '{EscapePsSingleQuoted(appDir)}'
 $StageDir = '{EscapePsSingleQuoted(stageDir)}'
 
-for ($i = 0; $i -lt 60; $i++) {{
+for ($i = 0; $i -lt 20; $i++) {{
     $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
     if (-not $p) {{ break }}
     Start-Sleep -Milliseconds 250
 }}
-Start-Sleep -Milliseconds 400
+if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {{
+    Stop-Process -Id $TargetPid -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 400
+}}
+Start-Sleep -Milliseconds 300
 
 for ($attempt = 0; $attempt -lt 6; $attempt++) {{
     try {{
