@@ -7,6 +7,8 @@
         MinWidth="800"
         MinHeight="500"
         Background="#0F0F11"
+        UseLayoutRounding="True"
+        RenderOptions.BitmapInterpolationMode="HighQuality"
         WindowStartupLocation="CenterScreen">
 
   <LayoutTransformControl x:Name="RootScaleHost">
@@ -952,7 +954,7 @@
                                  FontWeight="SemiBold"
                                  Foreground="#F4F4F5" />
                       <TextBlock x:Name="UiScaleStatusText"
-                                 Text="Auto-scales compact handheld displays like Steam Deck (1280×800) while keeping 1200p screens at native 100%."
+                                 Text="Auto-scales every screen to match Steam Deck proportions (1024×640 logical; 125% on 800p, 188% on 1200p)."
                                  FontSize="11.5"
                                  Foreground="#94A3B8"
                                  LineHeight="17"
@@ -960,14 +962,16 @@
                     </StackPanel>
                     <ComboBox x:Name="UiScaleCombo"
                               Grid.Column="1"
-                              MinWidth="175"
+                              MinWidth="195"
                               VerticalAlignment="Center"
                               SelectionChanged="OnUiScaleChanged">
-                      <ComboBoxItem Content="Auto (Recommended)" Tag="auto" />
+                      <ComboBoxItem Content="Auto (Steam Deck Match)" Tag="auto" />
                       <ComboBoxItem Content="100% (Native)" Tag="100" />
-                      <ComboBoxItem Content="115%" Tag="115" />
-                      <ComboBoxItem Content="125% (Steam Deck)" Tag="125" />
-                      <ComboBoxItem Content="140% (Large)" Tag="140" />
+                      <ComboBoxItem Content="125% (Steam Deck 800p)" Tag="125" />
+                      <ComboBoxItem Content="150%" Tag="150" />
+                      <ComboBoxItem Content="175%" Tag="175" />
+                      <ComboBoxItem Content="188% (1200p Deck Match)" Tag="188" />
+                      <ComboBoxItem Content="200% (Large)" Tag="200" />
                     </ComboBox>
                   </Grid>
 

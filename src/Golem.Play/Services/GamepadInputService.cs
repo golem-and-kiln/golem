@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using DecompObserver.Views;
 
@@ -18,9 +19,167 @@ public enum GamepadNavAction
     NextTab
 }
 
+public sealed record LinuxJsDeviceInfo(
+    string Path,
+    string Name,
+    string VendorHex,
+    string ProductHex,
+    bool IsPlayStation);
+
+/// <summary>
+/// Filters noisy analog thumbstick movement into crisp 4-way navigation with
+/// dominant-axis locking, hysteresis, and release snapback suppression.
+/// </summary>
+public sealed class GamepadStickFilter
+{
+    public const short EngageThreshold = 19000;
+    public const short ReleaseThreshold = 10500;
+    public const double AxisDominanceRatio = 1.35;
+    public const int SnapbackGuardMs = 75;
+    public const short RightStickDeadzone = 7500;
+
+    private GamepadNavAction? _currentDir;
+    private GamepadNavAction? _lastNonZeroDir;
+    private DateTime _releasedUtc = DateTime.MinValue;
+
+    public GamepadNavAction? CurrentDirection => _currentDir;
+
+    public void Reset()
+    {
+        _currentDir = null;
+        _lastNonZeroDir = null;
+        _releasedUtc = DateTime.MinValue;
+    }
+
+    public GamepadNavAction? UpdateLeftStick(short rawX, short rawY, DateTime nowUtc, bool invertY = false)
+    {
+        int sx = rawX;
+        int sy = invertY ? -(int)rawY : (int)rawY;
+        int absX = Math.Abs(sx);
+        int absY = Math.Abs(sy);
+
+        GamepadNavAction? xDir = sx < 0 ? GamepadNavAction.Left : (sx > 0 ? GamepadNavAction.Right : null);
+        GamepadNavAction? yDir = sy < 0 ? GamepadNavAction.Up : (sy > 0 ? GamepadNavAction.Down : null);
+
+        if (_currentDir is GamepadNavAction cur)
+        {
+            bool curHoriz = cur is GamepadNavAction.Left or GamepadNavAction.Right;
+            if (curHoriz)
+            {
+                bool samePolarity = cur == GamepadNavAction.Left ? sx < 0 : sx > 0;
+                if (samePolarity && absX >= ReleaseThreshold)
+                {
+                    if (absY >= EngageThreshold && absY >= absX * AxisDominanceRatio && yDir is not null)
+                    {
+                        _currentDir = yDir;
+                        return _currentDir;
+                    }
+                    return _currentDir;
+                }
+            }
+            else
+            {
+                bool samePolarity = cur == GamepadNavAction.Up ? sy < 0 : sy > 0;
+                if (samePolarity && absY >= ReleaseThreshold)
+                {
+                    if (absX >= EngageThreshold && absX >= absY * AxisDominanceRatio && xDir is not null)
+                    {
+                        _currentDir = xDir;
+                        return _currentDir;
+                    }
+                    return _currentDir;
+                }
+            }
+
+            _lastNonZeroDir = cur;
+            _releasedUtc = nowUtc;
+            _currentDir = null;
+        }
+
+        if (absX < EngageThreshold && absY < EngageThreshold)
+        {
+            return null;
+        }
+
+        GamepadNavAction? candidate = absX >= absY ? xDir : yDir;
+        if (candidate is null) return null;
+
+        if (_lastNonZeroDir is GamepadNavAction prev
+            && candidate == GetOpposite(prev)
+            && (nowUtc - _releasedUtc).TotalMilliseconds < SnapbackGuardMs)
+        {
+            return null;
+        }
+
+        _currentDir = candidate;
+        return _currentDir;
+    }
+
+    public static double ComputeRightStickScrollDelta(short rawRy, bool invertY = false)
+    {
+        int signed = invertY ? -(int)rawRy : (int)rawRy;
+        int abs = Math.Abs(signed);
+        if (abs < RightStickDeadzone) return 0.0;
+
+        double norm = Math.Clamp((abs - RightStickDeadzone) / (32767.0 - RightStickDeadzone), 0.0, 1.0);
+        return Math.Sign(signed) * Math.Pow(norm, 1.35) * 24.0;
+    }
+
+    private static GamepadNavAction GetOpposite(GamepadNavAction dir) => dir switch
+    {
+        GamepadNavAction.Left => GamepadNavAction.Right,
+        GamepadNavAction.Right => GamepadNavAction.Left,
+        GamepadNavAction.Up => GamepadNavAction.Down,
+        GamepadNavAction.Down => GamepadNavAction.Up,
+        _ => dir
+    };
+}
+
 public sealed class GamepadInputService : IDisposable
 {
-    private sealed record LinuxJsDevice(string Path, string Name, bool IsPlayStation);
+    private const int O_RDONLY = 0;
+    private const int O_NONBLOCK = 0x800;
+    private const int LINUX_EAGAIN = 11;
+    private const int LINUX_EINTR = 4;
+    private const nuint JSIOCGAXMAP = 0x80406a32u;
+    private const nuint JSIOCGBTNMAP = 0x84006a34u;
+
+    private sealed class LinuxOpenPad : IDisposable
+    {
+        public int Fd;
+        public LinuxJsDeviceInfo Info;
+        public readonly byte[] AxMap = new byte[64];
+        public bool HasAxMap;
+        public readonly ushort[] BtnMap = new ushort[512];
+        public bool HasBtnMap;
+        public short Lx;
+        public short Ly;
+        public short Ry;
+        public int HatX;
+        public int HatY;
+        public bool DpadUp;
+        public bool DpadDown;
+        public bool DpadLeft;
+        public bool DpadRight;
+        public readonly GamepadStickFilter StickFilter = new();
+        public GamepadNavAction? ActiveDir;
+        public DateTime NextRepeatUtc = DateTime.MinValue;
+
+        public LinuxOpenPad(int fd, LinuxJsDeviceInfo info)
+        {
+            Fd = fd;
+            Info = info;
+        }
+
+        public void Dispose()
+        {
+            if (Fd >= 0)
+            {
+                try { _ = posix_close(Fd); } catch { }
+                Fd = -1;
+            }
+        }
+    }
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _pollTask;
@@ -55,8 +214,72 @@ public sealed class GamepadInputService : IDisposable
         if (string.IsNullOrWhiteSpace(name)) return false;
         return name.Contains("Motion Sensors", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Touchpad", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Trackpad", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Accelerometer", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("IMU", StringComparison.OrdinalIgnoreCase);
+            || name.Contains("IMU", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Keyboard", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Mouse", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsSteamVirtualGamepad(string? name, string? vendorHex, string? productHex)
+    {
+        if (!string.IsNullOrWhiteSpace(name)
+            && name.Contains("Steam Virtual Gamepad", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string v = NormalizeUsbHexId(vendorHex);
+        string p = NormalizeUsbHexId(productHex);
+        return string.Equals(v, "28de", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(p, "11ff", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static List<LinuxJsDeviceInfo> SelectPreferredLinuxGamepads(
+        IReadOnlyList<LinuxJsDeviceInfo> rawDevices,
+        bool isGamingMode)
+    {
+        var valid = rawDevices
+            .Where(d => !IsIgnoredLinuxGamepadName(d.Name))
+            .ToList();
+        if (valid.Count <= 1) return valid;
+
+        var steamVirtual = valid
+            .Where(d => IsSteamVirtualGamepad(d.Name, d.VendorHex, d.ProductHex))
+            .ToList();
+        if (steamVirtual.Count > 0)
+        {
+            return steamVirtual;
+        }
+
+        if (isGamingMode)
+        {
+            bool hasRawHandheld = valid.Any(d =>
+                d.Name.Contains("Valve", StringComparison.OrdinalIgnoreCase)
+                || d.Name.Contains("Steam Deck", StringComparison.OrdinalIgnoreCase)
+                || d.Name.Contains("Legion", StringComparison.OrdinalIgnoreCase));
+            var xboxVirtual = valid
+                .Where(d => d.Name.Contains("X-Box 360", StringComparison.OrdinalIgnoreCase)
+                    || d.Name.Contains("Xbox 360", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (hasRawHandheld && xboxVirtual.Count > 0)
+            {
+                return xboxVirtual;
+            }
+        }
+
+        return valid;
+    }
+
+    private static string NormalizeUsbHexId(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return "";
+        string trimmed = hex.Trim();
+        if (trimmed.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[2..];
+        }
+        return trimmed.TrimStart('0').ToLowerInvariant();
     }
 
     public static bool IsPlayStationDevice(string? name, string? vendorHex)
@@ -102,9 +325,9 @@ public sealed class GamepadInputService : IDisposable
         }
     }
 
-    private static List<LinuxJsDevice> EnumerateLinuxGamepads()
+    private static List<LinuxJsDeviceInfo> EnumerateRawLinuxGamepads()
     {
-        var list = new List<LinuxJsDevice>();
+        var list = new List<LinuxJsDeviceInfo>();
         for (int i = 0; i < 16; i++)
         {
             string devPath = $"/dev/input/js{i}";
@@ -115,8 +338,9 @@ public sealed class GamepadInputService : IDisposable
             if (IsIgnoredLinuxGamepadName(name)) continue;
 
             string vendorHex = TryReadSysAttr(Path.Combine(sysBase, "id", "vendor")) ?? "";
+            string productHex = TryReadSysAttr(Path.Combine(sysBase, "id", "product")) ?? "";
             bool isPs = IsPlayStationDevice(name, vendorHex);
-            list.Add(new LinuxJsDevice(devPath, name, isPs));
+            list.Add(new LinuxJsDeviceInfo(devPath, name, vendorHex, productHex, isPs));
         }
         return list;
     }
@@ -136,235 +360,383 @@ public sealed class GamepadInputService : IDisposable
         return null;
     }
 
-    private async Task PollLinuxJsAsync(CancellationToken ct)
+    private static LinuxOpenPad? TryOpenLinuxPad(LinuxJsDeviceInfo dev)
     {
-        var runningReaders = new Dictionary<string, Task>(StringComparer.Ordinal);
+        int fd = posix_open(dev.Path, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) return null;
 
-        while (!ct.IsCancellationRequested)
+        var pad = new LinuxOpenPad(fd, dev);
+        try
         {
-            if (_paused)
+            if (posix_ioctl(fd, JSIOCGAXMAP, pad.AxMap) >= 0)
             {
-                await Task.Delay(150, ct).ConfigureAwait(false);
-                continue;
+                pad.HasAxMap = true;
             }
-
-            List<LinuxJsDevice> devices = EnumerateLinuxGamepads();
-            foreach (string finishedKey in runningReaders.Where(kv => kv.Value.IsCompleted).Select(kv => kv.Key).ToList())
+            if (posix_ioctl(fd, JSIOCGBTNMAP, pad.BtnMap) >= 0)
             {
-                runningReaders.Remove(finishedKey);
-                _linuxActiveDevices.TryRemove(finishedKey, out _);
-            }
-
-            foreach (LinuxJsDevice dev in devices)
-            {
-                if (!runningReaders.ContainsKey(dev.Path))
-                {
-                    _linuxActiveDevices[dev.Path] = dev.IsPlayStation;
-                    runningReaders[dev.Path] = Task.Run(() => RunLinuxDeviceReaderAsync(dev, ct), ct);
-                }
-            }
-
-            IsConnected = !_linuxActiveDevices.IsEmpty || devices.Count > 0;
-            if (_linuxActiveDevices.IsEmpty)
-            {
-                SetActiveGlyphStyle(ControllerGlyphStyle.Xbox);
-            }
-            else if (_linuxActiveDevices.Values.Any(v => v))
-            {
-                // Prefer PlayStation if a DualSense/DualShock is present until another pad sends input
-                if (devices.Any(d => d.IsPlayStation) && _linuxActiveDevices.Count == 1)
-                {
-                    SetActiveGlyphStyle(ControllerGlyphStyle.PlayStation);
-                }
-                else if (devices.Any(d => d.IsPlayStation) && ActiveGlyphStyle == ControllerGlyphStyle.Xbox)
-                {
-                    SetActiveGlyphStyle(ControllerGlyphStyle.PlayStation);
-                }
-            }
-
-            try
-            {
-                await Task.Delay(500, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
+                pad.HasBtnMap = true;
             }
         }
+        catch
+        {
+        }
+        return pad;
     }
 
-    private async Task RunLinuxDeviceReaderAsync(LinuxJsDevice dev, CancellationToken ct)
+    private async Task PollLinuxJsAsync(CancellationToken ct)
     {
-        var buttons = new bool[24];
-        var axes = new short[16];
-        int stickDirX = 0;
-        int stickDirY = 0;
-        int dpadDirX = 0;
-        int dpadDirY = 0;
-        int lastDirX = 0;
-        int lastDirY = 0;
-        double rightStickY = 0.0;
-        DateTime nextRepeatX = DateTime.MinValue;
-        DateTime nextRepeatY = DateTime.MinValue;
-        byte[] packet = new byte[8];
+        var openPads = new Dictionary<string, LinuxOpenPad>(StringComparer.Ordinal);
+        byte[] buffer = new byte[1024]; // up to 128 x 8-byte js_event structs per read()
+        DateTime nextScanUtc = DateTime.MinValue;
+        int lastEmitPadFd = -1;
+        GamepadNavAction? lastEmitAction = null;
+        DateTime lastEmitUtc = DateTime.MinValue;
+
+        void EmitFromPad(int padFd, GamepadNavAction action, DateTime nowUtc)
+        {
+            if (openPads.Count > 1
+                && padFd != lastEmitPadFd
+                && lastEmitAction == action
+                && (nowUtc - lastEmitUtc).TotalMilliseconds < 35)
+            {
+                return;
+            }
+            lastEmitPadFd = padFd;
+            lastEmitAction = action;
+            lastEmitUtc = nowUtc;
+            Emit(action);
+        }
 
         try
         {
-            using var fs = new FileStream(dev.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             while (!ct.IsCancellationRequested)
             {
-                if (_paused)
-                {
-                    await Task.Delay(100, ct).ConfigureAwait(false);
-                    stickDirX = 0;
-                    stickDirY = 0;
-                    dpadDirX = 0;
-                    dpadDirY = 0;
-                    lastDirX = 0;
-                    lastDirY = 0;
-                    rightStickY = 0.0;
-                    continue;
-                }
+                DateTime nowUtc = DateTime.UtcNow;
 
-                Task<int> readTask = fs.ReadAsync(packet, 0, 8, ct);
-                while (!readTask.IsCompleted)
+                if (nowUtc >= nextScanUtc)
                 {
-                    if (_paused) break;
-                    CheckRepeatAxis(lastDirX, ref nextRepeatX, -1, GamepadNavAction.Left, GamepadNavAction.Right);
-                    CheckRepeatAxis(lastDirY, ref nextRepeatY, -1, GamepadNavAction.Up, GamepadNavAction.Down);
-                    if (Math.Abs(rightStickY) > 0.01)
+                    nextScanUtc = nowUtc.AddMilliseconds(750);
+                    List<LinuxJsDeviceInfo> rawDevices = EnumerateRawLinuxGamepads();
+                    List<LinuxJsDeviceInfo> preferred = SelectPreferredLinuxGamepads(
+                        rawDevices,
+                        SteamShortcutService.IsRunningInsideGamingMode());
+
+                    var preferredPaths = new HashSet<string>(preferred.Select(p => p.Path), StringComparer.Ordinal);
+                    foreach (string stalePath in openPads.Keys.Where(k => !preferredPaths.Contains(k)).ToList())
                     {
-                        RightStickScroll?.Invoke(rightStickY * 22.0);
-                    }
-                    await Task.Delay(16, ct).ConfigureAwait(false);
-                }
-
-                if (_paused) continue;
-                int read = await readTask.ConfigureAwait(false);
-                if (read < 8) break;
-
-                short value = BitConverter.ToInt16(packet, 4);
-                byte type = (byte)(packet[6] & ~0x80);
-                byte number = packet[7];
-                bool isInit = (packet[6] & 0x80) != 0;
-
-                if (type == 1 && number < buttons.Length)
-                {
-                    bool pressed = value != 0;
-                    bool wasPressed = buttons[number];
-                    buttons[number] = pressed;
-                    if (!isInit && pressed && !wasPressed)
-                    {
-                        SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
-                        HandleLinuxButton(number, dev.IsPlayStation);
-                    }
-                }
-                else if (type == 2 && number < axes.Length)
-                {
-                    axes[number] = value;
-                    // Axis 0/1 = Left Stick X/Y, Axis 6/7 = D-Pad HAT X/Y
-                    if (number == 0 || number == 6)
-                    {
-                        int d = value < -16000 ? -1 : value > 16000 ? 1 : 0;
-                        if (number == 0) stickDirX = d;
-                        else dpadDirX = d;
-                        int dirX = dpadDirX != 0 ? dpadDirX : stickDirX;
-                        if (dirX != lastDirX)
+                        if (openPads.Remove(stalePath, out LinuxOpenPad? oldPad))
                         {
-                            lastDirX = dirX;
-                            if (!isInit)
+                            oldPad.Dispose();
+                        }
+                        _linuxActiveDevices.TryRemove(stalePath, out _);
+                    }
+
+                    foreach (LinuxJsDeviceInfo dev in preferred)
+                    {
+                        if (!openPads.ContainsKey(dev.Path))
+                        {
+                            LinuxOpenPad? pad = TryOpenLinuxPad(dev);
+                            if (pad is not null)
                             {
-                                SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
-                                if (dirX < 0) Emit(GamepadNavAction.Left);
-                                else if (dirX > 0) Emit(GamepadNavAction.Right);
+                                openPads[dev.Path] = pad;
+                                _linuxActiveDevices[dev.Path] = dev.IsPlayStation;
                             }
-                            nextRepeatX = DateTime.UtcNow.AddMilliseconds(350);
                         }
                     }
-                    else if (number == 1 || number == 7)
+
+                    IsConnected = openPads.Count > 0;
+                    if (openPads.Count == 0)
                     {
-                        int d = value < -16000 ? -1 : value > 16000 ? 1 : 0;
-                        if (number == 1) stickDirY = d;
-                        else dpadDirY = d;
-                        int dirY = dpadDirY != 0 ? dpadDirY : stickDirY;
-                        if (dirY != lastDirY)
-                        {
-                            lastDirY = dirY;
-                            if (!isInit)
-                            {
-                                SetActiveGlyphStyle(dev.IsPlayStation ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
-                                if (dirY < 0) Emit(GamepadNavAction.Up);
-                                else if (dirY > 0) Emit(GamepadNavAction.Down);
-                            }
-                            nextRepeatY = DateTime.UtcNow.AddMilliseconds(350);
-                        }
+                        SetActiveGlyphStyle(ControllerGlyphStyle.Xbox);
                     }
-                    else if (number == 4)
+                    else if (rawDevices.Any(d => d.IsPlayStation) && openPads.Values.All(p => p.Info.IsPlayStation || IsSteamVirtualGamepad(p.Info.Name, p.Info.VendorHex, p.Info.ProductHex)))
                     {
-                        // Axis 4 = Right Stick Y (scroll)
-                        rightStickY = !isInit && Math.Abs((int)value) >= 6500
-                            ? Math.Clamp(value / 32767.0, -1.0, 1.0)
-                            : 0.0;
+                        SetActiveGlyphStyle(ControllerGlyphStyle.PlayStation);
                     }
                 }
+
+                bool wasPaused = _paused;
+                List<string>? toRemove = null;
+                double combinedRightScroll = 0.0;
+
+                foreach (var kv in openPads)
+                {
+                    LinuxOpenPad pad = kv.Value;
+                    bool disconnected = false;
+                    bool sawUserActivity = false;
+
+                    // Drain every pending js_event immediately (non-blocking)
+                    while (true)
+                    {
+                        nint bytesRead = posix_read(pad.Fd, buffer, (nuint)buffer.Length);
+                        if (bytesRead < 0)
+                        {
+                            int err = Marshal.GetLastWin32Error();
+                            if (err == LINUX_EAGAIN || err == LINUX_EINTR)
+                            {
+                                break;
+                            }
+                            disconnected = true;
+                            break;
+                        }
+                        if (bytesRead == 0)
+                        {
+                            disconnected = true;
+                            break;
+                        }
+
+                        int count = (int)(bytesRead / 8);
+                        for (int idx = 0; idx < count; idx++)
+                        {
+                            int offset = idx * 8;
+                            short value = BitConverter.ToInt16(buffer, offset + 4);
+                            byte rawType = buffer[offset + 6];
+                            bool isInit = (rawType & 0x80) != 0;
+                            byte type = (byte)(rawType & ~0x80);
+                            byte number = buffer[offset + 7];
+
+                            if (wasPaused)
+                            {
+                                continue;
+                            }
+
+                            if (type == 1) // button
+                            {
+                                bool pressed = value != 0;
+                                ushort evCode = pad.HasBtnMap && number < pad.BtnMap.Length
+                                    ? pad.BtnMap[number]
+                                    : (ushort)0;
+
+                                if (evCode is >= 0x220 and <= 0x223)
+                                {
+                                    switch (evCode)
+                                    {
+                                        case 0x220: pad.DpadUp = pressed; break;
+                                        case 0x221: pad.DpadDown = pressed; break;
+                                        case 0x222: pad.DpadLeft = pressed; break;
+                                        case 0x223: pad.DpadRight = pressed; break;
+                                    }
+                                    if (!isInit && pressed) sawUserActivity = true;
+                                }
+                                else if (!isInit && pressed)
+                                {
+                                    sawUserActivity = true;
+                                    if (evCode != 0 && TryMapLinuxEvdevButton(evCode, pad.Info.IsPlayStation, out GamepadNavAction mappedBtn))
+                                    {
+                                        EmitFromPad(pad.Fd, mappedBtn, nowUtc);
+                                    }
+                                    else if (TryMapLinuxButton(number, pad.Info.IsPlayStation, out GamepadNavAction fallbackBtn))
+                                    {
+                                        EmitFromPad(pad.Fd, fallbackBtn, nowUtc);
+                                    }
+                                }
+                            }
+                            else if (type == 2) // axis
+                            {
+                                byte absCode = pad.HasAxMap && number < pad.AxMap.Length
+                                    ? pad.AxMap[number]
+                                    : FallbackAxisIndexToEvdevAbs(number);
+
+                                switch (absCode)
+                                {
+                                    case 0x00: // ABS_X (Left Stick X)
+                                        pad.Lx = value;
+                                        if (!isInit && Math.Abs((int)value) >= GamepadStickFilter.EngageThreshold) sawUserActivity = true;
+                                        break;
+                                    case 0x01: // ABS_Y (Left Stick Y)
+                                        pad.Ly = value;
+                                        if (!isInit && Math.Abs((int)value) >= GamepadStickFilter.EngageThreshold) sawUserActivity = true;
+                                        break;
+                                    case 0x04: // ABS_RY (Right Stick Y)
+                                        pad.Ry = value;
+                                        if (!isInit && Math.Abs((int)value) >= GamepadStickFilter.RightStickDeadzone) sawUserActivity = true;
+                                        break;
+                                    case 0x10: // ABS_HAT0X (D-Pad X)
+                                        pad.HatX = value < -16000 ? -1 : value > 16000 ? 1 : 0;
+                                        if (!isInit && pad.HatX != 0) sawUserActivity = true;
+                                        break;
+                                    case 0x11: // ABS_HAT0Y (D-Pad Y)
+                                        pad.HatY = value < -16000 ? -1 : value > 16000 ? 1 : 0;
+                                        if (!isInit && pad.HatY != 0) sawUserActivity = true;
+                                        break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (disconnected)
+                    {
+                        toRemove ??= new List<string>();
+                        toRemove.Add(kv.Key);
+                        continue;
+                    }
+
+                    if (wasPaused)
+                    {
+                        pad.Lx = 0;
+                        pad.Ly = 0;
+                        pad.Ry = 0;
+                        pad.HatX = 0;
+                        pad.HatY = 0;
+                        pad.DpadUp = false;
+                        pad.DpadDown = false;
+                        pad.DpadLeft = false;
+                        pad.DpadRight = false;
+                        pad.StickFilter.Reset();
+                        pad.ActiveDir = null;
+                        continue;
+                    }
+
+                    if (sawUserActivity)
+                    {
+                        bool preferPs = pad.Info.IsPlayStation ||
+                            (IsSteamVirtualGamepad(pad.Info.Name, pad.Info.VendorHex, pad.Info.ProductHex)
+                             && ActiveGlyphStyle == ControllerGlyphStyle.PlayStation);
+                        SetActiveGlyphStyle(preferPs ? ControllerGlyphStyle.PlayStation : ControllerGlyphStyle.Xbox);
+                    }
+
+                    // D-Pad overrides Left Stick for clean cardinal movement
+                    int dpadX = pad.HatX != 0 ? pad.HatX : ((pad.DpadRight ? 1 : 0) - (pad.DpadLeft ? 1 : 0));
+                    int dpadY = pad.HatY != 0 ? pad.HatY : ((pad.DpadDown ? 1 : 0) - (pad.DpadUp ? 1 : 0));
+
+                    GamepadNavAction? stickDir = pad.StickFilter.UpdateLeftStick(pad.Lx, pad.Ly, nowUtc, invertY: false);
+                    GamepadNavAction? effectiveDir = dpadY < 0
+                        ? GamepadNavAction.Up
+                        : dpadY > 0
+                            ? GamepadNavAction.Down
+                            : dpadX < 0
+                                ? GamepadNavAction.Left
+                                : dpadX > 0
+                                    ? GamepadNavAction.Right
+                                    : stickDir;
+
+                    if (effectiveDir != pad.ActiveDir)
+                    {
+                        pad.ActiveDir = effectiveDir;
+                        if (effectiveDir is GamepadNavAction newDir)
+                        {
+                            EmitFromPad(pad.Fd, newDir, nowUtc);
+                            pad.NextRepeatUtc = nowUtc.AddMilliseconds(350);
+                        }
+                    }
+                    else if (pad.ActiveDir is GamepadNavAction heldDir && nowUtc >= pad.NextRepeatUtc)
+                    {
+                        EmitFromPad(pad.Fd, heldDir, nowUtc);
+                        pad.NextRepeatUtc = nowUtc.AddMilliseconds(120);
+                    }
+
+                    double rScroll = GamepadStickFilter.ComputeRightStickScrollDelta(pad.Ry, invertY: false);
+                    if (Math.Abs(rScroll) > 0.01)
+                    {
+                        combinedRightScroll += rScroll;
+                    }
+                }
+
+                if (toRemove is not null)
+                {
+                    foreach (string deadPath in toRemove)
+                    {
+                        if (openPads.Remove(deadPath, out LinuxOpenPad? deadPad))
+                        {
+                            deadPad.Dispose();
+                        }
+                        _linuxActiveDevices.TryRemove(deadPath, out _);
+                    }
+                    IsConnected = openPads.Count > 0;
+                }
+
+                if (!wasPaused && Math.Abs(combinedRightScroll) > 0.01)
+                {
+                    RightStickScroll?.Invoke(combinedRightScroll);
+                }
+
+                await Task.Delay(wasPaused ? 100 : 16, ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
         {
         }
-        catch
-        {
-        }
         finally
         {
-            _linuxActiveDevices.TryRemove(dev.Path, out _);
-            if (_linuxActiveDevices.IsEmpty)
+            foreach (LinuxOpenPad pad in openPads.Values)
             {
-                IsConnected = false;
-                SetActiveGlyphStyle(ControllerGlyphStyle.Xbox);
+                pad.Dispose();
             }
-            else if (!_linuxActiveDevices.Values.Any(v => v))
-            {
-                SetActiveGlyphStyle(ControllerGlyphStyle.Xbox);
-            }
+            openPads.Clear();
+            _linuxActiveDevices.Clear();
+            IsConnected = false;
         }
     }
 
-    private void HandleLinuxButton(byte number, bool isPlayStation)
+    private static byte FallbackAxisIndexToEvdevAbs(byte index) => index switch
+    {
+        0 => 0x00, // ABS_X
+        1 => 0x01, // ABS_Y
+        2 => 0x02, // ABS_Z
+        3 => 0x03, // ABS_RX
+        4 => 0x04, // ABS_RY
+        5 => 0x05, // ABS_RZ
+        6 => 0x10, // ABS_HAT0X
+        7 => 0x11, // ABS_HAT0Y
+        _ => 0xFF
+    };
+
+    private static bool TryMapLinuxEvdevButton(ushort evCode, bool isPlayStation, out GamepadNavAction action)
+    {
+        switch (evCode)
+        {
+            case 0x130: action = GamepadNavAction.Confirm; return true; // BTN_SOUTH
+            case 0x131: action = GamepadNavAction.Back; return true;    // BTN_EAST
+            case 0x133: // BTN_NORTH (Triangle on PS, X/Y depending on kernel driver)
+                action = isPlayStation ? GamepadNavAction.SecondaryAction : GamepadNavAction.SyncAction;
+                return true;
+            case 0x134: // BTN_WEST
+                action = isPlayStation ? GamepadNavAction.SyncAction : GamepadNavAction.SecondaryAction;
+                return true;
+            case 0x136: action = GamepadNavAction.PrevTab; return true; // BTN_TL
+            case 0x137: action = GamepadNavAction.NextTab; return true; // BTN_TR
+            default:
+                action = default;
+                return false;
+        }
+    }
+
+    private static bool TryMapLinuxButton(byte number, bool isPlayStation, out GamepadNavAction action)
     {
         if (isPlayStation)
         {
-            // Linux hid-playstation: 0=Cross, 1=Circle, 2=Triangle, 3=Square, 4=L1, 5=R1
             switch (number)
             {
-                case 0: Emit(GamepadNavAction.Confirm); break;         // Cross
-                case 1: Emit(GamepadNavAction.Back); break;            // Circle
-                case 2: Emit(GamepadNavAction.SecondaryAction); break; // Triangle
-                case 3: Emit(GamepadNavAction.SyncAction); break;      // Square
-                case 4: Emit(GamepadNavAction.PrevTab); break;         // L1
-                case 5: Emit(GamepadNavAction.NextTab); break;         // R1
+                case 0: action = GamepadNavAction.Confirm; return true;         // Cross
+                case 1: action = GamepadNavAction.Back; return true;            // Circle
+                case 2: action = GamepadNavAction.SecondaryAction; return true; // Triangle
+                case 3: action = GamepadNavAction.SyncAction; return true;      // Square
+                case 4: action = GamepadNavAction.PrevTab; return true;         // L1
+                case 5: action = GamepadNavAction.NextTab; return true;         // R1
             }
-            return;
         }
-
-        switch (number)
+        else
         {
-            case 0: Emit(GamepadNavAction.Confirm); break;         // A
-            case 1: Emit(GamepadNavAction.Back); break;            // B
-            case 2: Emit(GamepadNavAction.SyncAction); break;      // X
-            case 3: Emit(GamepadNavAction.SecondaryAction); break; // Y
-            case 4: Emit(GamepadNavAction.PrevTab); break;         // LB
-            case 5: Emit(GamepadNavAction.NextTab); break;         // RB
+            switch (number)
+            {
+                case 0: action = GamepadNavAction.Confirm; return true;         // A
+                case 1: action = GamepadNavAction.Back; return true;            // B
+                case 2: action = GamepadNavAction.SyncAction; return true;      // X
+                case 3: action = GamepadNavAction.SecondaryAction; return true; // Y
+                case 4: action = GamepadNavAction.PrevTab; return true;         // LB
+                case 5: action = GamepadNavAction.NextTab; return true;         // RB
+            }
         }
+        action = default;
+        return false;
     }
 
     private async Task PollWindowsXInputAsync(CancellationToken ct)
     {
         ushort prevButtons = 0;
-        int lastDirX = 0;
-        int lastDirY = 0;
-        DateTime nextRepeatX = DateTime.MinValue;
-        DateTime nextRepeatY = DateTime.MinValue;
+        var stickFilter = new GamepadStickFilter();
+        GamepadNavAction? activeDir = null;
+        DateTime nextRepeat = DateTime.MinValue;
         DateTime nextHidScan = DateTime.MinValue;
 
         while (!ct.IsCancellationRequested)
@@ -381,6 +753,8 @@ public sealed class GamepadInputService : IDisposable
 
                 if (_paused)
                 {
+                    stickFilter.Reset();
+                    activeDir = null;
                     await Task.Delay(100, ct).ConfigureAwait(false);
                     continue;
                 }
@@ -393,10 +767,21 @@ public sealed class GamepadInputService : IDisposable
                         prevButtons = state.Gamepad.Buttons;
                         int baseDpadX = ((prevButtons & 0x0008) != 0 ? 1 : 0) - ((prevButtons & 0x0004) != 0 ? 1 : 0);
                         int baseDpadY = ((prevButtons & 0x0002) != 0 ? 1 : 0) - ((prevButtons & 0x0001) != 0 ? 1 : 0);
-                        int baseStickX = state.Gamepad.ThumbLX < -16000 ? -1 : state.Gamepad.ThumbLX > 16000 ? 1 : 0;
-                        int baseStickY = state.Gamepad.ThumbLY > 16000 ? -1 : state.Gamepad.ThumbLY < -16000 ? 1 : 0;
-                        lastDirX = baseDpadX != 0 ? baseDpadX : baseStickX;
-                        lastDirY = baseDpadY != 0 ? baseDpadY : baseStickY;
+                        GamepadNavAction? baseStickDir = stickFilter.UpdateLeftStick(
+                            state.Gamepad.ThumbLX,
+                            state.Gamepad.ThumbLY,
+                            now,
+                            invertY: true);
+                        activeDir = baseDpadY < 0
+                            ? GamepadNavAction.Up
+                            : baseDpadY > 0
+                                ? GamepadNavAction.Down
+                                : baseDpadX < 0
+                                    ? GamepadNavAction.Left
+                                    : baseDpadX > 0
+                                        ? GamepadNavAction.Right
+                                        : baseStickDir;
+                        nextRepeat = now.AddMilliseconds(350);
                         _resyncBaseline = false;
                         await Task.Delay(16, ct).ConfigureAwait(false);
                         continue;
@@ -414,41 +799,42 @@ public sealed class GamepadInputService : IDisposable
 
                     int dpadX = ((btns & 0x0008) != 0 ? 1 : 0) - ((btns & 0x0004) != 0 ? 1 : 0);
                     int dpadY = ((btns & 0x0002) != 0 ? 1 : 0) - ((btns & 0x0001) != 0 ? 1 : 0);
-                    int stickX = state.Gamepad.ThumbLX < -16000 ? -1 : state.Gamepad.ThumbLX > 16000 ? 1 : 0;
-                    int stickY = state.Gamepad.ThumbLY > 16000 ? -1 : state.Gamepad.ThumbLY < -16000 ? 1 : 0;
-                    int dirX = dpadX != 0 ? dpadX : stickX;
-                    int dirY = dpadY != 0 ? dpadY : stickY;
+                    GamepadNavAction? stickDir = stickFilter.UpdateLeftStick(
+                        state.Gamepad.ThumbLX,
+                        state.Gamepad.ThumbLY,
+                        now,
+                        invertY: true);
+                    GamepadNavAction? effectiveDir = dpadY < 0
+                        ? GamepadNavAction.Up
+                        : dpadY > 0
+                            ? GamepadNavAction.Down
+                            : dpadX < 0
+                                ? GamepadNavAction.Left
+                                : dpadX > 0
+                                    ? GamepadNavAction.Right
+                                    : stickDir;
 
-                    if (dirX != lastDirX)
+                    if (effectiveDir != activeDir)
                     {
-                        lastDirX = dirX;
-                        if (dirX < 0) Emit(GamepadNavAction.Left);
-                        else if (dirX > 0) Emit(GamepadNavAction.Right);
-                        nextRepeatX = DateTime.UtcNow.AddMilliseconds(350);
+                        activeDir = effectiveDir;
+                        if (effectiveDir is GamepadNavAction newDir)
+                        {
+                            Emit(newDir);
+                            nextRepeat = now.AddMilliseconds(350);
+                        }
                     }
-                    else
+                    else if (activeDir is GamepadNavAction heldDir && now >= nextRepeat)
                     {
-                        CheckRepeatAxis(lastDirX, ref nextRepeatX, -1, GamepadNavAction.Left, GamepadNavAction.Right);
-                    }
-
-                    if (dirY != lastDirY)
-                    {
-                        lastDirY = dirY;
-                        if (dirY < 0) Emit(GamepadNavAction.Up);
-                        else if (dirY > 0) Emit(GamepadNavAction.Down);
-                        nextRepeatY = DateTime.UtcNow.AddMilliseconds(350);
-                    }
-                    else
-                    {
-                        CheckRepeatAxis(lastDirY, ref nextRepeatY, -1, GamepadNavAction.Up, GamepadNavAction.Down);
+                        Emit(heldDir);
+                        nextRepeat = now.AddMilliseconds(120);
                     }
 
-                    double ry = Math.Abs((int)state.Gamepad.ThumbRY) < 6500
-                        ? 0.0
-                        : -Math.Clamp(state.Gamepad.ThumbRY / 32767.0, -1.0, 1.0);
-                    if (Math.Abs(ry) > 0.01)
+                    double rScroll = GamepadStickFilter.ComputeRightStickScrollDelta(
+                        state.Gamepad.ThumbRY,
+                        invertY: true);
+                    if (Math.Abs(rScroll) > 0.01)
                     {
-                        RightStickScroll?.Invoke(ry * 22.0);
+                        RightStickScroll?.Invoke(rScroll);
                     }
                 }
                 else
@@ -519,17 +905,6 @@ public sealed class GamepadInputService : IDisposable
         {
         }
         return false;
-    }
-
-    private void CheckRepeatAxis(int dir, ref DateTime nextRepeat, int negVal, GamepadNavAction negAction, GamepadNavAction posAction)
-    {
-        if (dir == 0) return;
-        DateTime now = DateTime.UtcNow;
-        if (now >= nextRepeat)
-        {
-            Emit(dir == negVal ? negAction : posAction);
-            nextRepeat = now.AddMilliseconds(130);
-        }
     }
 
     private void Emit(GamepadNavAction action) => ActionTriggered?.Invoke(action);
@@ -638,11 +1013,15 @@ public sealed class GamepadInputService : IDisposable
 
     private static async Task<string?> CaptureLinuxJsAsync(CancellationToken ct)
     {
-        List<LinuxJsDevice> devices = EnumerateLinuxGamepads();
+        List<LinuxJsDeviceInfo> devices = SelectPreferredLinuxGamepads(
+            EnumerateRawLinuxGamepads(),
+            SteamShortcutService.IsRunningInsideGamingMode());
         while (devices.Count == 0 && !ct.IsCancellationRequested)
         {
             await Task.Delay(150, ct).ConfigureAwait(false);
-            devices = EnumerateLinuxGamepads();
+            devices = SelectPreferredLinuxGamepads(
+                EnumerateRawLinuxGamepads(),
+                SteamShortcutService.IsRunningInsideGamingMode());
         }
         if (devices.Count == 0 || ct.IsCancellationRequested)
         {
@@ -675,7 +1054,7 @@ public sealed class GamepadInputService : IDisposable
         return null;
     }
 
-    private static async Task<string?> CaptureSingleLinuxJsAsync(LinuxJsDevice dev, CancellationToken ct)
+    private static async Task<string?> CaptureSingleLinuxJsAsync(LinuxJsDeviceInfo dev, CancellationToken ct)
     {
         var buttons = new bool[24];
         var axes = new short[16];
@@ -823,6 +1202,21 @@ public sealed class GamepadInputService : IDisposable
             }
         }
     }
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int posix_open(string pathname, int flags);
+
+    [DllImport("libc", EntryPoint = "read", SetLastError = true)]
+    private static extern nint posix_read(int fd, byte[] buf, nuint count);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int posix_close(int fd);
+
+    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static extern int posix_ioctl(int fd, nuint request, byte[] argp);
+
+    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static extern int posix_ioctl(int fd, nuint request, ushort[] argp);
 
     [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
     private static extern uint XInputGetState14(uint dwUserIndex, out XInputState pState);

@@ -77,6 +77,8 @@ public partial class MainWindow : Window
     private WeakReference<Control>? _lastGamepadFocusedControl;
     private Control? _highlightedGamepadControl;
     private bool _gamepadNavActive;
+    private DateTime _lastGamepadNavActionUtc = DateTime.MinValue;
+    private GamepadNavAction? _lastGamepadNavAction;
     private bool _downloadingProton;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private string _librarySortMode = "title";
@@ -600,6 +602,11 @@ public partial class MainWindow : Window
 
     private async void OnWindowOpened(object? sender, EventArgs e)
     {
+        if (!_headlessRender && !_runningSelfTest && SteamShortcutService.IsRunningInsideGamingMode()
+            && WindowState != WindowState.FullScreen)
+        {
+            WindowState = WindowState.FullScreen;
+        }
         LoadSettingsUi();
         ApplyUiScale();
         RefreshLibrary();
@@ -3589,22 +3596,23 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (e.Key is Key.Up or Key.Down or Key.Left or Key.Right)
+        GamepadNavAction? keyAction = e.Key switch
         {
-            HandleGamepadAction(e.Key switch
+            Key.Up => GamepadNavAction.Up,
+            Key.Down => GamepadNavAction.Down,
+            Key.Left => GamepadNavAction.Left,
+            Key.Right => GamepadNavAction.Right,
+            Key.Enter => GamepadNavAction.Confirm,
+            _ => null
+        };
+        if (keyAction is GamepadNavAction act)
+        {
+            if (_lastGamepadNavAction == act && (DateTime.UtcNow - _lastGamepadNavActionUtc).TotalMilliseconds < 60)
             {
-                Key.Up => GamepadNavAction.Up,
-                Key.Down => GamepadNavAction.Down,
-                Key.Left => GamepadNavAction.Left,
-                _ => GamepadNavAction.Right
-            });
-            e.Handled = true;
-            return;
-        }
-
-        if (e.Key == Key.Enter)
-        {
-            HandleGamepadAction(GamepadNavAction.Confirm);
+                e.Handled = true;
+                return;
+            }
+            HandleGamepadAction(act, fromKeyboard: true);
             e.Handled = true;
             return;
         }
@@ -4715,8 +4723,12 @@ public partial class MainWindow : Window
             {
                 "100" => 1,
                 "115" => 2,
-                "125" => 3,
-                "140" => 4,
+                "125" => 2,
+                "140" => 3,
+                "150" => 3,
+                "175" => 4,
+                "188" => 5,
+                "200" => 6,
                 _ => 0
             };
             UiScaleCombo.SelectedIndex = sel;
@@ -4734,42 +4746,48 @@ public partial class MainWindow : Window
         UpdateDevModeUi();
     }
 
-    internal static double ComputeUiScaleFactor(
-        string? mode,
-        int physicalWidth,
-        int physicalHeight,
-        double osScaling,
-        double windowLogicalWidth,
-        double windowLogicalHeight)
+    internal static double ComputeTargetTotalUiScale(string? mode, int physicalWidth, int physicalHeight)
     {
         string normalized = (mode ?? "auto").Trim().ToLowerInvariant();
         if (normalized == "100") return 1.0;
         if (normalized == "115") return 1.15;
         if (normalized == "125") return 1.25;
         if (normalized == "140") return 1.40;
+        if (normalized == "150") return 1.50;
+        if (normalized == "175") return 1.75;
+        if (normalized == "188") return 1.875;
+        if (normalized == "200") return 2.00;
 
+        if (physicalWidth <= 0 || physicalHeight <= 0) return 1.0;
+        double raw = Math.Min(physicalWidth / 1024.0, physicalHeight / 640.0);
+        double quantized = Math.Round(raw * 16.0) / 16.0;
+        return Math.Clamp(quantized, 1.0, 3.0);
+    }
+
+    internal static double ComputeUiScaleFactor(
+        string? mode,
+        int physicalWidth,
+        int physicalHeight,
+        double osScaling,
+        double windowLogicalWidth,
+        double windowLogicalHeight,
+        bool isFullscreenOrMaximized = true)
+    {
         double safeOsScale = osScaling > 0.1 ? osScaling : 1.0;
-        if (safeOsScale >= 1.15)
+        int effPhysW = isFullscreenOrMaximized && physicalWidth > 0
+            ? physicalWidth
+            : (int)Math.Round((windowLogicalWidth > 0 ? windowLogicalWidth : physicalWidth / safeOsScale) * safeOsScale);
+        int effPhysH = isFullscreenOrMaximized && physicalHeight > 0
+            ? physicalHeight
+            : (int)Math.Round((windowLogicalHeight > 0 ? windowLogicalHeight : physicalHeight / safeOsScale) * safeOsScale);
+
+        double targetTotal = ComputeTargetTotalUiScale(mode, effPhysW, effPhysH);
+        double layoutFactor = targetTotal / safeOsScale;
+        if (Math.Abs(layoutFactor - 1.0) < 0.025)
         {
-            // Respect desktop/OS scaling when the system already enlarges the window.
             return 1.0;
         }
-
-        double logicalW = physicalWidth > 0 ? physicalWidth / safeOsScale : windowLogicalWidth;
-        double logicalH = physicalHeight > 0 ? physicalHeight / safeOsScale : windowLogicalHeight;
-        if (logicalW <= 0 || logicalH <= 0) return 1.0;
-
-        // Steam Deck (1280x800 at 1.0x OS scale) & 720p handheld panels: scale 1.25x for readable text/cards.
-        // Legion Go S (1920x1200) and larger displays remain at 1.0x native.
-        if (logicalW <= 1366 && logicalH <= 860)
-        {
-            return 1.25;
-        }
-        if (logicalW <= 1536 && logicalH <= 960)
-        {
-            return 1.15;
-        }
-        return 1.0;
+        return Math.Clamp(layoutFactor, 0.5, 3.0);
     }
 
     private void ApplyUiScale()
@@ -4800,13 +4818,16 @@ public partial class MainWindow : Window
 
         double winW = Bounds.Width > 100 ? Bounds.Width : Width;
         double winH = Bounds.Height > 100 ? Bounds.Height : Height;
+        bool isFullOrMax = WindowState is WindowState.FullScreen or WindowState.Maximized
+            || SteamShortcutService.IsRunningInsideGamingMode();
         double factor = ComputeUiScaleFactor(
             _storage.Settings.UiScaleMode,
             physW,
             physH,
             osScale,
             winW,
-            winH);
+            winH,
+            isFullOrMax);
 
         bool changed = Math.Abs(_rootUiScaleTransform.ScaleX - factor) > 0.005
             || Math.Abs(_rootUiScaleTransform.ScaleY - factor) > 0.005;
@@ -4815,12 +4836,13 @@ public partial class MainWindow : Window
 
         if (UiScaleStatusText is not null)
         {
-            int pct = (int)Math.Round(factor * 100.0);
+            int pct = (int)Math.Round(osScale * factor * 100.0);
             string mode = (_storage.Settings.UiScaleMode ?? "auto").Trim().ToLowerInvariant();
             string resInfo = physW > 0 && physH > 0 ? $" on {physW}×{physH} display" : "";
+            string nativeNote = Math.Abs(factor - 1.0) < 0.01 && osScale > 1.05 ? " (native DPI)" : "";
             UiScaleStatusText.Text = mode == "auto"
-                ? $"Auto-scales compact handheld displays like Steam Deck (1280×800) while keeping 1200p screens at native 100%. Active: {pct}%{resInfo}."
-                : $"Manual UI scale active: {pct}%{resInfo}.";
+                ? $"Auto-scales every screen to match Steam Deck proportions (1024×640 logical). Active: {pct}%{nativeNote}{resInfo}."
+                : $"Manual UI scale active: {pct}%{nativeNote}{resInfo}.";
         }
 
         if (changed)
@@ -7649,11 +7671,17 @@ public partial class MainWindow : Window
         }
     }
 
-    private void HandleGamepadAction(GamepadNavAction action)
+    private void HandleGamepadAction(GamepadNavAction action, bool fromKeyboard = false)
     {
         if (_capturingEntry is not null)
         {
             return;
+        }
+
+        if (!fromKeyboard)
+        {
+            _lastGamepadNavAction = action;
+            _lastGamepadNavActionUtc = DateTime.UtcNow;
         }
 
         if (UpdateProgressOverlay.IsVisible)
@@ -7838,7 +7866,13 @@ public partial class MainWindow : Window
 
         if (GetActiveGamepadFocusRoot() is null && !IsControlVisibleInScrollViewport(current))
         {
-            Control? inView = focusables.FirstOrDefault(IsControlVisibleInScrollViewport) ?? current;
+            IEnumerable<Control> visiblePool = focusables.Where(IsControlVisibleInScrollViewport);
+            if (BrowseScrollViewer is not null && BrowseScrollViewer.Offset.Y > 8.0 && IsBrowsePage(_activePage))
+            {
+                var visibleNonToolbar = visiblePool.Where(c => !IsControlInsideBrowseToolbar(c)).ToList();
+                if (visibleNonToolbar.Count > 0) visiblePool = visibleNonToolbar;
+            }
+            Control? inView = (dir == GamepadNavAction.Up ? visiblePool.LastOrDefault() : visiblePool.FirstOrDefault()) ?? current;
             SetGamepadFocus(inView, bringIntoView: true);
             return;
         }
@@ -7846,7 +7880,7 @@ public partial class MainWindow : Window
         Point? curCenter = current.TranslatePoint(new Point(current.Bounds.Width / 2.0, current.Bounds.Height / 2.0), this);
         if (curCenter is null) return;
 
-        Control? FindBestCandidate(IEnumerable<Control> pool)
+        Control? FindBestCandidate(IEnumerable<Control> pool, bool requireSameRowBand)
         {
             Control? bestHit = null;
             double bestScore = double.MaxValue;
@@ -7869,6 +7903,13 @@ public partial class MainWindow : Window
                 };
                 if (!matches) continue;
 
+                if (dir is GamepadNavAction.Left or GamepadNavAction.Right)
+                {
+                    double sameRowTolerance = Math.Max(current.Bounds.Height, cand.Bounds.Height) * 0.65;
+                    if (requireSameRowBand && Math.Abs(dy) > sameRowTolerance) continue;
+                    if (!requireSameRowBand && Math.Abs(dy) > Math.Abs(dx) * 1.1) continue;
+                }
+
                 double primary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dy) : Math.Abs(dx);
                 double secondary = dir is GamepadNavAction.Up or GamepadNavAction.Down ? Math.Abs(dx) : Math.Abs(dy);
                 double score = primary + secondary * 2.2;
@@ -7882,9 +7923,28 @@ public partial class MainWindow : Window
         }
 
         Control? best = null;
-        if (GetActiveGamepadFocusRoot() is null && IsBrowsePage(_activePage) && dir == GamepadNavAction.Up && !IsControlInsideBrowseToolbar(current))
+        bool isBrowseCard = current.Parent == LibraryCardsWrap || current.Parent == DownloadsCardsWrap;
+        bool inBrowseToolbar = IsControlInsideBrowseToolbar(current);
+
+        if (GetActiveGamepadFocusRoot() is null && dir is GamepadNavAction.Left or GamepadNavAction.Right)
         {
-            best = FindBestCandidate(focusables.Where(c => !IsControlInsideBrowseToolbar(c)));
+            if (isBrowseCard)
+            {
+                best = FindBestCandidate(focusables, requireSameRowBand: true);
+                if (best is not null) SetGamepadFocus(best, bringIntoView: true);
+                return;
+            }
+            if (inBrowseToolbar)
+            {
+                best = FindBestCandidate(focusables.Where(IsControlInsideBrowseToolbar), requireSameRowBand: true);
+                if (best is not null) SetGamepadFocus(best, bringIntoView: true);
+                return;
+            }
+        }
+
+        if (GetActiveGamepadFocusRoot() is null && IsBrowsePage(_activePage) && dir == GamepadNavAction.Up && !inBrowseToolbar)
+        {
+            best = FindBestCandidate(focusables.Where(c => !IsControlInsideBrowseToolbar(c)), requireSameRowBand: false);
             if (best is null && BrowseScrollViewer is not null && BrowseScrollViewer.Offset.Y > 8.0)
             {
                 BrowseScrollViewer.Offset = new Vector(BrowseScrollViewer.Offset.X, 0);
@@ -7893,7 +7953,15 @@ public partial class MainWindow : Window
             }
         }
 
-        best ??= FindBestCandidate(focusables);
+        if (best is null && dir is GamepadNavAction.Left or GamepadNavAction.Right)
+        {
+            best = FindBestCandidate(focusables, requireSameRowBand: true)
+                ?? FindBestCandidate(focusables, requireSameRowBand: false);
+        }
+        else
+        {
+            best ??= FindBestCandidate(focusables, requireSameRowBand: false);
+        }
 
         if (best is not null)
         {
@@ -8767,16 +8835,20 @@ public partial class MainWindow : Window
                     "PlayStation stick click must show L3/R3 circle glyph + 'Click'");
                 Console.WriteLine("[self-test] Pure Xbox & PlayStation glyphs + Sony controller recognition (OK)");
 
-                // 7. Native UI Scaling tests (Steam Deck 800p vs Legion Go S 1200p + manual overrides)
-                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1280, 800, 1.0, 1280, 800) - 1.25) < 0.01,
-                    "Steam Deck 1280x800 @ 1.0x OS scale must auto-scale to 1.25x");
-                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1920, 1200, 1.0, 1920, 1200) - 1.0) < 0.01,
-                    "Legion Go S 1920x1200 @ 1.0x OS scale must remain 1.0x");
-                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1280, 800, 1.5, 853, 533) - 1.0) < 0.01,
-                    "Auto scale must stay 1.0x when OS scaling >= 1.15x");
-                Assert(Math.Abs(ComputeUiScaleFactor("140", 1920, 1200, 1.0, 1920, 1200) - 1.40) < 0.01,
-                    "Manual 140% UI scale override must return 1.40x");
-                Console.WriteLine("[self-test] Handheld UI scale (Steam Deck 1.25x / Legion Go S 1.0x / manual overrides) (OK)");
+                // 7. Universal Steam Deck (1024x640 logical) UI Scaling tests (800p + 1200p + native DPI + manual overrides)
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1280, 800, 1.0, 1280, 800, true) - 1.25) < 0.01,
+                    "Steam Deck 1280x800 @ 1.0x OS scale must auto-scale to 1.25x (1024x640)");
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1920, 1200, 1.0, 1920, 1200, true) - 1.875) < 0.01,
+                    "Legion Go S 1920x1200 @ 1.0x OS scale must auto-scale to 1.875x (1024x640)");
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1920, 1200, 1.875, 1024, 640, true) - 1.0) < 0.01,
+                    "Auto scale must stay 1.0x when native DPI (1.875x) already matches Steam Deck target");
+                Assert(Math.Abs(ComputeUiScaleFactor("auto", 1280, 800, 1.25, 1024, 640, true) - 1.0) < 0.01,
+                    "Auto scale must stay 1.0x when native DPI (1.25x) already matches Steam Deck target");
+                Assert(Math.Abs(ComputeUiScaleFactor("100", 1920, 1200, 1.0, 1920, 1200, true) - 1.0) < 0.01,
+                    "Manual 100% UI scale override must return 1.0x");
+                Assert(Math.Abs(ComputeUiScaleFactor("150", 1920, 1200, 1.0, 1920, 1200, true) - 1.50) < 0.01,
+                    "Manual 150% UI scale override must return 1.50x");
+                Console.WriteLine("[self-test] Universal Steam Deck UI scale (800p 1.25x / 1200p 1.875x / native DPI 1.0x / manual overrides) (OK)");
 
                 // 8. Download confirmation modal + single-click Pause/Resume & Cancel UI controls
                 var confirmCatItem = new CatalogGameItem
@@ -9074,6 +9146,47 @@ public partial class MainWindow : Window
                 Assert(GamepadModePill.IsVisible, "GamepadModePill must be visible during controller navigation");
                 ClearGamepadVisualHighlight();
                 Console.WriteLine("[self-test] Pure cover cards, Right-Stick scroll, top-toolbar gate, visible FocusRing & metadata catalog (OK)");
+
+                // 12. Gamepad deduplication, stick filter (dominant-axis lock, hysteresis, snapback guard), R-stick curve, & same-row edge lock
+                var rawLinuxPads = new List<LinuxJsDeviceInfo>
+                {
+                    new("/dev/input/js0", "Valve Software Steam Deck Controller", "28de", "1205", false),
+                    new("/dev/input/js1", "Valve Software Steam Deck Controller Motion Sensors", "28de", "1205", false),
+                    new("/dev/input/js2", "Steam Virtual Gamepad", "28de", "11ff", false),
+                    new("/dev/input/js3", "Lenovo Legion Controller Touchpad", "17ef", "6182", false)
+                };
+                var selectedPads = GamepadInputService.SelectPreferredLinuxGamepads(rawLinuxPads, isGamingMode: true);
+                Assert(selectedPads.Count == 1 && selectedPads[0].Path == "/dev/input/js2",
+                    $"Expected only Steam Virtual Gamepad js2 to be selected, got [{string.Join(",", selectedPads.Select(p => p.Path))}]");
+
+                var filter = new GamepadStickFilter();
+                DateTime t0 = new(2026, 12, 12, 0, 0, 0, DateTimeKind.Utc);
+                Assert(filter.UpdateLeftStick(26000, 19500, t0) == GamepadNavAction.Right,
+                    "Dominant X axis on diagonal tilt must emit ONLY Right");
+                Assert(filter.UpdateLeftStick(14000, 0, t0.AddMilliseconds(16)) == GamepadNavAction.Right,
+                    "Hysteresis must hold Right above ReleaseThreshold (10500)");
+                Assert(filter.UpdateLeftStick(0, 0, t0.AddMilliseconds(32)) is null,
+                    "Returning to neutral must release stick");
+                Assert(filter.UpdateLeftStick(-22000, 0, t0.AddMilliseconds(62)) is null,
+                    "Snapback guard must suppress immediate opposite bounce within 75ms");
+                Assert(filter.UpdateLeftStick(-22000, 0, t0.AddMilliseconds(132)) == GamepadNavAction.Left,
+                    "Opposite direction after SnapbackGuardMs (75ms) must engage Left");
+                Assert(Math.Abs(GamepadStickFilter.ComputeRightStickScrollDelta(3000)) < 0.001,
+                    "Right stick inside deadzone must return 0 scroll delta");
+                Assert(GamepadStickFilter.ComputeRightStickScrollDelta(26000) > 10.0,
+                    "Positive Right stick Y must produce smooth downward scroll delta");
+
+                SwitchPage(PageLibrary);
+                BrowseScrollViewer.Offset = Vector.Zero;
+                UpdateLayout();
+                Button? lastRowCard = LibraryCardsWrap.Children.OfType<Button>().LastOrDefault();
+                Assert(lastRowCard is not null, "Library must have rightmost card for same-row lock test");
+                SetGamepadFocus(lastRowCard!, bringIntoView: false);
+                HandleGamepadAction(GamepadNavAction.Right);
+                Assert(ReferenceEquals(_highlightedGamepadControl, lastRowCard),
+                    "Pressing Right at the end of a Browse card row must stay on the edge card (must not jump to toolbar)");
+                ClearGamepadVisualHighlight();
+                Console.WriteLine("[self-test] Gamepad dedup, dominant-axis/snapback stick filter, R-stick curve, & same-row edge lock (OK)");
             }
             finally
             {

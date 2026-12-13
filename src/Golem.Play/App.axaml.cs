@@ -62,6 +62,10 @@ public partial class App : Application
                     }, DispatcherPriority.Background);
                 };
             }
+            else if (Services.SteamShortcutService.IsRunningInsideGamingMode())
+            {
+                win.WindowState = Avalonia.Controls.WindowState.FullScreen;
+            }
 
             desktop.MainWindow = win;
         }
