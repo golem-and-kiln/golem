@@ -632,6 +632,200 @@ def generate_source(platform: str, manifest: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def generate_harness(platform: str, manifest: dict[str, Any]) -> str:
+    """Emit a C99 differential shadow runner (`main`) exercising all manifest bridges."""
+    funcs = manifest["functions"]
+    if platform == "ps2":
+        rdram_bytes = "(32u * 1024u * 1024u)"
+        scratch_base = "0x00200000u"
+        sp_default = "0x01FFF000u"
+    elif platform == "n64":
+        rdram_bytes = "(8u * 1024u * 1024u)"
+        scratch_base = "0x00100000u"
+        sp_default = "0x807FF000u"
+    else:
+        rdram_bytes = "(2u * 1024u * 1024u)"
+        scratch_base = "0x00100000u"
+        sp_default = "0x801FFF00u"
+
+    lines = [
+        "/* Auto-generated Stage 4 differential shadow verification runner (`semantic_bridge_gen.py --emit-harness`). */",
+        '#include "semantic_bridge.h"',
+        "",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        "",
+        f"#define HARNESS_RDRAM_BYTES {rdram_bytes}",
+        f"#define HARNESS_SCRATCH_BASE {scratch_base}",
+        "#define HARNESS_SCRATCH_STRIDE 0x1000u",
+        f"#define HARNESS_SP_DEFAULT {sp_default}",
+        "",
+        "static uint32_t harness_prng(uint32_t *state) {",
+        "    uint32_t x = *state;",
+        "    x ^= x << 13;",
+        "    x ^= x >> 17;",
+        "    x ^= x << 5;",
+        "    *state = x;",
+        "    return x;",
+        "}",
+        "",
+        "static void harness_seed_buffer(uint8_t *rdram, uint32_t guest_addr, uint32_t size, uint32_t *rng) {",
+        "    uint32_t off;",
+        "    for (off = 0u; off + 4u <= size; off += 4u) {",
+        "        uint32_t v = harness_prng(rng);",
+        "        memcpy(rdram + ((guest_addr + off) & SEMANTIC_RDRAM_MASK), &v, sizeof(v));",
+        "    }",
+        "}",
+        "",
+        "int main(int argc, char **argv) {",
+        '    const char *report_path = (argc > 1 && argv[1] && argv[1][0]) ? argv[1] : "build/semantic_verify_report.json";',
+        "    static const int32_t kIntVectors[8] = {0, 1, -1, 2, -5, 16, 255, 0x00010000};",
+        "    static const float kFloatVectors[8] = {0.0f, -0.0f, 1.0f, -1.0f, 0.5f, -0.25f, 3.1415927f, 100.0f};",
+        "    uint32_t rng = 0x2468ACE1u;",
+        "    uint8_t *rdram = (uint8_t *)calloc(1u, HARNESS_RDRAM_BYTES);",
+        "    if (rdram == NULL) {",
+        '        fprintf(stderr, "[stage4_shadow] failed to allocate guest RDRAM\\n");',
+        "        return 2;",
+        "    }",
+        "",
+        "    g_semantic_verify_enabled = 1;",
+        "    g_semantic_verify_calls = 0u;",
+        "    g_semantic_verify_mismatches = 0u;",
+        "    (void)kIntVectors;",
+        "    (void)kFloatVectors;",
+        "",
+    ]
+
+    for fn in funcs:
+        vmode = fn.get("verify_mode", "shadow_pure")
+        if vmode not in ("shadow_pure", "shadow_struct"):
+            continue
+        name = fn["name"]
+        args = fn.get("args", [])
+        lines.append(f"    /* Test 8 vectors for {name} ({fn['address']}) */")
+        lines.append("    {")
+        lines.append("        size_t vec;")
+        lines.append("        for (vec = 0u; vec < 8u; ++vec) {")
+        lines.append("            RecompCtx ctx;")
+        lines.append("            memset(&ctx, 0, sizeof(ctx));")
+        if platform == "ps2":
+            lines.append("            ctx.r[29].u32[0] = HARNESS_SP_DEFAULT;")
+        elif platform == "ps1":
+            lines.append("            ctx.r[29] = HARNESS_SP_DEFAULT;")
+        else:
+            lines.append("            ctx.r29 = (uint64_t)(int64_t)(int32_t)HARNESS_SP_DEFAULT;")
+
+        gpr_idx = 4
+        fpr_idx = 12 if platform == "ps2" else 12
+        fpr_slots_n64 = [12, 14]
+        n64_fpr_used = 0
+        leading_floats = True
+        stack_off = 0
+        ptr_buf_idx = 0
+
+        for arg in args:
+            rk = arg.get("reg_kind", "gpr")
+            sz = max(64, int(arg.get("struct_size", 256) or 256))
+            if platform == "n64":
+                if rk == "fpr" and leading_floats and n64_fpr_used < 2:
+                    slot = fpr_slots_n64[n64_fpr_used]
+                    n64_fpr_used += 1
+                    gpr_idx += 1
+                    lines.append(f"            ctx.f{slot}.fl = kFloatVectors[(vec + {n64_fpr_used}u) & 7u];")
+                else:
+                    leading_floats = False
+                    if rk == "ptr":
+                        gaddr = f"(HARNESS_SCRATCH_BASE + ({ptr_buf_idx}u * HARNESS_SCRATCH_STRIDE))"
+                        ptr_buf_idx += 1
+                        lines.append(f"            harness_seed_buffer(rdram, {gaddr}, {sz}u, &rng);")
+                        lines.append(f"            ctx.r{gpr_idx} = (uint64_t)(int64_t)(int32_t)(0x80000000u | {gaddr});")
+                    elif rk == "fpr":
+                        lines.append("            {")
+                        lines.append("                uint32_t fb = 0u;")
+                        lines.append("                float fv = kFloatVectors[vec & 7u];")
+                        lines.append("                memcpy(&fb, &fv, sizeof(fb));")
+                        lines.append(f"                ctx.r{gpr_idx} = (uint64_t)(int64_t)(int32_t)fb;")
+                        lines.append("            }")
+                    else:
+                        lines.append(f"            ctx.r{gpr_idx} = (uint64_t)(int64_t)kIntVectors[(vec + {gpr_idx}u) & 7u];")
+                    gpr_idx += 1
+            elif platform == "ps1":
+                if rk == "ptr":
+                    gaddr = f"(HARNESS_SCRATCH_BASE + ({ptr_buf_idx}u * HARNESS_SCRATCH_STRIDE))"
+                    ptr_buf_idx += 1
+                    lines.append(f"            harness_seed_buffer(rdram, {gaddr}, {sz}u, &rng);")
+                    lines.append(f"            ctx.r[{gpr_idx}] = 0x80000000u | {gaddr};")
+                elif rk == "fpr":
+                    lines.append("            {")
+                    lines.append("                uint32_t fb = 0u;")
+                    lines.append("                float fv = kFloatVectors[vec & 7u];")
+                    lines.append("                memcpy(&fb, &fv, sizeof(fb));")
+                    lines.append(f"                ctx.r[{gpr_idx}] = fb;")
+                    lines.append("            }")
+                else:
+                    lines.append(f"            ctx.r[{gpr_idx}] = (uint32_t)kIntVectors[(vec + {gpr_idx}u) & 7u];")
+                gpr_idx += 1
+            else:
+                if rk == "fpr":
+                    if fpr_idx <= 19:
+                        lines.append(f"            ctx.f[{fpr_idx}] = kFloatVectors[(vec + {fpr_idx}u) & 7u];")
+                        fpr_idx += 1
+                    else:
+                        lines.append("            {")
+                        lines.append("                uint32_t fb = 0u;")
+                        lines.append("                float fv = kFloatVectors[vec & 7u];")
+                        lines.append("                memcpy(&fb, &fv, sizeof(fb));")
+                        lines.append(f"                memcpy(rdram + ((HARNESS_SP_DEFAULT + {stack_off}u) & SEMANTIC_RDRAM_MASK), &fb, sizeof(fb));")
+                        lines.append("            }")
+                        stack_off += 8
+                elif rk == "ptr":
+                    gaddr = f"(HARNESS_SCRATCH_BASE + ({ptr_buf_idx}u * HARNESS_SCRATCH_STRIDE))"
+                    ptr_buf_idx += 1
+                    lines.append(f"            harness_seed_buffer(rdram, {gaddr}, {sz}u, &rng);")
+                    if gpr_idx <= 11:
+                        lines.append(f"            ctx.r[{gpr_idx}].u64 = (uint64_t){gaddr};")
+                        gpr_idx += 1
+                    else:
+                        lines.append("            {")
+                        lines.append(f"                uint32_t pv = {gaddr};")
+                        lines.append(f"                memcpy(rdram + ((HARNESS_SP_DEFAULT + {stack_off}u) & SEMANTIC_RDRAM_MASK), &pv, sizeof(pv));")
+                        lines.append("            }")
+                        stack_off += 8
+                else:
+                    if gpr_idx <= 11:
+                        lines.append(f"            ctx.r[{gpr_idx}].u64 = (uint64_t)(int64_t)kIntVectors[(vec + {gpr_idx}u) & 7u];")
+                        gpr_idx += 1
+                    else:
+                        lines.append("            {")
+                        lines.append(f"                uint32_t iv = (uint32_t)kIntVectors[(vec + {stack_off}u) & 7u];")
+                        lines.append(f"                memcpy(rdram + ((HARNESS_SP_DEFAULT + {stack_off}u) & SEMANTIC_RDRAM_MASK), &iv, sizeof(iv));")
+                        lines.append("            }")
+                        stack_off += 8
+
+        if ptr_buf_idx == 0:
+            lines.append("            (void)rng;")
+        lines.append(f"            bridge_{name}(rdram, &ctx);")
+        lines.append("        }")
+        lines.append("    }")
+        lines.append("")
+
+    lines.extend([
+        "    if (SemanticVerify_WriteReport(report_path) != 0) {",
+        '        fprintf(stderr, "[stage4_shadow] warning: could not write report to %s\\n", report_path);',
+        "    }",
+        '    printf("[stage4_shadow] calls=%llu mismatches=%llu report=%s\\n",',
+        "           (unsigned long long)g_semantic_verify_calls,",
+        "           (unsigned long long)g_semantic_verify_mismatches,",
+        "           report_path);",
+        "    free(rdram);",
+        "    return (g_semantic_verify_calls > 0u && g_semantic_verify_mismatches == 0u) ? 0 : 1;",
+        "}",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def _emit_writeback(lines: list[str], platform: str, ret_kind: str, var_name: str, indent: str) -> None:
     if ret_kind == "void":
         return
@@ -673,6 +867,7 @@ def main() -> int:
     parser.add_argument("--platform", choices=VALID_PLATFORMS, help="Target platform (n64, ps1, or ps2)")
     parser.add_argument("--manifest", type=Path, help="Input overrides.json manifest")
     parser.add_argument("--out-dir", type=Path, help="Output directory for semantic_bridge.h/.c")
+    parser.add_argument("--emit-harness", type=Path, help="Optional output path for Stage 4 standalone shadow harness C99 file")
     parser.add_argument("--init-example", type=Path, help="Write a starter example manifest JSON and exit")
     args = parser.parse_args()
 
@@ -695,9 +890,15 @@ def main() -> int:
     hdr_path.write_text(generate_header(platform, manifest), encoding="utf-8")
     src_path.write_text(generate_source(platform, manifest), encoding="utf-8")
 
+    harness_note = ""
+    if args.emit_harness:
+        args.emit_harness.parent.mkdir(parents=True, exist_ok=True)
+        args.emit_harness.write_text(generate_harness(platform, manifest), encoding="utf-8")
+        harness_note = f" , {args.emit_harness}"
+
     print(
         f"Generated {platform.upper()} semantic bridge ({len(manifest['functions'])} functions): "
-        f"{hdr_path} , {src_path}"
+        f"{hdr_path} , {src_path}{harness_note}"
     )
     return 0
 

@@ -199,7 +199,7 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
             int remainingHooks = Math.Max(0, portReport.TotalCount - portReport.WiredCount);
             int sdkSymCount = CountQuarantinedSdkSymbols(decompDir);
 
-            long recStructs = 0, totStructs = 0, namedFields = 0, totFields = 0, namedGlobals = 0, totGlobals = 0;
+            long recStructs = 0, totStructs = 0, namedFields = 0, totFields = 0, namedGlobals = 0, totGlobals = 0, todoFields = 0;
             var readRows = new List<ReadabilityRow>();
             var debtPills = new List<DebtPill>();
             if (root.TryGetProperty("readability", out var r))
@@ -208,6 +208,7 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
                 totStructs = GetLong(r, "total_structs");
                 namedFields = GetLong(r, "named_fields");
                 totFields = GetLong(r, "total_fields");
+                todoFields = GetLong(r, "todo_fields");
                 namedGlobals = GetLong(r, "named_globals");
                 totGlobals = GetLong(r, "total_globals");
 
@@ -236,6 +237,10 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
                 debtPills.Add(new DebtPill { Label = "Raw switch cases", Count = GetInt(r, "raw_case_labels") });
                 debtPills.Add(new DebtPill { Label = "Placeholder params", Count = GetInt(r, "placeholder_params") });
                 debtPills.Add(new DebtPill { Label = "Local externs", Count = GetInt(r, "local_declarations") });
+                if (todoFields > 0)
+                {
+                    debtPills.Add(new DebtPill { Label = "TODO struct fields", Count = (int)todoFields });
+                }
             }
 
             long cleanCBytes = Math.Max(completeCode, authoredBytes);
@@ -322,8 +327,23 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
             string unitWord = isSemantic ? "Semantic" : "Decomp";
             bool hasBoot = !string.Equals(elfName, "PS2 ELF", StringComparison.OrdinalIgnoreCase) || totalFuncs > 0;
             double intakePct = !isSemantic ? 100.0 : (hasRecomp ? 100.0 : (hasBoot ? 50.0 : 0.0));
-            double discoveredTypesPct = HonestPct(recStructs + namedFields + namedGlobals, totStructs + totFields + totGlobals);
-            double typesPct = namedPct >= 100.0 ? discoveredTypesPct : Math.Round(discoveredTypesPct * (namedPct / 100.0), 1);
+            double typesPct = ComputeHonestTypesPct(namedPct, recStructs, totStructs, namedFields, totFields, namedGlobals, totGlobals, todoFields);
+            double stage4Pct = ComputeStage4OraclePct(verifiedPct, oracleOverrides, shadowCalls, shadowMismatches, isSemantic);
+            string stage4Subtitle = !isSemantic
+                ? $"{effectiveFuncs:N0}/{totalFuncs:N0} fns matched"
+                : (shadowMismatches > 0
+                    ? $"{oracleOverrides:N0} bridged · {shadowMismatches} err"
+                    : (shadowCalls > 0
+                        ? $"{oracleOverrides:N0} bridged · {shadowCalls:N0} runs"
+                        : $"{oracleOverrides:N0} bridged · 0 shadow runs"));
+            string shadowMetricDetail = shadowMismatches > 0
+                ? $"{shadowMismatches:N0} mismatches"
+                : (shadowCalls > 0
+                    ? "0 mismatches"
+                    : (isSemantic ? "0 runs — run Stage 4 shadow harness (-DVERIFY_SEMANTIC=1)" : "N/A"));
+            string shadowMetricColor = shadowMismatches > 0
+                ? "#EF4444"
+                : (shadowCalls > 0 || !isSemantic ? "#10B981" : "#F59E0B");
 
             var pipelineSteps = new List<PipelineStep>
             {
@@ -365,7 +385,9 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
                     metrics:
                     [
                         Metric("Structs Recovered", $"{Pct(recStructs, totStructs):0.0}%", $"{recStructs:N0} of {totStructs:N0} discovered structs", Pct(recStructs, totStructs)),
-                        Metric("Struct Fields Named", $"{Pct(namedFields, totFields):0.0}%", $"{namedFields:N0} of {totFields:N0} fields", Pct(namedFields, totFields)),
+                        Metric("Struct Fields Named", $"{Pct(Math.Max(0, namedFields - todoFields), totFields):0.0}%",
+                            todoFields > 0 ? $"{namedFields:N0} of {totFields:N0} fields ({todoFields:N0} TODO)" : $"{namedFields:N0} of {totFields:N0} fields",
+                            Pct(Math.Max(0, namedFields - todoFields), totFields)),
                         Metric("Globals Named", $"{Pct(namedGlobals, totGlobals):0.0}%", $"{namedGlobals:N0} of {totGlobals:N0} discovered globals", Pct(namedGlobals, totGlobals))
                     ]),
                 Step("3", "Clean C", cleanCPct, $"{cleanCPct:0.00}%",
@@ -379,11 +401,11 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
                         Metric("Clean Code Coverage", $"{cleanCPct:0.00}%", $"{FormatBytes(cleanCBytes)} of {FormatBytes(totalCode)}", cleanCPct),
                         Metric("Readability Lint", $"{lintFindings:N0}", lintFindings == 0 ? "0 readability findings" : $"{lintFindings:N0} findings to resolve", null, lintFindings == 0 ? "#10B981" : "#F59E0B")
                     ]),
-                Step("4", isSemantic ? "Oracle Verify" : "Ref Match", verifiedPct, $"{verifiedPct:0.00}%",
-                    isSemantic ? $"{oracleOverrides:N0} bridged · {shadowMismatches} err" : $"{effectiveFuncs:N0}/{totalFuncs:N0} fns matched",
+                Step("4", isSemantic ? "Oracle Verify" : "Ref Match", stage4Pct, $"{stage4Pct:0.00}%",
+                    stage4Subtitle,
                     detailKind: "verify",
                     summaryHeadline: isSemantic
-                        ? $"{effectiveFuncs:N0} / {studioTotalFuncs:N0} lifted · {oracleOverrides:N0} oracle-bridged · {shadowMismatches:N0} mismatches"
+                        ? $"{effectiveFuncs:N0} / {studioTotalFuncs:N0} lifted · {oracleOverrides:N0} oracle-bridged · {shadowCalls:N0} shadow runs · {shadowMismatches:N0} mismatches"
                         : $"{effectiveFuncs:N0} / {totalFuncs:N0} functions matched ({FormatBytes(effectiveCode)} / {FormatBytes(totalCode)})",
                     summaryNote: isSemantic
                         ? "Differential shadow-run verification comparing lifted Studio C99 against the untouched PS2Recomp oracle (-DVERIFY_SEMANTIC=1)."
@@ -393,7 +415,7 @@ public sealed class Ps2PlatformProvider : ConsoleBoilerplateProvider
                         Metric("Verified Code", $"{verifiedPct:0.00}%", $"{FormatBytes(effectiveCode)} / {FormatBytes(totalCode)}", verifiedPct),
                         Metric(isSemantic ? "Oracle-Bridged Fns" : "Matched Functions", $"{(isSemantic ? oracleOverrides : effectiveFuncs):N0}",
                             isSemantic ? $"{effectiveFuncs:N0} lifted in {completeUnits:N0}/{totalUnits:N0} units" : $"of {totalFuncs:N0} total functions", null, "#38BDF8"),
-                        Metric("Shadow Checks / Err", $"{shadowCalls:N0}", $"{shadowMismatches:N0} mismatches", null, shadowMismatches == 0 ? "#10B981" : "#EF4444")
+                        Metric("Shadow Checks / Err", $"{shadowCalls:N0}", shadowMetricDetail, null, shadowMetricColor)
                     ]),
                 BuildStage5DecompReadyStep(root, gameDir, title, isRefArchive: !isSemantic)
             };

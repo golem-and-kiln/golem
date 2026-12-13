@@ -71,6 +71,20 @@
           </StackPanel>
         </Button>
 
+        <Button x:Name="TocBugReportsBtn"
+                Classes="settingsTocBtn"
+                Tag="bugreports"
+                Click="OnTocSectionClicked">
+          <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+            <PathIcon x:Name="TocBugReportsIcon"
+                      Width="14"
+                      Height="14"
+                      Foreground="#71717A"
+                      Data="M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5s-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8z" />
+            <TextBlock Text="Bug Reports" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+
         <Button x:Name="TocGolemPlayBtn"
                 Classes="settingsTocBtn"
                 Tag="golemplay"
@@ -416,6 +430,59 @@
                         FontSize="11.5"
                         VerticalAlignment="Center"
                         Click="OnSaveSnapshotReminderDaysClicked" />
+              </StackPanel>
+            </Grid>
+          </Border>
+        </StackPanel>
+
+        <!-- Section 4: Bug Reports Archive -->
+        <StackPanel x:Name="BugReportsSection" Spacing="10">
+          <StackPanel Orientation="Horizontal" Spacing="9" Margin="4,0,4,0">
+            <PathIcon Width="17"
+                      Height="17"
+                      Foreground="#3B82F6"
+                      Data="M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5s-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8z" />
+            <TextBlock Text="Bug Reports"
+                       FontSize="15.5"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+
+          <Border Background="#13151D"
+                  BorderBrush="#252834"
+                  BorderThickness="1"
+                  CornerRadius="12"
+                  Padding="20,4">
+            <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+              <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,20,0" VerticalAlignment="Center">
+                <TextBlock Text="Bug Report Archive"
+                           FontSize="13.5"
+                           FontWeight="SemiBold"
+                           Foreground="#F4F4F5" />
+                <TextBlock Text="Copied bug reports are moved out of active folders into userdata/reports/archived/ instead of being deleted."
+                           FontSize="11.5"
+                           Foreground="#94A3B8"
+                           LineHeight="17"
+                           TextWrapping="Wrap" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <TextBlock x:Name="BugArchiveSizeText"
+                           Text="0 B (0 archived)"
+                           FontSize="12"
+                           FontWeight="SemiBold"
+                           Foreground="#94A3B8"
+                           VerticalAlignment="Center" />
+                <Button x:Name="ClearBugArchiveBtn"
+                        Classes="secondaryPillBtn"
+                        BorderBrush="#7F1D1D"
+                        Foreground="#FCA5A5"
+                        Content="Clear Archive"
+                        MinHeight="30"
+                        Padding="12,5"
+                        FontSize="11.5"
+                        VerticalAlignment="Center"
+                        Click="OnClearBugArchiveClicked" />
               </StackPanel>
             </Grid>
           </Border>

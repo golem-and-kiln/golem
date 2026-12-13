@@ -141,7 +141,7 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
         long completeUnits = 0, totalUnits = 0;
         int authoredFiles = 0, authoredFuncs = 0, cleanFiles = 0, lintFindings = 0;
         long authoredBytes = 0;
-        long recStructs = 0, totStructs = 0, namedFields = 0, totFields = 0, namedGlobals = 0, totGlobals = 0;
+        long recStructs = 0, totStructs = 0, namedFields = 0, totFields = 0, namedGlobals = 0, totGlobals = 0, todoFields = 0;
         int fnPtrCasts = 0, gotos = 0, plainCasts = 0, rawCases = 0, placeholderParams = 0;
         string dataNote = File.Exists(inspectPath) ? "rom_inspect.json" : "N64 folder scan";
         var units = new List<UnitRow>();
@@ -190,6 +190,7 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
                     totStructs = GetLong(r, "total_structs");
                     namedFields = GetLong(r, "named_fields");
                     totFields = GetLong(r, "total_fields");
+                    todoFields = GetLong(r, "todo_fields");
                     namedGlobals = GetLong(r, "named_globals");
                     totGlobals = GetLong(r, "total_globals");
                     fnPtrCasts = GetInt(r, "fn_ptr_casts");
@@ -251,8 +252,7 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
         stage5Step ??= BuildStage5DecompReadyStep(null, gameDir, title);
         double intakePct = hasRecomp ? 100.0 : (hasInspect ? 50.0 : 0.0);
         double namedPct = HonestPct(namedFuncs, Math.Max(totalFuncs, 1));
-        double discoveredTypesPct = HonestPct(recStructs + namedFields + namedGlobals, totStructs + totFields + totGlobals);
-        double typesPct = namedPct >= 100.0 ? discoveredTypesPct : Math.Round(discoveredTypesPct * (namedPct / 100.0), 1);
+        double typesPct = ComputeHonestTypesPct(namedPct, recStructs, totStructs, namedFields, totFields, namedGlobals, totGlobals, todoFields);
 
         long cleanCBytes = Math.Max(completeCode, authoredBytes);
         long cleanCFuncs = Math.Max(authoredFuncs, matchedFuncs);
@@ -274,6 +274,16 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
         double verifiedPct = (studioTotalFuncs > 0 && matchedFuncs < studioTotalFuncs && matchedCode >= totalCode)
             ? HonestPct(matchedFuncs, studioTotalFuncs, decimals: 2)
             : HonestPct(matchedCode, Math.Max(totalCode, 1), decimals: 2);
+        double stage4Pct = ComputeStage4OraclePct(verifiedPct, oracleOverrides, shadowCalls, shadowMismatches, isSemantic: true);
+        string stage4Subtitle = shadowMismatches > 0
+            ? $"{oracleOverrides:N0} bridged · {shadowMismatches} err"
+            : (shadowCalls > 0
+                ? $"{oracleOverrides:N0} bridged · {shadowCalls:N0} runs"
+                : $"{oracleOverrides:N0} bridged · 0 shadow runs");
+        string shadowMetricDetail = shadowMismatches > 0
+            ? $"{shadowMismatches:N0} mismatches"
+            : (shadowCalls > 0 ? "0 mismatches" : "0 runs — run Stage 4 shadow harness (-DVERIFY_SEMANTIC=1)");
+        string shadowMetricColor = shadowMismatches > 0 ? "#EF4444" : (shadowCalls > 0 ? "#10B981" : "#F59E0B");
         bool bridgeClean = oracleOverrides > 0 && shadowMismatches == 0;
         double oraclePct = !hasPort
             ? 0.0
@@ -353,7 +363,9 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
                     metrics:
                     [
                         Metric("Structs Recovered", $"{Pct(recStructs, totStructs):0.0}%", $"{recStructs:N0} of {totStructs:N0} discovered structs", Pct(recStructs, totStructs)),
-                        Metric("Struct Fields Named", $"{Pct(namedFields, totFields):0.0}%", $"{namedFields:N0} of {totFields:N0} fields", Pct(namedFields, totFields)),
+                        Metric("Struct Fields Named", $"{Pct(Math.Max(0, namedFields - todoFields), totFields):0.0}%",
+                            todoFields > 0 ? $"{namedFields:N0} of {totFields:N0} fields ({todoFields:N0} TODO)" : $"{namedFields:N0} of {totFields:N0} fields",
+                            Pct(Math.Max(0, namedFields - todoFields), totFields)),
                         Metric("Globals Named", $"{Pct(namedGlobals, totGlobals):0.0}%", $"{namedGlobals:N0} of {totGlobals:N0} discovered globals", Pct(namedGlobals, totGlobals))
                     ]),
                 Step("3", "Clean C", c99Pct, $"{c99Pct:0.00}%", $"{authoredFiles:N0} C99 files · {lintFindings} lint",
@@ -366,15 +378,15 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
                         Metric("Clean Code Coverage", $"{verifiedPct:0.00}%", $"{FormatBytes(matchedCode)} / {FormatBytes(totalCode)}", verifiedPct),
                         Metric("Readability Lint", $"{lintFindings:N0}", lintFindings == 0 ? "0 findings" : $"{lintFindings:N0} findings", null, lintFindings == 0 ? "#10B981" : "#F59E0B")
                     ]),
-                Step("4", "Oracle Verify", verifiedPct, $"{verifiedPct:0.00}%", $"{oracleOverrides:N0} bridged · {shadowMismatches} err",
+                Step("4", "Oracle Verify", stage4Pct, $"{stage4Pct:0.00}%", stage4Subtitle,
                     detailKind: "verify",
-                    summaryHeadline: $"{matchedFuncs:N0} / {studioTotalFuncs:N0} lifted · {oracleOverrides:N0} bridged · {shadowMismatches:N0} mismatches",
+                    summaryHeadline: $"{matchedFuncs:N0} / {studioTotalFuncs:N0} lifted · {oracleOverrides:N0} bridged · {shadowCalls:N0} shadow runs · {shadowMismatches:N0} mismatches",
                     summaryNote: "Differential shadow-run verification against N64Recomp truth oracle.",
                     metrics:
                     [
                         Metric("Verified Code", $"{verifiedPct:0.00}%", $"{FormatBytes(matchedCode)} / {FormatBytes(totalCode)}", verifiedPct),
                         Metric("Oracle-Bridged Fns", $"{oracleOverrides:N0}", $"{matchedFuncs:N0} lifted functions", null, "#38BDF8"),
-                        Metric("Shadow Checks / Err", $"{shadowCalls:N0}", $"{shadowMismatches:N0} mismatches", null, shadowMismatches == 0 ? "#10B981" : "#EF4444")
+                        Metric("Shadow Checks / Err", $"{shadowCalls:N0}", shadowMetricDetail, null, shadowMetricColor)
                     ]),
                 stage5Step
             ],
@@ -425,7 +437,8 @@ public sealed class N64PlatformProvider : ConsoleBoilerplateProvider
                 new() { Label = "Plain casts", Count = plainCasts },
                 new() { Label = "Fn-ptr casts", Count = fnPtrCasts },
                 new() { Label = "Raw switch cases", Count = rawCases },
-                new() { Label = "Placeholder params", Count = placeholderParams }
+                new() { Label = "Placeholder params", Count = placeholderParams },
+                .. (todoFields > 0 ? new[] { new DebtPill { Label = "TODO struct fields", Count = (int)todoFields } } : Array.Empty<DebtPill>())
             ],
             Units = units
         };

@@ -1,0 +1,99 @@
+/* The settings overlay (port/overlay/overlay.cpp): Dear ImGui over the game's picture, F1. It exists
+   only with a window (SDL2), and never in a headless run or with a pad script (--input), so tests
+   stay the same; KF4_OVERLAY_SHOT is the exception, for pictures of it (docs/port/README.md). */
+#ifndef PORT_OVERLAY_H
+#define PORT_OVERLAY_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The game's state for the Developer page (game/state_log.c) */
+typedef struct {
+    unsigned frame;     /* the game's frame counter */
+    int menu;           /* main_menu_state */
+    unsigned status;    /* the game-status flag word */
+    int map_slot;       /* the map slot in use, its map's tag, and whether it is loaded */
+    int map_tag;
+    int map_loaded;
+    float x, y, z;      /* the player's position and heading */
+    float heading;
+    int hp, hp_max, mp, mp_max;
+    int level, gold;
+} PortGameReadout;
+void er_game_readout(PortGameReadout *out);
+
+#ifdef KF4_HAVE_SDL
+/* (port/platform/video.c) after the window and its renderer are made: an SDL_Renderer, or NULL for
+   the Vulkan presenter (port/platform/present_vk.cpp), which records ImGui's draw lists itself */
+void port_overlay_init(void *sdl_window, void *sdl_renderer);
+/* (port/sdk/libpad.c) each SDL event: 1 when the overlay took it, and the game must not see it */
+int port_overlay_event(const void *sdl_event);
+/* 1 when the overlay draws something this vblank (open, a message, a test picture; not the frame-rate
+   counter, which the presenters draw themselves: port_video_counter_draw) */
+int port_overlay_visible(void);
+/* (port/platform/video.c) draws it over the picture, before the window is presented; the picture is
+   at x, y, width x height in the window's pixels. On the Vulkan presenter it only makes the draw
+   lists (with the mouse indicator, port_controls_draw), and port_overlay_draw_data hands them out:
+   an ImDrawData *, or NULL when nothing is drawn this time. */
+void port_overlay_draw(int x, int y, int width, int height);
+void *port_overlay_draw_data(void);
+/* (port/platform/kernel.c) once a vblank on the game's thread, before the window is presented: what
+   follows the game's state (the extended stats mod) and so decides whether the overlay draws. Not in
+   port_overlay_draw, which runs only while the overlay draws (and, above 60 pictures a second, as many
+   times a vblank as it shows pictures). */
+void port_overlay_vblank(void);
+/* (the Vulkan presenter) a test picture (KF4_OVERLAY_SHOT) is due: the window, read back after this
+   vblank's drawing, goes to port_overlay_shot as RGBA (R in the low byte) */
+int port_overlay_shot_due(void);
+void port_overlay_shot(const unsigned int *rgba, int width, int height);
+/* 1 while it is open: the keyboard, mouse and controller go to it, not to the game */
+int port_overlay_open(void);
+/* The game holds still while the overlay is open ("Pause the game while the overlay is open") */
+int port_overlay_paused(void);
+/* (port/sdk/controls.c) a save state was asked for by its key: shows port_state_message() a while */
+void port_overlay_notify_state(void);
+/* (port/debug/debug.c) the flash recorder's key: shows port_debug_message() a while (any thread) */
+void port_overlay_notify_debug(void);
+/* (port/sdk/controls.c) mouse sensitivity or controls changed by hotkey: shows port_controls_message() */
+void port_overlay_notify_controls(void);
+/* (port/sdk/controls.c) triggers F12 bug-report capture and modal */
+void port_overlay_open_bug_report(void);
+/* (port/sdk/libpad.c) resets the 1-second idle mouse-cursor auto-hide timer */
+void port_overlay_note_mouse_activity(void);
+/* (port/sdk/libpad.c) on window close (SDL_QUIT): returns 1 if deferring exit to prompt report export */
+int port_overlay_handle_quit(void);
+#else
+static inline void port_overlay_vblank(void) {
+}
+static inline int port_overlay_open(void) {
+    return 0;
+}
+static inline int port_overlay_visible(void) {
+    return 0;
+}
+static inline int port_overlay_paused(void) {
+    return 0;
+}
+static inline void port_overlay_notify_state(void) {
+}
+static inline void port_overlay_notify_debug(void) {
+}
+static inline void port_overlay_notify_controls(void) {
+}
+static inline void port_overlay_open_bug_report(void) {
+}
+static inline void port_overlay_note_mouse_activity(void) {
+}
+static inline int port_overlay_handle_quit(void) {
+    return 0;
+}
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

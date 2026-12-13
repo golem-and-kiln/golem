@@ -1008,6 +1008,17 @@ public sealed class HandheldStorageManager
         }
         if (File.Exists(destPath))
         {
+            try
+            {
+                FileAttributes attrs = File.GetAttributes(destPath);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(destPath, attrs & ~FileAttributes.ReadOnly);
+                }
+            }
+            catch
+            {
+            }
             File.Delete(destPath);
         }
 
@@ -1478,7 +1489,16 @@ public sealed class HandheldStorageManager
                 pointer.LastExitCode ??= existing.LastExitCode;
             }
         }
-        File.WriteAllText(path, JsonSerializer.Serialize(pointer, GolemSyncDefaults.JsonOptions));
+        string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(pointer, GolemSyncDefaults.JsonOptions));
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
     }
 
     private static void EnsureUnixExecutablePermissions(string releaseDir, ReleaseManifest manifest)

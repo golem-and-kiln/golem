@@ -400,6 +400,7 @@ public sealed class GolemBuildSyncService : IDisposable
             if (ct.IsCancellationRequested) break;
             try
             {
+                req.BuildHost = LanDiscoveryService.GetLocalIpForPeer(host);
                 DeviceLinkResponse resp = await _client.LinkPlayDeviceAsync(host, port, req, ct).ConfigureAwait(false);
                 if (resp.Success)
                 {
@@ -485,14 +486,32 @@ public sealed class GolemBuildSyncService : IDisposable
         PrimaryPlayPeerId = _registry.GetPrimaryPlayDevice()?.PeerId ?? ""
     };
 
+    private static string StripPlatformPrefix(string id)
+    {
+        foreach (string prefix in new[] { "n64-", "ps1-", "ps2-", "pc-" })
+        {
+            if (id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && id.Length > prefix.Length)
+            {
+                return id[prefix.Length..];
+            }
+        }
+        return id;
+    }
+
     public ResolvedProjectRecord? FindProjectByIdOrTitle(string? gameId, string? gameTitle = null)
     {
         lock (_projectsLock)
         {
             if (!string.IsNullOrWhiteSpace(gameId))
             {
+                string trimmedId = gameId.Trim();
+                string strippedId = StripPlatformPrefix(trimmedId);
                 ResolvedProjectRecord? bySlug = _projects.FirstOrDefault(p =>
-                    string.Equals(SyncPathHelper.SlugifyGameId(p.Snapshot.Title), gameId, StringComparison.OrdinalIgnoreCase));
+                {
+                    string slug = SyncPathHelper.SlugifyGameId(p.Snapshot.Title);
+                    return string.Equals(slug, trimmedId, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(slug, strippedId, StringComparison.OrdinalIgnoreCase);
+                });
                 if (bySlug is not null) return bySlug;
             }
             if (!string.IsNullOrWhiteSpace(gameTitle))
@@ -511,9 +530,17 @@ public sealed class GolemBuildSyncService : IDisposable
         {
             if (!string.IsNullOrWhiteSpace(gameId))
             {
+                string trimmedId = gameId.Trim();
+                string strippedId = StripPlatformPrefix(trimmedId);
                 UnifiedGameEntry? bySlug = _unifiedGames.FirstOrDefault(g =>
-                    string.Equals(SyncPathHelper.SlugifyGameId(g.RawTitle), gameId, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(SyncPathHelper.SlugifyGameId(g.DisplayTitle), gameId, StringComparison.OrdinalIgnoreCase));
+                {
+                    string rawSlug = SyncPathHelper.SlugifyGameId(g.RawTitle);
+                    string dispSlug = SyncPathHelper.SlugifyGameId(g.DisplayTitle);
+                    return string.Equals(rawSlug, trimmedId, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(rawSlug, strippedId, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(dispSlug, trimmedId, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(dispSlug, strippedId, StringComparison.OrdinalIgnoreCase);
+                });
                 if (bySlug is not null) return bySlug;
             }
             if (!string.IsNullOrWhiteSpace(gameTitle))
@@ -1457,11 +1484,23 @@ public sealed class GolemBuildSyncService : IDisposable
             async Task SendStatusAsync(string phase, string message, double pct, bool force = false)
             {
                 double clamped = Math.Clamp(pct, 0.0, 100.0);
-                await statusSendLock.WaitAsync(txCt).ConfigureAwait(false);
+                bool isTerminal = string.Equals(phase, "completed", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(phase, "failed", StringComparison.OrdinalIgnoreCase);
+
+                if (force || isTerminal)
+                {
+                    await statusSendLock.WaitAsync(isTerminal ? CancellationToken.None : txCt).ConfigureAwait(false);
+                }
+                else if (!statusSendLock.Wait(0))
+                {
+                    return;
+                }
+
                 try
                 {
                     long nowTicks = Environment.TickCount64;
                     if (!force
+                        && !isTerminal
                         && Math.Abs(clamped - lastSentPct) < 1.0
                         && (nowTicks - lastSentTicks) < 300)
                     {
@@ -1469,14 +1508,36 @@ public sealed class GolemBuildSyncService : IDisposable
                     }
                     lastSentPct = clamped;
                     lastSentTicks = nowTicks;
-                    await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, new HandheldTransferStatusUpdate
+
+                    var payload = new HandheldTransferStatusUpdate
                     {
                         RequestId = req.RequestId,
                         GameId = req.GameId,
                         Phase = phase,
                         Message = message,
                         Percentage = clamped
-                    }, txCt, peerToken).ConfigureAwait(false);
+                    };
+
+                    if (isTerminal)
+                    {
+                        for (int attempt = 0; attempt < 3; attempt++)
+                        {
+                            try
+                            {
+                                using var terminalCts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+                                await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, payload, terminalCts.Token, peerToken).ConfigureAwait(false);
+                                break;
+                            }
+                            catch when (attempt < 2)
+                            {
+                                await Task.Delay(250, CancellationToken.None).ConfigureAwait(false);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        await _client.SendTransferStatusAsync(peer.HostIp, peer.HttpPort, payload, txCt, peerToken).ConfigureAwait(false);
+                    }
                 }
                 finally
                 {
@@ -1620,7 +1681,7 @@ public sealed class GolemBuildSyncService : IDisposable
                 {
                     pushed = await _client.PushReleaseAsync(peer.HostIp, peer.HttpPort, zipPath, rcProg, txCt, peerToken, pauseGate).ConfigureAwait(false);
                 }
-                catch (HttpRequestException ex) when (isDelta && !txCt.IsCancellationRequested && ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest)
+                catch (HttpRequestException ex) when (isDelta && !txCt.IsCancellationRequested && ex.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.BadRequest or HttpStatusCode.InternalServerError)
                 {
                     try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
                     zipPath = null;

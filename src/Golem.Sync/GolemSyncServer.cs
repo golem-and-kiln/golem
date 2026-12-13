@@ -55,6 +55,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
     public event Action<string, string>? ArtworkReceived;
     public event Action<HandheldTransferStatusUpdate>? TransferStatusReceived;
     public event Action<PairConfirmResponse>? PairResultReceived;
+    public event Action<ReleaseManifest>? ReleaseReceived;
     public event Action<string>? RcBundleDownloaded;
     public Func<List<HandheldPendingRequest>>? PendingRequestsProvider { get; set; }
 
@@ -353,6 +354,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             {
                 ReleaseManifest manifest = await storage.ReceiveReleaseZipAsync(ctx.Request.Body, txCt, IncomingDownloadPauseGate).ConfigureAwait(false);
                 ActivityLog?.Invoke($"Installed {manifest.GameTitle} ({manifest.Version})");
+                ReleaseReceived?.Invoke(manifest);
                 LibraryChanged?.Invoke();
                 return Results.Json(manifest, GolemSyncDefaults.JsonOptions);
             }
@@ -360,7 +362,7 @@ public sealed class GolemSyncServer : IAsyncDisposable, IDisposable
             {
                 return Results.StatusCode(499);
             }
-            catch (InvalidDataException ex)
+            catch (Exception ex) when (ex is InvalidDataException or IOException or FileNotFoundException or DirectoryNotFoundException)
             {
                 return Results.Json(
                     new { error = ex.Message },

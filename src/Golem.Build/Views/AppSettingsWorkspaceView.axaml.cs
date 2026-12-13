@@ -16,6 +16,7 @@ public partial class AppSettingsWorkspaceView : UserControl
     public const string SectionLibrary = "library";
     public const string SectionScanning = "scanning";
     public const string SectionSnapshots = "snapshots";
+    public const string SectionBugReports = "bugreports";
     public const string SectionGolemPlay = "golemplay";
     public const string SectionAbout = "about";
 
@@ -33,6 +34,8 @@ public partial class AppSettingsWorkspaceView : UserControl
     public event Func<IProgress<GameScrapeProgress>, CancellationToken, Task<BulkScrapeSummary>>? ScrapeMissingRequested;
     public event Func<string?, IProgress<(int Current, int Total, string Message)>, CancellationToken, Task<BulkSaveSendSummary>>? SendAllSavesRequested;
     public Func<List<HandheldSendTarget>>? ResolveSendTargets;
+    public Func<(long TotalBytes, int ReportCount)>? ResolveBugArchiveStats;
+    public Func<(int ClearedReports, long FreedBytes, int FailedCount)>? ClearBugArchiveRequested;
 
     public bool IsRecursiveSearchEnabled => RecursiveSearchToggle?.IsChecked == true;
     public bool IsDownloadToolsAsNeededEnabled => DownloadToolsAsNeededCheckBox?.IsChecked == true;
@@ -41,6 +44,8 @@ public partial class AppSettingsWorkspaceView : UserControl
     public bool HasSteamGridDbApiKey => !string.IsNullOrWhiteSpace(_registry.GetSteamGridDbApiKey());
     public bool IsScrapeMissingButtonVisible => ScrapeMissingBtn?.IsVisible == true;
     public bool IsSendAllSavesButtonVisible => SendAllSavesBtn?.IsVisible == true;
+    public bool IsClearBugArchiveButtonVisible => ClearBugArchiveBtn?.IsVisible == true;
+    public string BugArchiveSizeLabel => BugArchiveSizeText?.Text ?? "";
 
     public AppSettingsWorkspaceView()
     {
@@ -85,6 +90,7 @@ public partial class AppSettingsWorkspaceView : UserControl
                 SgdbApiKeyBox.Text = existingKey;
             }
             UpdateSgdbKeyStatus(!string.IsNullOrWhiteSpace(existingKey));
+            RefreshBugArchiveUi();
             RefreshGolemPlayPairingUi();
             SetActiveTocButton(_activeSectionId);
         }
@@ -150,6 +156,7 @@ public partial class AppSettingsWorkspaceView : UserControl
             SectionLibrary => SectionLibrary,
             SectionScanning => SectionScanning,
             SectionSnapshots => SectionSnapshots,
+            SectionBugReports => SectionBugReports,
             SectionGolemPlay => SectionGolemPlay,
             SectionAbout => SectionAbout,
             _ => SectionToolchain
@@ -161,6 +168,7 @@ public partial class AppSettingsWorkspaceView : UserControl
             SectionLibrary => LibrarySection,
             SectionScanning => ScanningSection,
             SectionSnapshots => SnapshotsSection,
+            SectionBugReports => BugReportsSection,
             SectionGolemPlay => GolemPlaySection,
             SectionAbout => AboutSection,
             _ => ToolchainSection
@@ -185,6 +193,7 @@ public partial class AppSettingsWorkspaceView : UserControl
         UpdateTocButtonState(TocLibraryBtn, TocLibraryIcon, sectionId == SectionLibrary);
         UpdateTocButtonState(TocScanningBtn, TocScanningIcon, sectionId == SectionScanning);
         UpdateTocButtonState(TocSnapshotsBtn, TocSnapshotsIcon, sectionId == SectionSnapshots);
+        UpdateTocButtonState(TocBugReportsBtn, TocBugReportsIcon, sectionId == SectionBugReports);
         UpdateTocButtonState(TocGolemPlayBtn, TocGolemPlayIcon, sectionId == SectionGolemPlay);
         UpdateTocButtonState(TocAboutBtn, TocAboutIcon, sectionId == SectionAbout);
     }
@@ -233,6 +242,7 @@ public partial class AppSettingsWorkspaceView : UserControl
                      (SectionLibrary, LibrarySection),
                      (SectionScanning, ScanningSection),
                      (SectionSnapshots, SnapshotsSection),
+                     (SectionBugReports, BugReportsSection),
                      (SectionGolemPlay, GolemPlaySection),
                      (SectionAbout, AboutSection)
                  })
@@ -649,6 +659,46 @@ public partial class AppSettingsWorkspaceView : UserControl
             BackupDeviceIpBox.Text = _registry.GetBackupDeviceIp();
         }
         ShowSavedBadge();
+        SettingsChanged?.Invoke();
+    }
+
+    public void RefreshBugArchiveUi()
+    {
+        (long totalBytes, int count) = ResolveBugArchiveStats?.Invoke() ?? (0L, 0);
+        if (BugArchiveSizeText is not null)
+        {
+            BugArchiveSizeText.Text = $"{PortBugReportService.FormatBytes(totalBytes)} ({count} archived)";
+        }
+        if (ClearBugArchiveBtn is not null)
+        {
+            ClearBugArchiveBtn.IsEnabled = count > 0 || totalBytes > 0;
+        }
+    }
+
+    private void OnClearBugArchiveClicked(object? sender, RoutedEventArgs e)
+    {
+        (int cleared, long freedBytes, int failed) = ClearBugArchiveRequested?.Invoke() ?? (0, 0L, 0);
+        RefreshBugArchiveUi();
+        if (SettingsSavedText is not null)
+        {
+            if (failed > 0)
+            {
+                SettingsSavedText.Foreground = Brush.Parse("#F87171");
+                SettingsSavedText.Text = $"Could not clear {failed} archived report(s)";
+            }
+            else if (cleared > 0 || freedBytes > 0)
+            {
+                SettingsSavedText.Foreground = Brush.Parse("#6EE7B7");
+                SettingsSavedText.Text = $"Cleared archive ({PortBugReportService.FormatBytes(freedBytes)})";
+            }
+            else
+            {
+                SettingsSavedText.Foreground = Brush.Parse("#94A3B8");
+                SettingsSavedText.Text = "Archive empty";
+            }
+            _savedClearTimer.Stop();
+            _savedClearTimer.Start();
+        }
         SettingsChanged?.Invoke();
     }
 

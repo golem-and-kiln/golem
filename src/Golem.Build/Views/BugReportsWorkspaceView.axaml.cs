@@ -26,6 +26,7 @@ public partial class BugReportsWorkspaceView : UserControl
     private string? _lastReportsSignature;
     private Bitmap? _loadedScreenshotBitmap;
     private readonly DispatcherTimer _toastClearTimer;
+    private readonly DispatcherTimer _copiedPopupTimer;
 
     public int OpenReportCount { get; private set; }
     public event Action? ReportsChanged;
@@ -40,6 +41,16 @@ public partial class BugReportsWorkspaceView : UserControl
         {
             _toastClearTimer.Stop();
             StatusToastText.Text = "";
+        };
+
+        _copiedPopupTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2200) };
+        _copiedPopupTimer.Tick += (_, _) =>
+        {
+            _copiedPopupTimer.Stop();
+            if (CopiedPopupBanner is not null)
+            {
+                CopiedPopupBanner.IsVisible = false;
+            }
         };
 
         _updatingUi = true;
@@ -394,10 +405,17 @@ public partial class BugReportsWorkspaceView : UserControl
         var archiveItem = new MenuItem { Header = (allTargetsArchived ? "Unarchive" : "Archive") + countSuffix };
         archiveItem.Click += (_, _) =>
         {
-            string next = allTargetsArchived ? "open" : "archived";
+            ClearLoadedScreenshot();
             foreach (PortBugReportItem t in targets)
             {
-                PortBugReportService.SetStatus(t.PcPortDir, t.Id, next);
+                if (allTargetsArchived)
+                {
+                    PortBugReportService.UnarchiveReport(t);
+                }
+                else
+                {
+                    PortBugReportService.ArchiveReport(t);
+                }
             }
             RefreshAll(preserveSelection: true);
             ShowToast(allTargetsArchived
@@ -406,16 +424,9 @@ public partial class BugReportsWorkspaceView : UserControl
             ReportsChanged?.Invoke();
         };
 
-        var deleteItem = new MenuItem
-        {
-            Header = "Delete" + countSuffix,
-            Foreground = ParseBrush("#F87171")
-        };
-        deleteItem.Click += async (_, _) => await ConfirmAndDeleteReportsAsync(targets);
-
         card.ContextMenu = new ContextMenu
         {
-            ItemsSource = new object[] { pinItem, archiveItem, new Separator(), deleteItem }
+            ItemsSource = new object[] { pinItem, archiveItem }
         };
 
         card.Child = stack;
@@ -732,212 +743,55 @@ public partial class BugReportsWorkspaceView : UserControl
         }
         if (selected.Count == 0) return;
 
-        string prompt = PortBugReportService.BuildPromptForSelectedReports(selected);
-        string copiedToast = selected.Count > 1
-            ? $"Copied bundled LLM prompt ({selected.Count} tickets)!"
-            : "Copied LLM prompt!";
-        if (!await CopyPromptTextAsync(prompt, copiedToast))
+        TopLevel? top = TopLevel.GetTopLevel(this);
+        if (top?.Clipboard is null)
         {
-            return;
-        }
-
-        string heading = selected.Count > 1 ? $"Delete {selected.Count} bug reports?" : "Delete bug report?";
-        string msg = selected.Count > 1
-            ? $"Prompt copied. Delete these {selected.Count} bug reports now?"
-            : "Prompt copied. Delete this bug report now?";
-        string confirmBtn = selected.Count > 1 ? $"Delete ({selected.Count})" : "Delete";
-
-        bool confirmDelete = await ShowConfirmDialogAsync(heading, heading, msg, "Keep", confirmBtn);
-        if (confirmDelete)
-        {
-            ClearLoadedScreenshot();
-            int failedCount = 0;
-            foreach (PortBugReportItem t in selected)
-            {
-                if (!PortBugReportService.DeleteReport(t))
-                {
-                    failedCount++;
-                }
-            }
-            _selectedReportKeys.Clear();
-            RefreshAll(preserveSelection: false);
-            if (failedCount > 0)
-            {
-                ShowToast($"Copied prompt, but could not delete {failedCount} report(s)");
-            }
-            else
-            {
-                ShowToast(selected.Count > 1
-                    ? $"Copied prompt & deleted {selected.Count} reports"
-                    : "Copied prompt & deleted report");
-            }
-            ReportsChanged?.Invoke();
-        }
-    }
-
-    private async Task ConfirmAndDeleteReportsAsync(IReadOnlyList<PortBugReportItem> targets)
-    {
-        if (targets.Count == 0) return;
-        string heading = targets.Count > 1 ? $"Delete {targets.Count} Tickets?" : "Delete Ticket?";
-        string msg = targets.Count > 1
-            ? $"Are you sure you want to delete {targets.Count} selected tickets from Golem and permanently remove their data from disk?"
-            : $"Are you sure you want to delete ticket \"{targets[0].Id}\" from Golem and permanently remove its data from disk?";
-        string confirmBtn = targets.Count > 1 ? $"Yes, Delete All ({targets.Count})" : "Yes, Delete";
-
-        bool confirmDelete = await ShowConfirmDialogAsync("Delete Ticket?", heading, msg, "Cancel", confirmBtn);
-        if (!confirmDelete)
-        {
+            ShowToast("Clipboard unavailable");
             return;
         }
 
         ClearLoadedScreenshot();
-        int failedCount = 0;
-        foreach (PortBugReportItem t in targets)
+        foreach (PortBugReportItem item in selected)
         {
-            if (!PortBugReportService.DeleteReport(t))
+            if (!string.Equals(item.Status, "archived", StringComparison.OrdinalIgnoreCase))
             {
-                failedCount++;
+                PortBugReportService.ArchiveReport(item);
             }
         }
+
+        string prompt = PortBugReportService.BuildPromptForSelectedReports(selected);
+        try
+        {
+            await top.Clipboard.SetTextAsync(prompt);
+        }
+        catch
+        {
+            ShowToast("Failed to copy bug report");
+            RefreshAll(preserveSelection: true);
+            ReportsChanged?.Invoke();
+            return;
+        }
+
         _selectedReportKeys.Clear();
         RefreshAll(preserveSelection: false);
-        if (failedCount > 0)
-        {
-            ShowToast($"Could not fully delete {failedCount} ticket(s) — close any open report files and retry");
-        }
-        else
-        {
-            ShowToast(targets.Count > 1 ? $"Deleted {targets.Count} tickets" : "Deleted ticket");
-        }
         ReportsChanged?.Invoke();
+        ShowCopiedPopup(selected.Count > 1
+            ? $"Bug report copied! ({selected.Count} archived)"
+            : "Bug report copied!");
     }
 
-    private async Task<bool> CopyPromptTextAsync(string prompt, string? toastMsg = null)
+    private void ShowCopiedPopup(string msg)
     {
-        try
+        if (CopiedPopupText is not null)
         {
-            TopLevel? top = TopLevel.GetTopLevel(this);
-            if (top?.Clipboard is not null)
-            {
-                await top.Clipboard.SetTextAsync(prompt);
-                ShowToast(toastMsg ?? "Copied LLM prompt!");
-                return true;
-            }
+            CopiedPopupText.Text = msg;
         }
-        catch
+        if (CopiedPopupBanner is not null)
         {
+            CopiedPopupBanner.IsVisible = true;
         }
-        return false;
-    }
-
-    private async Task<bool> ShowConfirmDialogAsync(
-        string windowTitle,
-        string heading,
-        string message,
-        string cancelText,
-        string confirmText)
-    {
-        if (TopLevel.GetTopLevel(this) is not Window owner)
-        {
-            return false;
-        }
-
-        bool result = false;
-        var dlg = new Window
-        {
-            Title = windowTitle,
-            Width = 380,
-            SizeToContent = SizeToContent.Height,
-            CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Background = ParseBrush("#0F1117"),
-            SystemDecorations = SystemDecorations.BorderOnly
-        };
-
-        var keepBtn = new Button
-        {
-            Content = cancelText,
-            Background = ParseBrush("#1E222D"),
-            BorderBrush = ParseBrush("#334155"),
-            BorderThickness = new Thickness(1),
-            Foreground = ParseBrush("#E2E8F0"),
-            Padding = new Thickness(14, 7),
-            CornerRadius = new CornerRadius(5)
-        };
-        var deleteBtn = new Button
-        {
-            Content = confirmText,
-            Background = ParseBrush("#7F1D1D"),
-            BorderBrush = ParseBrush("#EF4444"),
-            BorderThickness = new Thickness(1),
-            Foreground = ParseBrush("#FEE2E2"),
-            FontWeight = FontWeight.SemiBold,
-            Padding = new Thickness(14, 7),
-            CornerRadius = new CornerRadius(5)
-        };
-
-        keepBtn.Click += (_, _) =>
-        {
-            result = false;
-            dlg.Close(false);
-        };
-        deleteBtn.Click += (_, _) =>
-        {
-            result = true;
-            dlg.Close(true);
-        };
-
-        var buttons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 10,
-            Children = { keepBtn, deleteBtn }
-        };
-
-        var body = new StackPanel
-        {
-            Spacing = 14,
-            Children =
-            {
-                new TextBlock
-                {
-                    Text = heading,
-                    FontSize = 14,
-                    FontWeight = FontWeight.Bold,
-                    Foreground = ParseBrush("#F8FAFC")
-                },
-                new TextBlock
-                {
-                    Text = message,
-                    FontSize = 12,
-                    Foreground = ParseBrush("#CBD5E1"),
-                    TextWrapping = TextWrapping.Wrap,
-                    LineHeight = 18
-                },
-                buttons
-            }
-        };
-
-        dlg.Content = new Border
-        {
-            Background = ParseBrush("#13151D"),
-            BorderBrush = ParseBrush("#252834"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(18, 16),
-            Child = body
-        };
-
-        try
-        {
-            await dlg.ShowDialog<bool>(owner);
-        }
-        catch
-        {
-            return false;
-        }
-        return result;
+        _copiedPopupTimer.Stop();
+        _copiedPopupTimer.Start();
     }
 
     private void ShowToast(string msg)

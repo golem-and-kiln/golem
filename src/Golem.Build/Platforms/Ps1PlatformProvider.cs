@@ -335,7 +335,7 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
                     [
                         Metric("Verified Progress", $"{verifiedPct:0.0}%", totalSplitFuncs > 0 ? $"{matchedAsmFuncs:N0} of {totalSplitFuncs:N0} fns" : $"{cCount:N0} of {totalUnits:N0} units", verifiedPct),
                         Metric("Nonmatching ASM", $"{nonmatchedAsmFuncs:N0}", $"{sCount:N0} ASM files remaining", null, nonmatchedAsmFuncs == 0 ? "#10B981" : "#F59E0B"),
-                        Metric("Shadow Checks / Err", "0", "0 mismatches", null, "#10B981")
+                        Metric("Shadow Checks / Err", "0", isRefMatching ? "0 mismatches" : "0 runs — run Stage 4 shadow harness (-DVERIFY_SEMANTIC=1)", null, isRefMatching ? "#10B981" : "#F59E0B")
                     ]),
                 BuildStage5DecompReadyStep(null, gameDir, title, isRefArchive: isRefMatching)
             ],
@@ -399,6 +399,7 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
             long namedFuncs = GetLong(m, "named_functions");
             long totalFuncs = GetLong(m, "total_functions");
             long oracleOverrides = GetLong(m, "oracle_verified_functions");
+            long shadowCalls = GetLong(m, "oracle_shadow_calls");
             long shadowMismatches = GetLong(m, "oracle_shadow_mismatches");
             string exeId = GetStr(root, "elf", "PS-X EXE");
             string verifyMode = GetStr(root, "verify", "Semantic C99 + PsyCross");
@@ -436,7 +437,7 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
                 cleanCPct = Math.Min(cleanCPct, 99.99);
             }
 
-            long recStructs = 0, totStructs = 0, namedFields = 0, totFields = 0, namedGlobals = 0, totGlobals = 0;
+            long recStructs = 0, totStructs = 0, namedFields = 0, totFields = 0, namedGlobals = 0, totGlobals = 0, todoFields = 0;
             int gotos = 0, plainCasts = 0, fnPtrCasts = 0;
             if (root.TryGetProperty("readability", out var r))
             {
@@ -444,6 +445,7 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
                 totStructs = GetLong(r, "total_structs");
                 namedFields = GetLong(r, "named_fields");
                 totFields = GetLong(r, "total_fields");
+                todoFields = GetLong(r, "todo_fields");
                 namedGlobals = GetLong(r, "named_globals");
                 totGlobals = GetLong(r, "total_globals");
                 gotos = GetInt(r, "gotos");
@@ -529,9 +531,8 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
                             Metric("Remaining Unnamed", $"{Math.Max(0, totalFuncs - namedFuncs):N0}", "Unresolved symbols", null, "#94A3B8")
                         ]),
                     Step("2", "Types & Structs",
-                        namedPct >= 100.0 ? HonestPct(recStructs + namedFields + namedGlobals, totStructs + totFields + totGlobals)
-                            : Math.Round(HonestPct(recStructs + namedFields + namedGlobals, totStructs + totFields + totGlobals) * (namedPct / 100.0), 1),
-                        $"{(namedPct >= 100.0 ? HonestPct(recStructs + namedFields + namedGlobals, totStructs + totFields + totGlobals) : Math.Round(HonestPct(recStructs + namedFields + namedGlobals, totStructs + totFields + totGlobals) * (namedPct / 100.0), 1)):0.0}%",
+                        ComputeHonestTypesPct(namedPct, recStructs, totStructs, namedFields, totFields, namedGlobals, totGlobals, todoFields),
+                        $"{ComputeHonestTypesPct(namedPct, recStructs, totStructs, namedFields, totFields, namedGlobals, totGlobals, todoFields):0.0}%",
                         $"{recStructs:N0} structs · {namedGlobals:N0} glb",
                         detailKind: "types",
                         summaryHeadline: $"{recStructs:N0}/{totStructs:N0} structs · {namedFields:N0}/{totFields:N0} fields · {namedGlobals:N0}/{totGlobals:N0} globals",
@@ -539,7 +540,9 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
                         metrics:
                         [
                             Metric("Structs Recovered", $"{Pct(recStructs, totStructs):0.0}%", $"{recStructs:N0} of {totStructs:N0} discovered structs", Pct(recStructs, totStructs)),
-                            Metric("Struct Fields Named", $"{Pct(namedFields, totFields):0.0}%", $"{namedFields:N0} of {totFields:N0} fields", Pct(namedFields, totFields)),
+                            Metric("Struct Fields Named", $"{Pct(Math.Max(0, namedFields - todoFields), totFields):0.0}%",
+                                todoFields > 0 ? $"{namedFields:N0} of {totFields:N0} fields ({todoFields:N0} TODO)" : $"{namedFields:N0} of {totFields:N0} fields",
+                                Pct(Math.Max(0, namedFields - todoFields), totFields)),
                             Metric("Globals Named", $"{Pct(namedGlobals, totGlobals):0.0}%", $"{namedGlobals:N0} of {totGlobals:N0} discovered globals", Pct(namedGlobals, totGlobals))
                         ]),
                     Step("3", "Clean C", cleanCPct,
@@ -554,15 +557,23 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
                             Metric("Verified Code", $"{verifiedPct:0.0}%", $"{FormatBytes(matchedCode)} / {FormatBytes(totalCode)}", verifiedPct),
                             Metric("Readability Lint", $"{lintFindings:N0}", lintFindings == 0 ? "0 findings" : $"{lintFindings:N0} findings", null, lintFindings == 0 ? "#10B981" : "#F59E0B")
                         ]),
-                    Step("4", "Oracle Verify", verifiedPct, $"{verifiedPct:0.0}%", $"{oracleOverrides:N0} bridged · {shadowMismatches} err",
+                    Step("4", "Oracle Verify",
+                        ComputeStage4OraclePct(verifiedPct, oracleOverrides, shadowCalls, shadowMismatches, isSemantic: true),
+                        $"{ComputeStage4OraclePct(verifiedPct, oracleOverrides, shadowCalls, shadowMismatches, isSemantic: true):0.0}%",
+                        shadowMismatches > 0
+                            ? $"{oracleOverrides:N0} bridged · {shadowMismatches} err"
+                            : (shadowCalls > 0 ? $"{oracleOverrides:N0} bridged · {shadowCalls:N0} runs" : $"{oracleOverrides:N0} bridged · 0 shadow runs"),
                         detailKind: "verify",
-                        summaryHeadline: $"{matchedFuncs:N0} / {studioTotalFuncs:N0} lifted · {oracleOverrides:N0} bridged · {shadowMismatches:N0} mismatches",
+                        summaryHeadline: $"{matchedFuncs:N0} / {studioTotalFuncs:N0} lifted · {oracleOverrides:N0} bridged · {shadowCalls:N0} shadow runs · {shadowMismatches:N0} mismatches",
                         summaryNote: "Semantic C99 differential verification.",
                         metrics:
                         [
                             Metric("Verified Code", $"{verifiedPct:0.0}%", $"{FormatBytes(matchedCode)} / {FormatBytes(totalCode)}", verifiedPct),
                             Metric("Oracle-Bridged Fns", $"{oracleOverrides:N0}", $"{matchedFuncs:N0} functions lifted", null, "#38BDF8"),
-                            Metric("Shadow Mismatches", $"{shadowMismatches:N0}", "0 mismatches required", null, shadowMismatches == 0 ? "#10B981" : "#EF4444")
+                            Metric("Shadow Checks / Err", $"{shadowCalls:N0}",
+                                shadowMismatches > 0 ? $"{shadowMismatches:N0} mismatches" : (shadowCalls > 0 ? "0 mismatches" : "0 runs — run Stage 4 shadow harness (-DVERIFY_SEMANTIC=1)"),
+                                null,
+                                shadowMismatches > 0 ? "#EF4444" : (shadowCalls > 0 ? "#10B981" : "#F59E0B"))
                         ]),
                     BuildStage5DecompReadyStep(root, gameDir, title)
                 ],
@@ -585,7 +596,8 @@ public sealed class Ps1PlatformProvider : ConsoleBoilerplateProvider
                     new() { Label = "Oracle mismatches", Count = (int)shadowMismatches },
                     new() { Label = "Gotos", Count = gotos },
                     new() { Label = "Plain casts", Count = plainCasts },
-                    new() { Label = "Fn-ptr casts", Count = fnPtrCasts }
+                    new() { Label = "Fn-ptr casts", Count = fnPtrCasts },
+                    .. (todoFields > 0 ? new[] { new DebtPill { Label = "TODO struct fields", Count = (int)todoFields } } : Array.Empty<DebtPill>())
                 ],
                 Units = units
             };

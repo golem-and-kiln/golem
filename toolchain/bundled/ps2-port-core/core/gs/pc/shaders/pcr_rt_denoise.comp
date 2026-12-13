@@ -1,0 +1,53 @@
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D u_mul_in;
+layout(set = 0, binding = 1) uniform sampler2D u_add_in;
+layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D u_mul_out;
+layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D u_add_out;
+
+layout(push_constant, std430) uniform Push {
+    ivec2 half_size;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.half_size.x || p.y >= pc.half_size.y) {
+        return;
+    }
+    vec4 center_m = texelFetch(u_mul_in, p, 0);
+    vec4 center_a = texelFetch(u_add_in, p, 0);
+    float z0 = center_m.a;
+    if (!(z0 > 0.0)) {
+        imageStore(u_mul_out, p, vec4(1.0));
+        imageStore(u_add_out, p, vec4(0.0));
+        return;
+    }
+
+    const float g[5] = float[5](0.12, 0.22, 0.32, 0.22, 0.12);
+    float z_scale = max(z0 * 0.035, 1.5);
+    vec3 sum_m = vec3(0.0);
+    vec3 sum_a = vec3(0.0);
+    float w_sum = 0.0;
+
+    for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+            ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), pc.half_size - 1);
+            vec4 m = texelFetch(u_mul_in, q, 0);
+            float z = m.a;
+            if (!(z > 0.0)) {
+                continue;
+            }
+            vec4 a = texelFetch(u_add_in, q, 0);
+            float w = g[dx + 2] * g[dy + 2] * exp(-abs(z - z0) / z_scale);
+            sum_m += m.rgb * w;
+            sum_a += a.rgb * w;
+            w_sum += w;
+        }
+    }
+
+    vec3 out_m = w_sum > 1.0e-5 ? (sum_m / w_sum) : center_m.rgb;
+    vec3 out_a = w_sum > 1.0e-5 ? (sum_a / w_sum) : center_a.rgb;
+    imageStore(u_mul_out, p, vec4(out_m, 1.0));
+    imageStore(u_add_out, p, vec4(out_a, 0.0));
+}

@@ -76,6 +76,7 @@ public partial class MainWindow : Window
     private readonly Queue<Action> _queuedPromptModals = new();
     private WeakReference<Control>? _lastGamepadFocusedControl;
     private Control? _highlightedGamepadControl;
+    private string? _lastFocusedBrowseGameId;
     private bool _gamepadNavActive;
     private DateTime _lastGamepadNavActionUtc = DateTime.MinValue;
     private GamepadNavAction? _lastGamepadNavAction;
@@ -221,6 +222,7 @@ public partial class MainWindow : Window
                 _storage,
                 ValidateIncomingPlayAuth,
                 HandleIncomingDeviceLink);
+            _server.IncomingDownloadPauseGate = new TransferPauseGate();
 
             _discovery = new LanDiscoveryService(BuildAnnouncement, _storage.Settings.DevicePeerId);
 
@@ -247,6 +249,7 @@ public partial class MainWindow : Window
                 RefreshLibrary();
             });
             _server.TransferStatusReceived += update => Dispatcher.UIThread.Post(() => HandleTransferStatusUpdate(update));
+            _server.ReleaseReceived += manifest => Dispatcher.UIThread.Post(() => HandleIncomingReleaseInstalled(manifest));
 
             _discovery.PeersChanged += () => Dispatcher.UIThread.Post(() =>
             {
@@ -1065,6 +1068,18 @@ public partial class MainWindow : Window
 
     private void RenderLibraryCards()
     {
+        bool hadCardFocus = _highlightedGamepadControl is not null && _highlightedGamepadControl.Parent == LibraryCardsWrap;
+        string? prevCardId = hadCardFocus ? (_highlightedGamepadControl?.Tag as string) : null;
+        int prevCardIdx = hadCardFocus && _highlightedGamepadControl is not null
+            ? LibraryCardsWrap.Children.IndexOf(_highlightedGamepadControl)
+            : -1;
+        if (!hadCardFocus && FocusManager?.GetFocusedElement() is Control focusedEl && focusedEl.Parent == LibraryCardsWrap)
+        {
+            hadCardFocus = true;
+            prevCardId = focusedEl.Tag as string;
+            prevCardIdx = LibraryCardsWrap.Children.IndexOf(focusedEl);
+        }
+
         LibraryCardsWrap.Children.Clear();
         string query = (LibrarySearchBox.Text ?? "").Trim();
 
@@ -1084,6 +1099,30 @@ public partial class MainWindow : Window
         }
 
         ApplyCardMetricsToWrap(LibraryCardsWrap);
+
+        bool shouldRestore = _activePage == PageLibrary
+            && LibraryCardsWrap.Children.Count > 0
+            && (hadCardFocus
+                || (_gamepadNavActive
+                    && _lastFocusedBrowseGameId is not null
+                    && !IsAnyPromptOrTransferModalOpen()
+                    && (_highlightedGamepadControl is null || !ReferenceEquals(GetCurrentGamepadFocusedControl(), _highlightedGamepadControl))));
+        if (shouldRestore)
+        {
+            string? targetId = prevCardId ?? _lastFocusedBrowseGameId;
+            Button? restored = !string.IsNullOrWhiteSpace(targetId)
+                ? LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault(b => string.Equals(b.Tag as string, targetId, StringComparison.OrdinalIgnoreCase))
+                : null;
+            if (restored is null && prevCardIdx >= 0)
+            {
+                restored = LibraryCardsWrap.Children[Math.Clamp(prevCardIdx, 0, LibraryCardsWrap.Children.Count - 1)] as Button;
+            }
+            restored ??= LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault();
+            if (restored is not null)
+            {
+                SetGamepadFocus(restored, bringIntoView: false, activateVisual: _gamepadNavActive);
+            }
+        }
     }
 
     private Button BuildLibraryCard(InstalledGameState game)
@@ -2129,7 +2168,7 @@ public partial class MainWindow : Window
                     try
                     {
                         using var directCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                        directCts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                        directCts.CancelAfter(TimeSpan.FromMilliseconds(5000));
                         List<CatalogGameItem> items = await _client.GetBuildCatalogAsync(cand.Host, cand.Port, directCts.Token);
                         return (Cand: cand, Items: (List<CatalogGameItem>?)items, Unauthorized: false, Err: (string?)null);
                     }
@@ -2619,6 +2658,50 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string StripPlatformPrefix(string? id)
+    {
+        string trimmed = (id ?? "").Trim();
+        foreach (string prefix in new[] { "n64-", "ps1-", "ps2-", "pc-" })
+        {
+            if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && trimmed.Length > prefix.Length)
+            {
+                return trimmed[prefix.Length..];
+            }
+        }
+        return trimmed;
+    }
+
+    private void HandleIncomingReleaseInstalled(ReleaseManifest manifest)
+    {
+        if (_shuttingDown) return;
+        string? reqId = _activeReverseRequestId;
+        string? activeGameId = _activeDownloadGameId;
+        if (string.IsNullOrWhiteSpace(reqId) || string.IsNullOrWhiteSpace(activeGameId))
+        {
+            return;
+        }
+
+        string incomingClean = StripPlatformPrefix(manifest.GameId);
+        string activeClean = StripPlatformPrefix(activeGameId);
+        if (!string.Equals(manifest.GameId, activeGameId, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(incomingClean, activeClean, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (_pendingTransferWaiters.TryRemove(reqId, out var tcs))
+        {
+            tcs.TrySetResult(new HandheldTransferStatusUpdate
+            {
+                RequestId = reqId,
+                GameId = manifest.GameId,
+                Phase = "completed",
+                Message = $"Installed {manifest.GameTitle} {manifest.Version}".Trim(),
+                Percentage = 100.0
+            });
+        }
+    }
+
     private async Task FetchMissingArtworkAsync((string Host, int Port, string Label) target, List<CatalogGameItem> itemsSnapshot)
     {
         try
@@ -2690,6 +2773,18 @@ public partial class MainWindow : Window
 
     private void RenderDownloadsCards()
     {
+        bool hadCardFocus = _highlightedGamepadControl is not null && _highlightedGamepadControl.Parent == DownloadsCardsWrap;
+        string? prevCardId = hadCardFocus ? (_highlightedGamepadControl?.Tag as string) : null;
+        int prevCardIdx = hadCardFocus && _highlightedGamepadControl is not null
+            ? DownloadsCardsWrap.Children.IndexOf(_highlightedGamepadControl)
+            : -1;
+        if (!hadCardFocus && FocusManager?.GetFocusedElement() is Control focusedEl && focusedEl.Parent == DownloadsCardsWrap)
+        {
+            hadCardFocus = true;
+            prevCardId = focusedEl.Tag as string;
+            prevCardIdx = DownloadsCardsWrap.Children.IndexOf(focusedEl);
+        }
+
         DownloadsCardsWrap.Children.Clear();
         UpdateUpdateAllButtonUi();
         string query = (LibrarySearchBox.Text ?? "").Trim();
@@ -2894,6 +2989,30 @@ public partial class MainWindow : Window
         }
 
         ApplyCardMetricsToWrap(DownloadsCardsWrap);
+
+        bool shouldRestore = _activePage == PageCatalog
+            && DownloadsCardsWrap.Children.Count > 0
+            && (hadCardFocus
+                || (_gamepadNavActive
+                    && _lastFocusedBrowseGameId is not null
+                    && !IsAnyPromptOrTransferModalOpen()
+                    && (_highlightedGamepadControl is null || !ReferenceEquals(GetCurrentGamepadFocusedControl(), _highlightedGamepadControl))));
+        if (shouldRestore)
+        {
+            string? targetId = prevCardId ?? _lastFocusedBrowseGameId;
+            Button? restored = !string.IsNullOrWhiteSpace(targetId)
+                ? DownloadsCardsWrap.Children.OfType<Button>().FirstOrDefault(b => string.Equals(b.Tag as string, targetId, StringComparison.OrdinalIgnoreCase))
+                : null;
+            if (restored is null && prevCardIdx >= 0)
+            {
+                restored = DownloadsCardsWrap.Children[Math.Clamp(prevCardIdx, 0, DownloadsCardsWrap.Children.Count - 1)] as Button;
+            }
+            restored ??= DownloadsCardsWrap.Children.OfType<Button>().FirstOrDefault();
+            if (restored is not null)
+            {
+                SetGamepadFocus(restored, bringIntoView: false, activateVisual: _gamepadNavActive);
+            }
+        }
     }
 
     private bool IsGameInstalledOnDisk(string gameId)
@@ -3006,7 +3125,8 @@ public partial class MainWindow : Window
         CatalogGameItem item,
         bool showCompletionPopup = true,
         int stepIndex = 1,
-        int totalSteps = 1)
+        int totalSteps = 1,
+        bool showProgressOverlay = true)
     {
         if (_downloading)
         {
@@ -3026,7 +3146,7 @@ public partial class MainWindow : Window
             TransferProgressBar.IsVisible = true;
             TransferProgressBar.Value = 0;
             string ghVer = PortVersionService.FormatDisplay(item.PortVersion);
-            if (showCompletionPopup)
+            if (showProgressOverlay)
             {
                 ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Fetching {ghVer} from {item.GitHubRepoFullName}...", 0, showDownloadControls: true);
             }
@@ -3075,9 +3195,12 @@ public partial class MainWindow : Window
                 RefreshLibrary();
                 RenderDownloadsCards();
                 RefreshDetailPageAfterInstall(item.GameId);
-                if (showCompletionPopup)
+                if (showProgressOverlay)
                 {
                     HideProgressOverlay();
+                }
+                if (showCompletionPopup)
+                {
                     ShowUpdateCompletePopup("Download Complete", $"• {item.DisplayTitle}: installed {ghVer} from GitHub");
                 }
                 return true;
@@ -3087,9 +3210,13 @@ public partial class MainWindow : Window
                 CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, dlFile);
                 _lastDownloadError = "Cancelled by user.";
                 SetStatus($"Download cancelled for {item.DisplayTitle}.");
-                if (showCompletionPopup)
+                if (showProgressOverlay)
                 {
                     HideProgressOverlay();
+                }
+                if (showCompletionPopup || showProgressOverlay)
+                {
+                    ShowCancelledPopup("Download Cancelled", $"• {item.DisplayTitle}: download cancelled (existing files and saves preserved).");
                 }
                 return false;
             }
@@ -3098,9 +3225,12 @@ public partial class MainWindow : Window
                 CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, dlFile);
                 _lastDownloadError = ex.Message;
                 SetStatus($"GitHub download failed: {ex.Message}");
-                if (showCompletionPopup)
+                if (showProgressOverlay)
                 {
                     HideProgressOverlay();
+                }
+                if (showCompletionPopup || showProgressOverlay)
+                {
                     ShowPopupModal("DOWNLOAD FAILED", "Download Failed", ex.Message, isError: true);
                 }
                 return false;
@@ -3115,7 +3245,7 @@ public partial class MainWindow : Window
         }
 
         (string Host, int Port)? target = ResolveBuildTarget();
-        bool canUseReversePush = _catalogViaReversePush && HasActiveDevPcConnection;
+        bool canUseReversePush = HasActiveDevPcConnection;
         if (target is null && !canUseReversePush)
         {
             string msg = isGitHubItem
@@ -3125,7 +3255,7 @@ public partial class MainWindow : Window
             SetStatus(msg);
             if (showCompletionPopup && isGitHubItem)
             {
-                ShowUpdateCompletePopup("Release Not Uploaded Yet", msg);
+                ShowPopupModal("NOT RELEASED YET", "Release Not Uploaded Yet", msg, PopupModalTone.Neutral);
             }
             return false;
         }
@@ -3139,7 +3269,7 @@ public partial class MainWindow : Window
         double stepSpanPct = 100.0 / safeSteps;
         double ToOverallPct(double localPct) => stepStartPct + (Math.Clamp(localPct, 0.0, 100.0) / 100.0) * stepSpanPct;
 
-        if (showCompletionPopup)
+        if (showProgressOverlay)
         {
             ShowProgressOverlay($"Downloading {item.DisplayTitle}", $"Preparing {PortVersionService.FormatDisplay(item.PortVersion)}...", 0, showDownloadControls: true);
         }
@@ -3155,11 +3285,12 @@ public partial class MainWindow : Window
 
         try
         {
-            if (_catalogViaReversePush || target is null)
+            if (target is null)
             {
                 return await RequestReverseInstallAsync(
                     item,
                     showCompletionPopup,
+                    showProgressOverlay,
                     ToOverallPct,
                     wasAlreadyInstalled,
                     preExistingRomPath,
@@ -3170,7 +3301,7 @@ public partial class MainWindow : Window
             try
             {
                 using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(dlTimeoutCts.Token);
-                probeCts.CancelAfter(TimeSpan.FromMilliseconds(2500));
+                probeCts.CancelAfter(TimeSpan.FromMilliseconds(2000));
                 PeerAnnouncement? probe = await _client.ProbePeerAsync(target.Value.Host, target.Value.Port, probeCts.Token);
                 directReachable = probe is not null;
             }
@@ -3185,10 +3316,10 @@ public partial class MainWindow : Window
 
             if (!directReachable)
             {
-                _catalogViaReversePush = true;
                 return await RequestReverseInstallAsync(
                     item,
                     showCompletionPopup,
+                    showProgressOverlay,
                     ToOverallPct,
                     wasAlreadyInstalled,
                     preExistingRomPath,
@@ -3252,7 +3383,9 @@ public partial class MainWindow : Window
                 await using var rcStream = File.OpenRead(tmpZip);
                 await _storage.ReceiveReleaseZipAsync(rcStream, dlTimeoutCts.Token, transferPauseGate);
             }
-            catch (InvalidDataException) when (baseIndex is not null && !_activeDownloadUserCancelled)
+            catch (Exception applyEx) when (baseIndex is not null
+                && !_activeDownloadUserCancelled
+                && applyEx is InvalidDataException or IOException or FileNotFoundException or DirectoryNotFoundException)
             {
                 try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
                 dlVerb = "Downloading full";
@@ -3277,9 +3410,12 @@ public partial class MainWindow : Window
             RenderDownloadsCards();
             RefreshDetailPageAfterInstall(item.GameId);
 
-            if (showCompletionPopup)
+            if (showProgressOverlay)
             {
                 HideProgressOverlay();
+            }
+            if (showCompletionPopup)
+            {
                 ShowUpdateCompletePopup("Update Complete", $"• {item.DisplayTitle}: installed {verDisp}");
             }
             return true;
@@ -3291,12 +3427,16 @@ public partial class MainWindow : Window
                 CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
                 _lastDownloadError = "Cancelled by user.";
                 SetStatus($"Download cancelled for {item.DisplayTitle}.");
-                if (showCompletionPopup) HideProgressOverlay();
+                if (showProgressOverlay) HideProgressOverlay();
+                if (showCompletionPopup || showProgressOverlay)
+                {
+                    ShowCancelledPopup("Download Cancelled", $"• {item.DisplayTitle}: download cancelled (existing files and saves preserved).");
+                }
                 return false;
             }
 
             bool unlinked = IsUnauthorizedException(ex);
-            if (!unlinked && target is not null && !_catalogViaReversePush)
+            if (!unlinked && target is not null)
             {
                 unlinked = await CheckPeerUnlinkedAsync(target.Value.Host, target.Value.Port);
             }
@@ -3305,22 +3445,22 @@ public partial class MainWindow : Window
                 CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
                 _lastDownloadError = "Download severed: this device was unlinked from Golem Build.";
                 SetStatus(_lastDownloadError);
-                if (showCompletionPopup)
+                if (showProgressOverlay) HideProgressOverlay();
+                if (showCompletionPopup || showProgressOverlay)
                 {
-                    HideProgressOverlay();
                     ShowPopupModal("DISCONNECTED", "Device Unlinked", _lastDownloadError, isError: true);
                 }
                 return false;
             }
 
-            if (!_catalogViaReversePush)
+            if (canUseReversePush)
             {
                 try
                 {
-                    _catalogViaReversePush = true;
                     return await RequestReverseInstallAsync(
                         item,
                         showCompletionPopup,
+                        showProgressOverlay,
                         ToOverallPct,
                         wasAlreadyInstalled,
                         preExistingRomPath,
@@ -3331,7 +3471,11 @@ public partial class MainWindow : Window
                     CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
                     _lastDownloadError = "Cancelled by user.";
                     SetStatus($"Download cancelled for {item.DisplayTitle}.");
-                    if (showCompletionPopup) HideProgressOverlay();
+                    if (showProgressOverlay) HideProgressOverlay();
+                    if (showCompletionPopup || showProgressOverlay)
+                    {
+                        ShowCancelledPopup("Download Cancelled", $"• {item.DisplayTitle}: download cancelled (existing files and saves preserved).");
+                    }
                     return false;
                 }
                 catch (Exception revEx)
@@ -3339,9 +3483,9 @@ public partial class MainWindow : Window
                     CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
                     _lastDownloadError = revEx.Message;
                     SetStatus($"Download failed: {revEx.Message}");
-                    if (showCompletionPopup)
+                    if (showProgressOverlay) HideProgressOverlay();
+                    if (showCompletionPopup || showProgressOverlay)
                     {
-                        HideProgressOverlay();
                         ShowPopupModal("DOWNLOAD FAILED", "Download Failed", revEx.Message, isError: true);
                     }
                     return false;
@@ -3350,9 +3494,9 @@ public partial class MainWindow : Window
             CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
             _lastDownloadError = ex.Message;
             SetStatus($"Download failed: {ex.Message}");
-            if (showCompletionPopup)
+            if (showProgressOverlay) HideProgressOverlay();
+            if (showCompletionPopup || showProgressOverlay)
             {
-                HideProgressOverlay();
                 ShowPopupModal("DOWNLOAD FAILED", "Download Failed", ex.Message, isError: true);
             }
             return false;
@@ -3362,9 +3506,9 @@ public partial class MainWindow : Window
             CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath, tmpZip, dlRomPath);
             _lastDownloadError = ex.Message;
             SetStatus($"Download failed: {ex.Message}");
-            if (showCompletionPopup)
+            if (showProgressOverlay) HideProgressOverlay();
+            if (showCompletionPopup || showProgressOverlay)
             {
-                HideProgressOverlay();
                 ShowPopupModal("DOWNLOAD FAILED", "Download Failed", ex.Message, isError: true);
             }
             return false;
@@ -3382,6 +3526,7 @@ public partial class MainWindow : Window
     private async Task<bool> RequestReverseInstallAsync(
         CatalogGameItem item,
         bool showCompletionPopup,
+        bool showProgressOverlay,
         Func<double, double> toOverallPct,
         bool wasAlreadyInstalled,
         string? preExistingRomPath,
@@ -3405,6 +3550,11 @@ public partial class MainWindow : Window
             initialAckTimeout: TimeSpan.FromSeconds(25),
             ct: ct);
 
+        if (_activeDownloadUserCancelled)
+        {
+            throw new OperationCanceledException();
+        }
+
         if (!string.Equals(result.Phase, "completed", StringComparison.OrdinalIgnoreCase))
         {
             CleanupCancelledDownloadArtifacts(item, wasAlreadyInstalled, preExistingRomPath);
@@ -3422,9 +3572,12 @@ public partial class MainWindow : Window
         RenderDownloadsCards();
         RefreshDetailPageAfterInstall(item.GameId);
 
-        if (showCompletionPopup)
+        if (showProgressOverlay)
         {
             HideProgressOverlay();
+        }
+        if (showCompletionPopup)
+        {
             ShowUpdateCompletePopup("Update Complete", $"• {item.DisplayTitle}: installed {verDisp}");
         }
         return true;
@@ -6327,7 +6480,7 @@ public partial class MainWindow : Window
             _pendingPlayUpdatePrompt = null;
             if (pending is not null)
             {
-                bool ok = await DownloadCatalogItemAsync(pending.Value.Catalog, showCompletionPopup: false);
+                bool ok = await DownloadCatalogItemAsync(pending.Value.Catalog, showCompletionPopup: false, showProgressOverlay: true);
                 HideProgressOverlay();
                 InstalledGameState? refreshed = _games.FirstOrDefault(g => string.Equals(g.GameId, pending.Value.Game.GameId, StringComparison.OrdinalIgnoreCase)) ?? _selectedGame ?? pending.Value.Game;
                 _selectedGame = refreshed;
@@ -7168,7 +7321,7 @@ public partial class MainWindow : Window
                 UpdateProgressTitleText.Text = $"Updating {game.GameTitle} ({capturedStep} of {totalSteps})";
                 UpdateProgressOverlayState($"Downloading {PortVersionService.FormatDisplay(cat.PortVersion)}...", ((capturedStep - 1) * 100.0) / totalSteps);
 
-                bool ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps);
+                bool ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps, showProgressOverlay: false);
                 if (!ok && !_cancelBatchUpdates && isStartupAuto && !_shuttingDown)
                 {
                     UpdateProgressOverlayState($"Retrying {game.GameTitle}...", ((capturedStep - 1) * 100.0) / totalSteps);
@@ -7179,7 +7332,7 @@ public partial class MainWindow : Window
                     await Task.Delay(1500);
                     if (!_shuttingDown && !_cancelBatchUpdates)
                     {
-                        ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps);
+                        ok = await DownloadCatalogItemAsync(cat, showCompletionPopup: false, capturedStep, totalSteps, showProgressOverlay: false);
                     }
                 }
                 if (ok)
@@ -7204,7 +7357,7 @@ public partial class MainWindow : Window
                 UpdateUpdateAllButtonUi();
                 var cancelLines = completed.Select(x => $"• {x}").ToList();
                 cancelLines.Add("• Update cancelled (existing installed games and saves preserved).");
-                ShowUpdateCompletePopup("Update Cancelled", string.Join("\n", cancelLines));
+                ShowCancelledPopup("Update Cancelled", string.Join("\n", cancelLines));
                 SetStatus("Game update cancelled.");
                 return;
             }
@@ -7227,13 +7380,14 @@ public partial class MainWindow : Window
             {
                 title = failed.Count > 1 ? "Game Updates Failed" : "Game Update Failed";
                 SetStatus(failed[0]);
+                ShowPopupModal("UPDATE FAILED", title, string.Join("\n", lines), PopupModalTone.Error);
             }
             else
             {
                 title = lines.Count > 1 ? "Game Updates Complete" : "Game Update Complete";
                 SetStatus($"{completed.Count} game/save update(s) completed.");
+                ShowUpdateCompletePopup(title, string.Join("\n", lines));
             }
-            ShowUpdateCompletePopup(title, string.Join("\n", lines));
             RefreshLibrary();
         }
         catch (Exception ex)
@@ -7288,20 +7442,58 @@ public partial class MainWindow : Window
         UpdateProgressOverlay.IsVisible = false;
     }
 
+    private enum PopupModalTone
+    {
+        Success,
+        Neutral,
+        Error
+    }
+
     private void ShowUpdateCompletePopup(string title, string summary)
-        => ShowPopupModal("COMPLETE", title, summary, isError: false);
+        => ShowPopupModal("COMPLETE", title, summary, PopupModalTone.Success);
 
     private void ShowNoUpdatesPopup(string title, string summary)
-        => ShowPopupModal("UP TO DATE", title, summary, isError: false);
+        => ShowPopupModal("UP TO DATE", title, summary, PopupModalTone.Success);
+
+    private void ShowCancelledPopup(string title, string summary)
+        => ShowPopupModal("CANCELLED", title, summary, PopupModalTone.Neutral);
 
     private void ShowPopupModal(string badge, string title, string summary, bool isError)
+        => ShowPopupModal(badge, title, summary, isError ? PopupModalTone.Error : PopupModalTone.Success);
+
+    private void ShowPopupModal(string badge, string title, string summary, PopupModalTone tone)
     {
-        UpdateCompleteBox.BorderBrush = Brush.Parse(isError ? "#EF4444" : "#10B981");
-        UpdateCompletePill.Background = Brush.Parse(isError ? "#B91C1C" : "#059669");
+        string borderHex = tone switch
+        {
+            PopupModalTone.Error => "#EF4444",
+            PopupModalTone.Neutral => "#3B82F6",
+            _ => "#10B981"
+        };
+        string pillBgHex = tone switch
+        {
+            PopupModalTone.Error => "#B91C1C",
+            PopupModalTone.Neutral => "#1D4ED8",
+            _ => "#059669"
+        };
+        string badgeFgHex = tone switch
+        {
+            PopupModalTone.Error => "#FEE2E2",
+            PopupModalTone.Neutral => "#EFF6FF",
+            _ => "#ECFDF5"
+        };
+        string okBgHex = tone switch
+        {
+            PopupModalTone.Error => "#DC2626",
+            PopupModalTone.Neutral => "#2563EB",
+            _ => "#059669"
+        };
+
+        UpdateCompleteBox.BorderBrush = Brush.Parse(borderHex);
+        UpdateCompletePill.Background = Brush.Parse(pillBgHex);
         UpdateCompleteBadgeText.Text = badge;
-        UpdateCompleteBadgeText.Foreground = Brush.Parse(isError ? "#FEE2E2" : "#ECFDF5");
-        UpdateCompleteOkBtn.Background = Brush.Parse(isError ? "#DC2626" : "#059669");
-        UpdateCompleteOkBtn.BorderBrush = Brush.Parse(isError ? "#EF4444" : "#10B981");
+        UpdateCompleteBadgeText.Foreground = Brush.Parse(badgeFgHex);
+        UpdateCompleteOkBtn.Background = Brush.Parse(okBgHex);
+        UpdateCompleteOkBtn.BorderBrush = Brush.Parse(borderHex);
         UpdateCompleteTitleText.Text = title;
         UpdateCompleteSummaryText.Text = summary;
         UpdateCompleteOverlay.IsVisible = true;
@@ -7553,7 +7745,24 @@ public partial class MainWindow : Window
         _highlightedGamepadControl = c;
         c.Classes.Set("gpSelected", true);
         _lastGamepadFocusedControl = new WeakReference<Control>(c);
-        c.Focus(NavigationMethod.Directional);
+        if ((c.Parent == LibraryCardsWrap || c.Parent == DownloadsCardsWrap)
+            && c.Tag is string cardGid
+            && !string.IsNullOrWhiteSpace(cardGid))
+        {
+            _lastFocusedBrowseGameId = cardGid;
+        }
+        if (c is TextBox)
+        {
+            // Keep TextBox visually highlighted without opening OSK or trapping directional keys until Confirm (A) is pressed
+            if (FocusManager?.GetFocusedElement() is Control focusedCtrl && focusedCtrl is not Window)
+            {
+                Focus(NavigationMethod.Directional);
+            }
+        }
+        else
+        {
+            c.Focus(NavigationMethod.Directional);
+        }
         if (bringIntoView)
         {
             c.BringIntoView();
@@ -7855,10 +8064,16 @@ public partial class MainWindow : Window
         Control? current = GetCurrentGamepadFocusedControl(focusables);
         if (current is null)
         {
-            Control? initial = focusables.FirstOrDefault(IsControlVisibleInScrollViewport) ?? GetDefaultGamepadFocusControl();
-            if (initial is null || !focusables.Contains(initial))
+            Control? initial = GetDefaultGamepadFocusControl();
+            if (initial is null || !focusables.Contains(initial) || initial is TextBox)
             {
-                initial = focusables[0];
+                IEnumerable<Control> pool = IsBrowsePage(_activePage)
+                    ? focusables.Where(c => IsControlVisibleInScrollViewport(c) && !IsControlInsideBrowseToolbar(c) && c is not TextBox)
+                    : Enumerable.Empty<Control>();
+                initial = pool.FirstOrDefault()
+                    ?? focusables.FirstOrDefault(c => IsControlVisibleInScrollViewport(c) && c is not TextBox)
+                    ?? focusables.FirstOrDefault(c => c is not TextBox)
+                    ?? focusables[0];
             }
             SetGamepadFocus(initial, bringIntoView: true);
             return;
@@ -7867,10 +8082,15 @@ public partial class MainWindow : Window
         if (GetActiveGamepadFocusRoot() is null && !IsControlVisibleInScrollViewport(current))
         {
             IEnumerable<Control> visiblePool = focusables.Where(IsControlVisibleInScrollViewport);
-            if (BrowseScrollViewer is not null && BrowseScrollViewer.Offset.Y > 8.0 && IsBrowsePage(_activePage))
+            if (IsBrowsePage(_activePage) && !IsControlInsideBrowseToolbar(current))
             {
-                var visibleNonToolbar = visiblePool.Where(c => !IsControlInsideBrowseToolbar(c)).ToList();
+                var visibleNonToolbar = visiblePool.Where(c => !IsControlInsideBrowseToolbar(c) && c is not TextBox).ToList();
                 if (visibleNonToolbar.Count > 0) visiblePool = visibleNonToolbar;
+            }
+            else
+            {
+                var visibleNonTextBox = visiblePool.Where(c => c is not TextBox).ToList();
+                if (visibleNonTextBox.Count > 0) visiblePool = visibleNonTextBox;
             }
             Control? inView = (dir == GamepadNavAction.Up ? visiblePool.LastOrDefault() : visiblePool.FirstOrDefault()) ?? current;
             SetGamepadFocus(inView, bringIntoView: true);
@@ -7942,7 +8162,11 @@ public partial class MainWindow : Window
             }
         }
 
-        if (GetActiveGamepadFocusRoot() is null && IsBrowsePage(_activePage) && dir == GamepadNavAction.Up && !inBrowseToolbar)
+        if (GetActiveGamepadFocusRoot() is null && isBrowseCard && dir == GamepadNavAction.Down)
+        {
+            best = FindBestCandidate(focusables.Where(c => !IsControlInsideBrowseToolbar(c)), requireSameRowBand: false);
+        }
+        else if (GetActiveGamepadFocusRoot() is null && IsBrowsePage(_activePage) && dir == GamepadNavAction.Up && !inBrowseToolbar)
         {
             best = FindBestCandidate(focusables.Where(c => !IsControlInsideBrowseToolbar(c)), requireSameRowBand: false);
             if (best is null && BrowseScrollViewer is not null && BrowseScrollViewer.Offset.Y > 8.0)
@@ -7953,7 +8177,11 @@ public partial class MainWindow : Window
             }
         }
 
-        if (best is null && dir is GamepadNavAction.Left or GamepadNavAction.Right)
+        if (best is null && isBrowseCard && dir == GamepadNavAction.Down)
+        {
+            // Pressing Down from a browse card never falls back to toolbar controls
+        }
+        else if (best is null && dir is GamepadNavAction.Left or GamepadNavAction.Right)
         {
             best = FindBestCandidate(focusables, requireSameRowBand: true)
                 ?? FindBestCandidate(focusables, requireSameRowBand: false);
@@ -9179,14 +9407,73 @@ public partial class MainWindow : Window
                 SwitchPage(PageLibrary);
                 BrowseScrollViewer.Offset = Vector.Zero;
                 UpdateLayout();
+                Button? firstFocusCard = LibraryCardsWrap.Children.OfType<Button>().FirstOrDefault();
+                Assert(firstFocusCard is not null && firstFocusCard.Tag is string, "Library must have cards for focus survival test");
+                string focusedTag = (string)firstFocusCard!.Tag!;
+                SetGamepadFocus(firstFocusCard, bringIntoView: false);
+                RenderLibraryCards();
+                UpdateLayout();
+                Assert(_highlightedGamepadControl is Button rebuiltCard
+                    && rebuiltCard.Parent == LibraryCardsWrap
+                    && Equals(rebuiltCard.Tag, focusedTag),
+                    "Background RenderLibraryCards() must preserve focus on matching card instead of detaching/snapping to SearchBox");
+                HandleGamepadAction(GamepadNavAction.Right);
+                HandleGamepadAction(GamepadNavAction.Down);
+                Assert(_highlightedGamepadControl != LibrarySearchBox,
+                    "Moving across Library cards must never auto-snap onto LibrarySearchBox");
+
                 Button? lastRowCard = LibraryCardsWrap.Children.OfType<Button>().LastOrDefault();
                 Assert(lastRowCard is not null, "Library must have rightmost card for same-row lock test");
                 SetGamepadFocus(lastRowCard!, bringIntoView: false);
                 HandleGamepadAction(GamepadNavAction.Right);
                 Assert(ReferenceEquals(_highlightedGamepadControl, lastRowCard),
                     "Pressing Right at the end of a Browse card row must stay on the edge card (must not jump to toolbar)");
+
+                ShowCancelledPopup("Update Cancelled", "• Update cancelled (existing files preserved).");
+                Assert(UpdateCompleteOverlay.IsVisible
+                    && UpdateCompleteBadgeText.Text == "CANCELLED"
+                    && UpdateCompleteBox.BorderBrush is ISolidColorBrush cancelBr
+                    && cancelBr.Color == Color.Parse("#3B82F6"),
+                    $"Cancelled popup must show CANCELLED badge with blue (#3B82F6) border, got badge='{UpdateCompleteBadgeText.Text}', border={UpdateCompleteBox.BorderBrush}");
+                OnUpdateCompleteOkClicked(this, new RoutedEventArgs());
+
                 ClearGamepadVisualHighlight();
                 Console.WriteLine("[self-test] Gamepad dedup, dominant-axis/snapback stick filter, R-stick curve, & same-row edge lock (OK)");
+
+                // 13. Proton launcher environment isolation & LD_PRELOAD overlay stripping
+                string cleanedPreload = GameLauncherService.FilterLdPreloadForProton("/home/deck/.local/share/Steam/steamrt32/gameoverlayrenderer.so:/usr/lib/libfoo.so");
+                Assert(cleanedPreload == "/usr/lib/libfoo.so", $"Expected 32-bit gameoverlayrenderer.so stripped from LD_PRELOAD, got '{cleanedPreload}'");
+                var pEnv = new Dictionary<string, string?>(StringComparer.Ordinal)
+                {
+                    ["LD_PRELOAD"] = "/home/deck/.local/share/Steam/steamrt32/gameoverlayrenderer.so",
+                    ["AVALONIA_GLOBAL_SCALE_FACTOR"] = "1.875",
+                    ["PRESSURE_VESSEL_APP_ID"] = "2787362241",
+                    ["SRT_LAUNCHER_SERVICE_ALR_FD"] = "42"
+                };
+                GameLauncherService.ConfigureProtonEnvironment(
+                    pEnv,
+                    _storage.RootDir,
+                    _storage.RootDir,
+                    "/home/deck/GolemPlay/proton/GE-Proton11-18-x86_64/proton",
+                    "/home/deck/.steam/steam/steamapps/common/SteamLinuxRuntime_sniper/_v2-entry-point",
+                    Path.Combine(_storage.RootDir, "pfx"),
+                    "/home/deck/.local/share/Steam",
+                    "2787362241",
+                    null,
+                    null,
+                    "",
+                    _storage.RootDir,
+                    _storage.RootDir,
+                    Path.Combine(_storage.RootDir, "logs"),
+                    developerMode: true);
+                Assert(!pEnv.ContainsKey("LD_PRELOAD") && !pEnv.ContainsKey("AVALONIA_GLOBAL_SCALE_FACTOR") && !pEnv.ContainsKey("PRESSURE_VESSEL_APP_ID") && !pEnv.ContainsKey("SRT_LAUNCHER_SERVICE_ALR_FD"),
+                    "ConfigureProtonEnvironment must strip overlay LD_PRELOAD, Avalonia scale & inherited pressure-vessel vars");
+                Assert(pEnv["STEAM_COMPAT_INSTALL_PATH"] == _storage.RootDir
+                    && (pEnv["STEAM_COMPAT_TOOL_PATHS"]?.Contains("GE-Proton11-18-x86_64", StringComparison.Ordinal) ?? false)
+                    && pEnv["PROTON_LOG"] == "0"
+                    && pEnv.ContainsKey("STEAM_COMPAT_MOUNTS"),
+                    "ConfigureProtonEnvironment must populate STEAM_COMPAT_INSTALL_PATH, TOOL_PATHS, MOUNTS, and stream stdout via PROTON_LOG=0");
+                Console.WriteLine("[self-test] Proton Sniper environment isolation & LD_PRELOAD filtering (OK)");
             }
             finally
             {

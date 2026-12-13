@@ -121,6 +121,7 @@ public partial class PortWorkspaceView : UserControl
     public string PortBadgeText => PortPctBadgeText?.Text ?? "";
     public bool IsPcInGameControlsVisible => PcInGameControlsPanel?.IsVisible ?? false;
     public bool CanLaunchPort => LaunchPortBtn?.IsEnabled ?? false;
+    public bool IsVerifyPortButtonVisible => VerifyPortBtn?.IsVisible == true;
     public bool IsSendSavesButtonVisible => SendSavesToHandheldBtn?.IsVisible == true;
     public bool IsMainTabsVisible => MainTabs?.IsVisible ?? false;
     public bool AreConsolePortTabsVisible => GeneralTabItem?.IsVisible == true && MainTabs?.IsVisible == true;
@@ -221,6 +222,7 @@ public partial class PortWorkspaceView : UserControl
         if (GameSettingsTabItem is not null) GameSettingsTabItem.IsVisible = visible;
         if (WiringTabItem is not null) WiringTabItem.IsVisible = visible;
         if (LogTabItem is not null) LogTabItem.IsVisible = visible;
+        if (VerifyPortBtn is not null) VerifyPortBtn.IsVisible = visible;
         if (SendSavesToHandheldBtn is not null) SendSavesToHandheldBtn.IsVisible = visible;
     }
 
@@ -232,6 +234,7 @@ public partial class PortWorkspaceView : UserControl
         _savedBadgeClearTimer.Stop();
         AutoSaveStatusText.Text = "";
         if (PortHeaderBorder is not null) PortHeaderBorder.IsVisible = true;
+        if (VerifyPortBanner is not null) VerifyPortBanner.IsVisible = false;
 
         _snapshot = snapshot;
         if (snapshot is null)
@@ -248,10 +251,16 @@ public partial class PortWorkspaceView : UserControl
             WiringSummaryValue.Text = "Select a game from the top selector";
             WiringRowsPanel.Children.Clear();
             LaunchPortBtn.IsEnabled = false;
+            if (VerifyPortBtn is not null)
+            {
+                VerifyPortBtn.IsEnabled = false;
+                VerifyPortBtn.Opacity = 0.45;
+            }
             HybridPrepBanner.IsVisible = false;
             if (PortVersionBadgeBorder is not null) PortVersionBadgeBorder.IsVisible = false;
             PopulatePortLog();
             if (PcDeployPanel is not null) PcDeployPanel.IsVisible = false;
+            if (VerifyPortBanner is not null) VerifyPortBanner.IsVisible = false;
             if (BannersPanel is not null) BannersPanel.IsVisible = false;
             SetConsoleTabsVisible(true);
             if (ModsTabItem is not null) ModsTabItem.IsVisible = true;
@@ -278,6 +287,11 @@ public partial class PortWorkspaceView : UserControl
 
         bool isPc = string.Equals(snapshot.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase);
         SetConsoleTabsVisible(!isPc);
+        if (VerifyPortBtn is not null)
+        {
+            VerifyPortBtn.IsEnabled = !isPc && !string.IsNullOrEmpty(_report.PortDir) && Directory.Exists(_report.PortDir);
+            VerifyPortBtn.Opacity = VerifyPortBtn.IsEnabled ? 1.0 : 0.45;
+        }
         if (ModsTabItem is not null) ModsTabItem.IsVisible = true;
         if (MainTabs is not null)
         {
@@ -2261,6 +2275,133 @@ public partial class PortWorkspaceView : UserControl
         }
     }
 
+    private void OnDismissVerifyPortBannerClicked(object? sender, RoutedEventArgs e)
+    {
+        if (VerifyPortBanner is not null) VerifyPortBanner.IsVisible = false;
+        if (BannersPanel is not null)
+        {
+            BannersPanel.IsVisible = (PcDeployPanel?.IsVisible == true)
+                || (HybridPrepBanner?.IsVisible == true);
+        }
+    }
+
+    private async void OnVerifyPortClicked(object? sender, RoutedEventArgs e)
+    {
+        string? portDir = _report.PortDir;
+        if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir))
+        {
+            ShowActionFeedback("No PC port folder to verify");
+            return;
+        }
+
+        string golemRoot = ToolchainManagerService.ResolveGolemRoot();
+        string scriptPath = Path.Combine(golemRoot, "tools", "verify_port.ps1");
+        if (!File.Exists(scriptPath))
+        {
+            ShowActionFeedback("verify_port.ps1 not found");
+            return;
+        }
+
+        if (VerifyPortBtn is not null)
+        {
+            VerifyPortBtn.IsEnabled = false;
+            VerifyPortBtn.Content = "Verifying...";
+        }
+        ShowActionFeedback("Verifying port...");
+
+        try
+        {
+            (int exitCode, string stdout, string stderr) = await Task.Run(() =>
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -PortDir \"{portDir}\" -Json",
+                    WorkingDirectory = golemRoot,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using Process proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start powershell.exe");
+                string outTxt = proc.StandardOutput.ReadToEnd();
+                string errTxt = proc.StandardError.ReadToEnd();
+                if (!proc.WaitForExit(90_000))
+                {
+                    try { proc.Kill(); } catch { }
+                    return (-1, outTxt, "Verification timed out after 90s.");
+                }
+                return (proc.ExitCode, outTxt, errTxt);
+            });
+
+            string status = exitCode == 0 ? "PASS" : "FAIL";
+            string headline = $"PORT HEALTH CHECK — {status}";
+            var detailLines = new List<string>();
+
+            try
+            {
+                using var doc = JsonDocument.Parse(stdout);
+                JsonElement root = doc.RootElement;
+                if (root.TryGetProperty("status", out var stEl) && stEl.ValueKind == JsonValueKind.String)
+                {
+                    status = stEl.GetString() ?? status;
+                }
+                string summary = root.TryGetProperty("summary", out var smEl) && smEl.ValueKind == JsonValueKind.String
+                    ? (smEl.GetString() ?? status)
+                    : status;
+                headline = $"PORT HEALTH CHECK — {summary}";
+                if (root.TryGetProperty("checks", out var chkArr) && chkArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement chk in chkArr.EnumerateArray())
+                    {
+                        string cname = chk.TryGetProperty("name", out var nEl) ? (nEl.GetString() ?? "check") : "check";
+                        string cstat = chk.TryGetProperty("status", out var csEl) ? (csEl.GetString() ?? "WARN") : "WARN";
+                        string cdet = chk.TryGetProperty("detail", out var cdEl) ? (cdEl.GetString() ?? "") : "";
+                        string mark = cstat switch { "PASS" => "✓", "WARN" => "⚠", _ => "✗" };
+                        detailLines.Add($"{mark} [{cname}] {cdet}");
+                    }
+                }
+            }
+            catch
+            {
+                string fallback = !string.IsNullOrWhiteSpace(stdout) ? stdout.Trim() : stderr.Trim();
+                detailLines.Add(string.IsNullOrWhiteSpace(fallback) ? $"Exit code {exitCode}" : fallback);
+            }
+
+            if (VerifyPortBanner is not null && VerifyPortTitle is not null && VerifyPortDetail is not null)
+            {
+                bool isFail = string.Equals(status, "FAIL", StringComparison.OrdinalIgnoreCase);
+                bool isWarn = string.Equals(status, "WARN", StringComparison.OrdinalIgnoreCase);
+                VerifyPortBanner.Background = ParseBrush(isFail ? "#261215" : (isWarn ? "#241C0D" : "#0E1B16"));
+                VerifyPortBanner.BorderBrush = ParseBrush(isFail ? "#EF4444" : (isWarn ? "#F59E0B" : "#10B981"));
+                VerifyPortTitle.Foreground = ParseBrush(isFail ? "#FCA5A5" : (isWarn ? "#FCD34D" : "#6EE7B7"));
+                VerifyPortTitle.Text = headline;
+                VerifyPortDetail.Text = string.Join("\n", detailLines);
+                VerifyPortBanner.IsVisible = true;
+                if (BannersPanel is not null) BannersPanel.IsVisible = true;
+            }
+
+            ShowActionFeedback(status == "PASS" ? "Port verified ✓" : (status == "WARN" ? "Port verified (warnings)" : "Port check failed"));
+        }
+        catch (Exception ex)
+        {
+            ShowActionFeedback($"Verify failed: {ex.Message}");
+        }
+        finally
+        {
+            if (VerifyPortBtn is not null)
+            {
+                VerifyPortBtn.Content = "Verify Port";
+                bool canRun = _snapshot is not null
+                    && !string.Equals(_snapshot.PlatformId, PlatformIds.Pc, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrEmpty(_report.PortDir)
+                    && Directory.Exists(_report.PortDir);
+                VerifyPortBtn.IsEnabled = canRun;
+                VerifyPortBtn.Opacity = canRun ? 1.0 : 0.45;
+            }
+        }
+    }
+
     private void OnPushToHandheldClicked(object? sender, RoutedEventArgs e)
     {
         if (_snapshot is not null)
@@ -2369,7 +2510,9 @@ public partial class PortWorkspaceView : UserControl
         }
         if (BannersPanel is not null)
         {
-            BannersPanel.IsVisible = (PcDeployPanel?.IsVisible == true) || (HybridPrepBanner?.IsVisible == true);
+            BannersPanel.IsVisible = (PcDeployPanel?.IsVisible == true)
+                || (HybridPrepBanner?.IsVisible == true)
+                || (VerifyPortBanner?.IsVisible == true);
         }
     }
 

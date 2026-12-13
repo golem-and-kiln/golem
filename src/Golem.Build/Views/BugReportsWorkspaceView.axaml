@@ -34,7 +34,7 @@
     <!-- Row 1: Master-Detail Body -->
     <Grid x:Name="MainSplitGrid" Grid.Row="1" ColumnDefinitions="320,14,*">
 
-      <!-- Left Column: Ticket List (right-click for Pin / Archive / Delete) -->
+      <!-- Left Column: Ticket List (right-click for Pin / Archive) -->
       <Border x:Name="BugListCard"
               Grid.Column="0"
               Background="#13151D"
@@ -259,5 +259,34 @@
       </Border>
 
     </Grid>
+
+    <!-- In-Golem Floating Copied Popup -->
+    <Border x:Name="CopiedPopupBanner"
+            Grid.RowSpan="2"
+            ZIndex="100"
+            IsVisible="False"
+            IsHitTestVisible="False"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom"
+            Margin="0,0,0,22"
+            Padding="18,10"
+            CornerRadius="10"
+            Background="#064E3B"
+            BorderBrush="#10B981"
+            BorderThickness="1.5"
+            BoxShadow="0 8 24 0 #AA000000">
+      <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+        <PathIcon Width="15"
+                  Height="15"
+                  Foreground="#6EE7B7"
+                  Data="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+        <TextBlock x:Name="CopiedPopupText"
+                   Text="Bug report copied!"
+                   FontSize="13"
+                   FontWeight="Bold"
+                   Foreground="#ECFDF5"
+                   VerticalAlignment="Center" />
+      </StackPanel>
+    </Border>
   </Grid>
 </UserControl>

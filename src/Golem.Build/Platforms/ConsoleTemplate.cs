@@ -135,6 +135,42 @@ public abstract class ConsoleBoilerplateProvider : IPlatformProvider
         return Math.Clamp(raw, 0.0, 100.0);
     }
 
+    protected static double ComputeHonestTypesPct(
+        double namedPct,
+        long recStructs,
+        long totStructs,
+        long namedFields,
+        long totFields,
+        long namedGlobals,
+        long totGlobals,
+        long todoFields)
+    {
+        long confirmedFields = Math.Max(0, namedFields - Math.Max(0, todoFields));
+        double discoveredTypesPct = HonestPct(recStructs + confirmedFields + namedGlobals, totStructs + totFields + totGlobals);
+        double weighted = namedPct >= 100.0 ? discoveredTypesPct : Math.Round(discoveredTypesPct * (namedPct / 100.0), 1);
+        if (todoFields > 0 || (totFields > 0 && namedFields < totFields))
+        {
+            weighted = Math.Min(weighted, 99.0);
+        }
+        return Math.Clamp(weighted, 0.0, 100.0);
+    }
+
+    protected static double ComputeStage4OraclePct(
+        double verifiedPct,
+        long oracleOverrides,
+        long shadowCalls,
+        long shadowMismatches,
+        bool isSemantic)
+    {
+        if (!isSemantic) return verifiedPct;
+        if (shadowMismatches > 0) return Math.Min(verifiedPct, 95.0);
+        if (verifiedPct >= 99.95 && shadowCalls == 0)
+        {
+            return oracleOverrides > 0 ? 90.0 : 85.0;
+        }
+        return verifiedPct;
+    }
+
     protected static long ResolveStudioTotalFuncs(JsonElement root, long fallbackTotalFuncs)
     {
         if (root.TryGetProperty("categories", out var catArr) && catArr.ValueKind == JsonValueKind.Array)

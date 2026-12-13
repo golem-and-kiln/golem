@@ -49,7 +49,7 @@ public partial class KfCanvasView : UserControl
     private readonly DispatcherTimer _feedbackClearTimer;
 
     public event Action<GameCanvasSnapshot>? GeneratePromptRequested;
-    public event Action<GameCanvasSnapshot>? ViewPortRequested;
+    public event Action<GameCanvasSnapshot>? OpenDecompRequested;
 
     public int ActiveStepIndex => _activeStepIndex;
     public bool IsUnitsTableVisible => UnitsSectionGrid.IsVisible;
@@ -92,7 +92,7 @@ public partial class KfCanvasView : UserControl
         if (_currentSnapshot is null) return;
         if (_isDecompComplete)
         {
-            ViewPortRequested?.Invoke(_currentSnapshot);
+            OpenDecompRequested?.Invoke(_currentSnapshot);
         }
         else
         {
@@ -130,7 +130,7 @@ public partial class KfCanvasView : UserControl
         {
             if (_isDecompComplete)
             {
-                DecompPrimaryActionBtn.Content = "View Port";
+                DecompPrimaryActionBtn.Content = "Open Decomp";
                 DecompPrimaryActionBtn.Background = ParseBrush("#065F46", "#065F46");
                 DecompPrimaryActionBtn.BorderBrush = ParseBrush("#10B981", "#10B981");
                 DecompPrimaryActionBtn.Foreground = ParseBrush("#6EE7B7", "#6EE7B7");

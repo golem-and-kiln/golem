@@ -146,6 +146,7 @@ public sealed class GameLauncherService
         }
 
         string? protonScript = null;
+        string? protonLogDir = null;
         if (useProton)
         {
             protonScript = ProtonManagerService.ResolveProtonForLaunch(_storage);
@@ -240,25 +241,32 @@ public sealed class GameLauncherService
             static bool IsNonZeroId(string? v) =>
                 !string.IsNullOrWhiteSpace(v) && !string.Equals(v.Trim(), "0", StringComparison.Ordinal);
 
-            string? compatAppId = Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
-            string? steamAppId = Environment.GetEnvironmentVariable("SteamAppId");
-            string? steamGameId = Environment.GetEnvironmentVariable("SteamGameId");
-            string compatResolved = IsNonZeroId(compatAppId) ? compatAppId!.Trim()
-                : (IsNonZeroId(steamAppId) ? steamAppId!.Trim()
-                : (IsNonZeroId(steamGameId) ? steamGameId!.Trim() : "0"));
-            psi.Environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = ProtonManagerService.DiscoverSteamClientRoot();
-            psi.Environment["STEAM_COMPAT_DATA_PATH"] = prefixDir;
-            psi.Environment["STEAM_COMPAT_APP_ID"] = compatResolved;
-            if (string.IsNullOrWhiteSpace(steamAppId))
-            {
-                psi.Environment["SteamAppId"] = compatResolved;
-            }
-            if (string.IsNullOrWhiteSpace(steamGameId))
-            {
-                psi.Environment["SteamGameId"] = compatResolved;
-            }
-            psi.Environment["PROTON_LOG"] = developerMode ? "1" : "0";
-            psi.Environment["WINEDEBUG"] = developerMode ? "" : "err+all";
+            string? existingCompatAppId = Environment.GetEnvironmentVariable("STEAM_COMPAT_APP_ID");
+            string? existingSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
+            string? existingSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
+            string compatResolved = IsNonZeroId(existingCompatAppId) ? existingCompatAppId!.Trim()
+                : (IsNonZeroId(existingSteamAppId) ? existingSteamAppId!.Trim()
+                : (IsNonZeroId(existingSteamGameId) ? existingSteamGameId!.Trim() : "0"));
+
+            protonLogDir = Path.Combine(prefixDir, "golem_proton_logs");
+            try { Directory.CreateDirectory(protonLogDir); } catch { }
+
+            ConfigureProtonEnvironment(
+                psi.Environment,
+                exeDir,
+                game.ActiveReleaseDir,
+                protonScript!,
+                sniperEntry,
+                prefixDir,
+                ProtonManagerService.DiscoverSteamClientRoot(),
+                compatResolved,
+                existingSteamAppId,
+                existingSteamGameId,
+                romPath,
+                _storage.RootDir,
+                memcardDir,
+                protonLogDir,
+                developerMode);
 
             if (!psi.Environment.ContainsKey("DXVK_CONFIG_FILE"))
             {
@@ -297,6 +305,12 @@ public sealed class GameLauncherService
             {
                 AppendLogLine(logPath, $"[Proton] DXVK_CONFIG_FILE={cfgPath}");
             }
+            psi.Environment.TryGetValue("STEAM_COMPAT_INSTALL_PATH", out string? pInstall);
+            psi.Environment.TryGetValue("STEAM_COMPAT_TOOL_PATHS", out string? pTools);
+            psi.Environment.TryGetValue("STEAM_COMPAT_DATA_PATH", out string? pData);
+            psi.Environment.TryGetValue("STEAM_COMPAT_MOUNTS", out string? pMounts);
+            AppendLogLine(logPath, $"[ProtonEnv] INSTALL={pInstall ?? "<unset>"} | TOOLS={pTools ?? "<unset>"} | DATA={pData ?? "<unset>"} | MOUNTS={pMounts ?? "<unset>"}");
+            AppendLogLine(logPath, $"[ProtonArgs] {string.Join(" ", psi.ArgumentList.Select(a => a.Contains(' ') ? $"\"{a}\"" : a))}");
         }
         string? envSteamAppId = Environment.GetEnvironmentVariable("SteamAppId");
         string? envSteamGameId = Environment.GetEnvironmentVariable("SteamGameId");
@@ -360,7 +374,7 @@ public sealed class GameLauncherService
                     ProcessAttempted = processAttempted,
                     LaunchMode = launchMode,
                     ExitCode = exitCode,
-                    ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
+                    ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
                     Message = "Process failed to start."
                 };
             }
@@ -382,7 +396,7 @@ public sealed class GameLauncherService
                 ProcessAttempted = processAttempted,
                 LaunchMode = launchMode,
                 ExitCode = exitCode,
-                ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
+                ExtraCrashLogPaths = CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir),
                 Message = $"Launch failed ({launchMode}): {ex.Message}"
             };
         }
@@ -425,6 +439,39 @@ public sealed class GameLauncherService
             }
         }
 
+        List<string> crashLogs = (!enableBugReporting || exitCode == 0)
+            ? []
+            : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir);
+
+        if (exitCode != 0 && !HasMeaningfulOutputTail(outputTail))
+        {
+            List<string> probeLogs = crashLogs.Count > 0
+                ? crashLogs
+                : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir);
+            foreach (string extraFile in probeLogs)
+            {
+                try
+                {
+                    if (!File.Exists(extraFile)) continue;
+                    string[] tailLines = File.ReadLines(extraFile)
+                        .Where(l => !string.IsNullOrWhiteSpace(l))
+                        .TakeLast(40)
+                        .ToArray();
+                    if (tailLines.Length == 0) continue;
+                    string fileLabel = Path.GetFileName(extraFile);
+                    AppendLogLine(logPath, $"--- Tail of {fileLabel} ---");
+                    foreach (string tl in tailLines)
+                    {
+                        AppendLogLine(logPath, $"[{fileLabel}] {tl}");
+                    }
+                    outputTail.Add($"[{fileLabel}] {string.Join(" | ", tailLines.TakeLast(8))}");
+                }
+                catch
+                {
+                }
+            }
+        }
+
         string tailDetail = outputTail.Count > 0 ? $"\n\nLast output:\n{string.Join("\n", outputTail)}" : "";
         return new LaunchResult
         {
@@ -433,7 +480,7 @@ public sealed class GameLauncherService
             LaunchMode = launchMode,
             ExitCode = exitCode,
             NewInGameReports = newReports,
-            ExtraCrashLogPaths = (!enableBugReporting || exitCode == 0) ? [] : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc),
+            ExtraCrashLogPaths = crashLogs,
             Message = exitCode == 0
                 ? $"Exited cleanly ({launchMode})."
                 : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}"
@@ -620,7 +667,119 @@ public sealed class GameLauncherService
         }
     }
 
-    internal static List<string> CollectSessionCrashLogs(string releaseDir, string exeDir, DateTime sessionStartUtc)
+    internal static string FilterLdPreloadForProton(string? ldPreload)
+    {
+        if (string.IsNullOrWhiteSpace(ldPreload)) return "";
+        var kept = ldPreload
+            .Split([':', ' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Where(entry => !entry.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.Ordinal);
+        return string.Join(":", kept);
+    }
+
+    internal static void ConfigureProtonEnvironment(
+        IDictionary<string, string?> env,
+        string exeDir,
+        string releaseDir,
+        string protonScriptPath,
+        string? sniperEntryPath,
+        string prefixDir,
+        string steamClientRoot,
+        string compatAppId,
+        string? existingSteamAppId,
+        string? existingSteamGameId,
+        string? romPath,
+        string storageRoot,
+        string memcardDir,
+        string protonLogDir,
+        bool developerMode)
+    {
+        env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = steamClientRoot;
+        env["STEAM_COMPAT_DATA_PATH"] = prefixDir;
+        env["STEAM_COMPAT_APP_ID"] = compatAppId;
+        env["STEAM_COMPAT_INSTALL_PATH"] = exeDir;
+
+        string? protonDir = Path.GetDirectoryName(protonScriptPath);
+        string? sniperDir = !string.IsNullOrWhiteSpace(sniperEntryPath) ? Path.GetDirectoryName(sniperEntryPath) : null;
+        var toolPaths = new List<string>();
+        if (!string.IsNullOrWhiteSpace(protonDir)) toolPaths.Add(protonDir);
+        if (!string.IsNullOrWhiteSpace(sniperDir) && !toolPaths.Contains(sniperDir, StringComparer.Ordinal))
+        {
+            toolPaths.Add(sniperDir);
+        }
+        if (toolPaths.Count > 0)
+        {
+            env["STEAM_COMPAT_TOOL_PATHS"] = string.Join(":", toolPaths);
+        }
+
+        string? romDir = !string.IsNullOrWhiteSpace(romPath) ? Path.GetDirectoryName(romPath) : null;
+        string[] candidateMounts = [storageRoot, releaseDir, exeDir, romDir ?? "", memcardDir];
+        var mountPaths = new List<string>();
+        foreach (string m in candidateMounts)
+        {
+            if (string.IsNullOrWhiteSpace(m) || !Directory.Exists(m)) continue;
+            if (!mountPaths.Contains(m, StringComparer.Ordinal))
+            {
+                mountPaths.Add(m);
+            }
+        }
+        if (mountPaths.Count > 0)
+        {
+            env["STEAM_COMPAT_MOUNTS"] = string.Join(":", mountPaths);
+        }
+
+        if (string.IsNullOrWhiteSpace(existingSteamAppId))
+        {
+            env["SteamAppId"] = compatAppId;
+        }
+        if (string.IsNullOrWhiteSpace(existingSteamGameId))
+        {
+            env["SteamGameId"] = compatAppId;
+        }
+
+        // Stream Proton/Wine/game stderr & stdout directly to pipes so port.log + crash capture never go blind.
+        env["PROTON_LOG"] = "0";
+        if (!string.IsNullOrWhiteSpace(protonLogDir))
+        {
+            env["PROTON_LOG_DIR"] = protonLogDir;
+        }
+        env["WINEDEBUG"] = developerMode ? "err+all,fixme-all" : "err+all";
+
+        // Strip Golem Play UI scaling & inherited parent container vars that break nested Sniper/Proton spawns.
+        env.Remove("AVALONIA_GLOBAL_SCALE_FACTOR");
+        env.Remove("AVALONIA_SCREEN_SCALE_FACTORS");
+        env.Remove("PRESSURE_VESSEL_APP_ID");
+        env.Remove("SRT_LAUNCHER_SERVICE_ALR_FD");
+        env.Remove("PRESSURE_VESSEL_RUNTIME");
+        env.Remove("PRESSURE_VESSEL_RUNTIME_BASE");
+
+        string? inheritedLdPreload = env.TryGetValue("LD_PRELOAD", out string? envLd)
+            ? envLd
+            : Environment.GetEnvironmentVariable("LD_PRELOAD");
+        string filteredLdPreload = FilterLdPreloadForProton(inheritedLdPreload);
+        if (string.IsNullOrEmpty(filteredLdPreload))
+        {
+            env.Remove("LD_PRELOAD");
+        }
+        else
+        {
+            env["LD_PRELOAD"] = filteredLdPreload;
+        }
+    }
+
+    private static bool HasMeaningfulOutputTail(IReadOnlyList<string> lines)
+    {
+        foreach (string l in lines)
+        {
+            if (string.IsNullOrWhiteSpace(l)) continue;
+            if (l.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase)) continue;
+            if (l.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    internal static List<string> CollectSessionCrashLogs(string releaseDir, string exeDir, DateTime sessionStartUtc, string? extraSearchDir = null)
     {
         var results = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -650,6 +809,7 @@ public sealed class GameLauncherService
         foreach (string dir in baseDirs)
         {
             TryAddIfRecent(Path.Combine(dir, "error.log"));
+            TryAddIfRecent(Path.Combine(dir, "userdata", "error.log"));
             TryAddIfRecent(Path.Combine(dir, "log.txt"));
             TryAddIfRecent(Path.Combine(dir, "FarCry_d3d9.log"));
 
@@ -667,6 +827,20 @@ public sealed class GameLauncherService
                 catch
                 {
                 }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(extraSearchDir) && Directory.Exists(extraSearchDir))
+        {
+            try
+            {
+                foreach (string logFile in Directory.EnumerateFiles(extraSearchDir, "steam-*.log", SearchOption.TopDirectoryOnly))
+                {
+                    TryAddIfRecent(logFile);
+                }
+            }
+            catch
+            {
             }
         }
 

@@ -3,7 +3,7 @@
              x:Class="DecompObserver.Views.KfCanvasView">
   <Grid RowDefinitions="Auto,Auto,*">
 
-    <!-- Row 0: Decomp Header Card & Dynamic Prompt / View Port CTA -->
+    <!-- Row 0: Decomp Header Card & Dynamic Prompt / Open Decomp CTA -->
     <Border Grid.Row="0"
             Background="#13151D"
             BorderBrush="#252834"

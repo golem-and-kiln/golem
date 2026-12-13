@@ -89,6 +89,10 @@
                      FontWeight="SemiBold"
                      Foreground="#6EE7B7"
                      VerticalAlignment="Center" />
+          <Button x:Name="VerifyPortBtn"
+                  Classes="secondaryPillBtn"
+                  Content="Verify Port"
+                  Click="OnVerifyPortClicked" />
           <Button x:Name="SendSavesToHandheldBtn"
                   Classes="secondaryPillBtn"
                   Content="Send Saves"
@@ -227,6 +231,38 @@
                      Foreground="#CBD5E1"
                      TextWrapping="Wrap" />
         </StackPanel>
+      </Border>
+
+      <Border x:Name="VerifyPortBanner"
+              Background="#0E1B16"
+              BorderBrush="#10B981"
+              BorderThickness="1"
+              CornerRadius="7"
+              Padding="12,8"
+              IsVisible="False">
+        <Grid ColumnDefinitions="*,Auto">
+          <StackPanel Grid.Column="0" Spacing="3">
+            <TextBlock x:Name="VerifyPortTitle"
+                       Text="PORT HEALTH CHECK"
+                       FontSize="10.5"
+                       FontWeight="Bold"
+                       Foreground="#6EE7B7" />
+            <TextBlock x:Name="VerifyPortDetail"
+                       Text=""
+                       FontSize="11.5"
+                       Foreground="#E2E8F0"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+          <Button x:Name="DismissVerifyPortBannerBtn"
+                  Grid.Column="1"
+                  Classes="secondaryPillBtn"
+                  Content="×"
+                  Padding="8,2"
+                  MinHeight="24"
+                  VerticalAlignment="Top"
+                  Margin="10,0,0,0"
+                  Click="OnDismissVerifyPortBannerClicked" />
+        </Grid>
       </Border>
     </StackPanel>
 

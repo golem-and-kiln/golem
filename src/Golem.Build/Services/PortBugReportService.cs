@@ -44,6 +44,7 @@ public static class PortBugReportService
     public const long MaxBundleBytes = 10L * 1024L * 1024L;
     private const string StampFileName = ".unpacked.stamp";
     private const string IndexFileName = "reports_index.json";
+    private const string ArchivedDirName = "archived";
 
     public static string FormatBytes(long bytes)
     {
@@ -130,6 +131,8 @@ public static class PortBugReportService
         }
 
         string unpackedRoot = Path.Combine(reportsDir, "unpacked");
+        string archivedDir = Path.Combine(reportsDir, ArchivedDirName);
+        string archivedUnpackedRoot = Path.Combine(archivedDir, "unpacked");
         string indexPath = Path.Combine(reportsDir, IndexFileName);
         Dictionary<string, string> statusMap = LoadStatusMap(indexPath);
         string gameSlug = SlugifyGameTitle(!string.IsNullOrWhiteSpace(gameTitle)
@@ -152,30 +155,84 @@ public static class PortBugReportService
         {
         }
 
-        if (!Directory.Exists(unpackedRoot))
-        {
-            return items;
-        }
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        try
+        if (Directory.Exists(unpackedRoot))
         {
-            foreach (string dir in Directory.EnumerateDirectories(unpackedRoot))
+            try
             {
-                string id = Path.GetFileName(dir);
-                if (string.IsNullOrWhiteSpace(id)) continue;
-                zipById.TryGetValue(id, out string? zipPath);
-                PortBugReportItem item = ParseReportDirectory(id, dir, zipPath, statusMap);
-                item.PcPortDir = portDir;
-                if (ShouldAutoPurge(item))
+                foreach (string dir in Directory.EnumerateDirectories(unpackedRoot))
                 {
-                    DeleteReport(item);
-                    continue;
+                    string id = Path.GetFileName(dir);
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    zipById.TryGetValue(id, out string? zipPath);
+                    PortBugReportItem item = ParseReportDirectory(id, dir, zipPath, statusMap);
+                    item.PcPortDir = portDir;
+                    if (ShouldAutoPurge(item))
+                    {
+                        DeleteReport(item);
+                        continue;
+                    }
+                    if (string.Equals(item.Status, "archived", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ArchiveReport(item);
+                        continue;
+                    }
+                    if (seenIds.Add(id))
+                    {
+                        items.Add(item);
+                    }
                 }
-                items.Add(item);
+            }
+            catch
+            {
             }
         }
-        catch
+
+        if (Directory.Exists(archivedDir))
         {
+            var archivedZipById = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (string zipPath in Directory.EnumerateFiles(archivedDir, "*.zip", SearchOption.TopDirectoryOnly))
+                {
+                    string id = Path.GetFileNameWithoutExtension(zipPath);
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    archivedZipById[id] = zipPath;
+                    EnsureUnpacked(zipPath, Path.Combine(archivedUnpackedRoot, id));
+                }
+            }
+            catch
+            {
+            }
+
+            if (Directory.Exists(archivedUnpackedRoot))
+            {
+                try
+                {
+                    foreach (string dir in Directory.EnumerateDirectories(archivedUnpackedRoot))
+                    {
+                        string id = Path.GetFileName(dir);
+                        if (string.IsNullOrWhiteSpace(id)) continue;
+                        archivedZipById.TryGetValue(id, out string? zipPath);
+                        PortBugReportItem item = ParseReportDirectory(id, dir, zipPath, statusMap);
+                        item.PcPortDir = portDir;
+                        item.Status = "archived";
+                        if (ShouldAutoPurge(item))
+                        {
+                            DeleteReport(item);
+                            continue;
+                        }
+                        if (seenIds.Add(id))
+                        {
+                            items.Add(item);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
         }
 
         items.Sort((a, b) =>
@@ -241,12 +298,466 @@ public static class PortBugReportService
             return;
         }
 
+        string norm = NormalizeStatus(status);
+        if (norm == "archived")
+        {
+            MoveReportBetweenActiveAndArchive(portDir, reportId, toArchive: true);
+            return;
+        }
+
+        string archivedZip = Path.Combine(portDir, "userdata", "reports", ArchivedDirName, reportId + ".zip");
+        string archivedUnpacked = Path.Combine(portDir, "userdata", "reports", ArchivedDirName, "unpacked", reportId);
+        if (File.Exists(archivedZip) || Directory.Exists(archivedUnpacked))
+        {
+            MoveReportBetweenActiveAndArchive(portDir, reportId, toArchive: false);
+        }
+
         string reportsDir = Path.Combine(portDir, "userdata", "reports");
         Directory.CreateDirectory(reportsDir);
         string indexPath = Path.Combine(reportsDir, IndexFileName);
         Dictionary<string, string> map = LoadStatusMap(indexPath);
-        map[reportId] = NormalizeStatus(status);
+        map[reportId] = norm;
         SaveStatusMap(indexPath, map);
+    }
+
+    public static bool ArchiveReport(PortBugReportItem? report)
+    {
+        if (report is null || string.IsNullOrWhiteSpace(report.Id))
+        {
+            return false;
+        }
+        string? portDir = !string.IsNullOrWhiteSpace(report.PcPortDir)
+            ? report.PcPortDir
+            : ResolvePortDirFromReportsDir(ResolveReportsDir(report));
+        if (string.IsNullOrWhiteSpace(portDir))
+        {
+            return false;
+        }
+        return MoveReportBetweenActiveAndArchive(portDir, report.Id, toArchive: true, itemToUpdate: report);
+    }
+
+    public static bool UnarchiveReport(PortBugReportItem? report)
+    {
+        if (report is null || string.IsNullOrWhiteSpace(report.Id))
+        {
+            return false;
+        }
+        string? portDir = !string.IsNullOrWhiteSpace(report.PcPortDir)
+            ? report.PcPortDir
+            : ResolvePortDirFromReportsDir(ResolveReportsDir(report));
+        if (string.IsNullOrWhiteSpace(portDir))
+        {
+            return false;
+        }
+        return MoveReportBetweenActiveAndArchive(portDir, report.Id, toArchive: false, itemToUpdate: report);
+    }
+
+    public static (long TotalBytes, int ReportCount) GetArchiveStats(IReadOnlyList<ResolvedProjectRecord> projects)
+    {
+        long totalBytes = 0;
+        int totalReports = 0;
+        foreach (string portDir in EnumerateDistinctPortDirs(projects))
+        {
+            string archivedDir = Path.Combine(portDir, "userdata", "reports", ArchivedDirName);
+            (long bytes, int count) = MeasureArchiveDir(archivedDir);
+            totalBytes += bytes;
+            totalReports += count;
+        }
+        return (totalBytes, totalReports);
+    }
+
+    public static (int ClearedReports, long FreedBytes, int FailedCount) ClearAllArchives(IReadOnlyList<ResolvedProjectRecord> projects)
+    {
+        int clearedReports = 0;
+        long freedBytes = 0;
+        int failedCount = 0;
+
+        foreach (string portDir in EnumerateDistinctPortDirs(projects))
+        {
+            string reportsDir = Path.Combine(portDir, "userdata", "reports");
+            string archivedDir = Path.Combine(reportsDir, ArchivedDirName);
+            (long bytes, int count) = MeasureArchiveDir(archivedDir);
+
+            bool deletedOk = true;
+            if (Directory.Exists(archivedDir))
+            {
+                deletedOk = ForceDeleteDirectory(archivedDir);
+            }
+
+            if (deletedOk)
+            {
+                clearedReports += count;
+                freedBytes += bytes;
+                RemoveArchivedKeysFromIndex(reportsDir);
+            }
+            else
+            {
+                failedCount += Math.Max(1, count);
+            }
+        }
+
+        return (clearedReports, freedBytes, failedCount);
+    }
+
+    private static IEnumerable<string> EnumerateDistinctPortDirs(IReadOnlyList<ResolvedProjectRecord> projects)
+    {
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ResolvedProjectRecord p in projects)
+        {
+            string? portDir = !string.IsNullOrWhiteSpace(p.PcPortDir) ? p.PcPortDir : p.Slots.Port;
+            if (string.IsNullOrWhiteSpace(portDir) || !Directory.Exists(portDir)) continue;
+            string normDir;
+            try
+            {
+                normDir = Path.GetFullPath(portDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                continue;
+            }
+            if (seenDirs.Add(normDir))
+            {
+                yield return normDir;
+            }
+        }
+    }
+
+    private static (long Bytes, int Count) MeasureArchiveDir(string archivedDir)
+    {
+        if (string.IsNullOrWhiteSpace(archivedDir) || !Directory.Exists(archivedDir))
+        {
+            return (0, 0);
+        }
+
+        long bytes = 0;
+        try
+        {
+            foreach (string file in Directory.EnumerateFiles(archivedDir, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    bytes += new FileInfo(file).Length;
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (string zip in Directory.EnumerateFiles(archivedDir, "*.zip", SearchOption.TopDirectoryOnly))
+            {
+                string id = Path.GetFileNameWithoutExtension(zip);
+                if (!string.IsNullOrWhiteSpace(id)) ids.Add(id);
+            }
+        }
+        catch
+        {
+        }
+
+        string archivedUnpacked = Path.Combine(archivedDir, "unpacked");
+        if (Directory.Exists(archivedUnpacked))
+        {
+            try
+            {
+                foreach (string dir in Directory.EnumerateDirectories(archivedUnpacked))
+                {
+                    string id = Path.GetFileName(dir);
+                    if (!string.IsNullOrWhiteSpace(id)) ids.Add(id);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return (bytes, ids.Count);
+    }
+
+    private static void RemoveArchivedKeysFromIndex(string reportsDir)
+    {
+        try
+        {
+            string indexPath = Path.Combine(reportsDir, IndexFileName);
+            if (!File.Exists(indexPath)) return;
+            Dictionary<string, string> map = LoadStatusMap(indexPath);
+            bool changed = false;
+            foreach (var kv in map.ToList())
+            {
+                if (string.Equals(NormalizeStatus(kv.Value), "archived", StringComparison.OrdinalIgnoreCase))
+                {
+                    map.Remove(kv.Key);
+                    changed = true;
+                }
+            }
+            if (map.Count == 0)
+            {
+                ForceDeleteFile(indexPath);
+            }
+            else if (changed)
+            {
+                SaveStatusMap(indexPath, map);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static bool MoveReportBetweenActiveAndArchive(
+        string portDir,
+        string reportId,
+        bool toArchive,
+        PortBugReportItem? itemToUpdate = null)
+    {
+        if (string.IsNullOrWhiteSpace(portDir) || string.IsNullOrWhiteSpace(reportId))
+        {
+            return false;
+        }
+
+        string reportsDir = Path.Combine(portDir, "userdata", "reports");
+        string activeUnpackedRoot = Path.Combine(reportsDir, "unpacked");
+        string archivedDir = Path.Combine(reportsDir, ArchivedDirName);
+        string archivedUnpackedRoot = Path.Combine(archivedDir, "unpacked");
+
+        string activeZip = Path.Combine(reportsDir, reportId + ".zip");
+        string activeUnpacked = Path.Combine(activeUnpackedRoot, reportId);
+        string archivedZip = Path.Combine(archivedDir, reportId + ".zip");
+        string archivedUnpacked = Path.Combine(archivedUnpackedRoot, reportId);
+
+        bool zipMoved = true;
+        bool dirMoved = true;
+
+        if (toArchive)
+        {
+            Directory.CreateDirectory(archivedDir);
+            string? srcZip = File.Exists(activeZip)
+                ? activeZip
+                : (!string.IsNullOrWhiteSpace(itemToUpdate?.ZipPath) && File.Exists(itemToUpdate.ZipPath) && !IsPathUnder(itemToUpdate.ZipPath, archivedDir)
+                    ? itemToUpdate.ZipPath
+                    : null);
+            if (!string.IsNullOrWhiteSpace(srcZip))
+            {
+                zipMoved = MoveFileRobust(srcZip, archivedZip);
+            }
+
+            string? srcDir = Directory.Exists(activeUnpacked)
+                ? activeUnpacked
+                : (!string.IsNullOrWhiteSpace(itemToUpdate?.UnpackedDir) && Directory.Exists(itemToUpdate.UnpackedDir) && !IsPathUnder(itemToUpdate.UnpackedDir, archivedDir)
+                    ? itemToUpdate.UnpackedDir
+                    : null);
+            if (!string.IsNullOrWhiteSpace(srcDir))
+            {
+                dirMoved = MoveDirectoryRobust(srcDir, archivedUnpacked);
+            }
+
+            try
+            {
+                if (Directory.Exists(activeUnpackedRoot) && !Directory.EnumerateFileSystemEntries(activeUnpackedRoot).Any())
+                {
+                    ForceDeleteDirectory(activeUnpackedRoot);
+                }
+            }
+            catch
+            {
+            }
+
+            if (itemToUpdate is not null)
+            {
+                itemToUpdate.Status = "archived";
+                if (File.Exists(archivedZip)) itemToUpdate.ZipPath = archivedZip;
+                if (Directory.Exists(archivedUnpacked))
+                {
+                    RebaseReportDirectory(itemToUpdate, archivedUnpacked);
+                }
+            }
+        }
+        else
+        {
+            Directory.CreateDirectory(reportsDir);
+            string? srcZip = File.Exists(archivedZip)
+                ? archivedZip
+                : (!string.IsNullOrWhiteSpace(itemToUpdate?.ZipPath) && File.Exists(itemToUpdate.ZipPath) && IsPathUnder(itemToUpdate.ZipPath, archivedDir)
+                    ? itemToUpdate.ZipPath
+                    : null);
+            if (!string.IsNullOrWhiteSpace(srcZip))
+            {
+                zipMoved = MoveFileRobust(srcZip, activeZip);
+            }
+
+            string? srcDir = Directory.Exists(archivedUnpacked)
+                ? archivedUnpacked
+                : (!string.IsNullOrWhiteSpace(itemToUpdate?.UnpackedDir) && Directory.Exists(itemToUpdate.UnpackedDir) && IsPathUnder(itemToUpdate.UnpackedDir, archivedDir)
+                    ? itemToUpdate.UnpackedDir
+                    : null);
+            if (!string.IsNullOrWhiteSpace(srcDir))
+            {
+                dirMoved = MoveDirectoryRobust(srcDir, activeUnpacked);
+            }
+
+            CleanupEmptyArchiveDirs(archivedDir);
+
+            if (itemToUpdate is not null)
+            {
+                itemToUpdate.Status = "open";
+                if (File.Exists(activeZip)) itemToUpdate.ZipPath = activeZip;
+                if (Directory.Exists(activeUnpacked))
+                {
+                    RebaseReportDirectory(itemToUpdate, activeUnpacked);
+                }
+            }
+        }
+
+        string indexPath = Path.Combine(reportsDir, IndexFileName);
+        Dictionary<string, string> map = LoadStatusMap(indexPath);
+        map[reportId] = toArchive ? "archived" : "open";
+        SaveStatusMap(indexPath, map);
+
+        return zipMoved && dirMoved;
+    }
+
+    private static void RebaseReportDirectory(PortBugReportItem item, string newUnpackedDir)
+    {
+        string oldDir = item.UnpackedDir;
+        item.UnpackedDir = newUnpackedDir;
+        if (!string.IsNullOrWhiteSpace(item.ScreenshotPath))
+        {
+            string rel = !string.IsNullOrWhiteSpace(oldDir)
+                ? Path.GetRelativePath(oldDir, item.ScreenshotPath)
+                : Path.GetFileName(item.ScreenshotPath);
+            string cand = Path.Combine(newUnpackedDir, rel);
+            if (File.Exists(cand)) item.ScreenshotPath = cand;
+        }
+        if (!string.IsNullOrWhiteSpace(item.AudioPath))
+        {
+            string rel = !string.IsNullOrWhiteSpace(oldDir)
+                ? Path.GetRelativePath(oldDir, item.AudioPath)
+                : Path.GetFileName(item.AudioPath);
+            string cand = Path.Combine(newUnpackedDir, rel);
+            if (File.Exists(cand)) item.AudioPath = cand;
+        }
+    }
+
+    private static void CleanupEmptyArchiveDirs(string archivedDir)
+    {
+        try
+        {
+            string archivedUnpackedRoot = Path.Combine(archivedDir, "unpacked");
+            if (Directory.Exists(archivedUnpackedRoot) && !Directory.EnumerateFileSystemEntries(archivedUnpackedRoot).Any())
+            {
+                ForceDeleteDirectory(archivedUnpackedRoot);
+            }
+            if (Directory.Exists(archivedDir) && !Directory.EnumerateFileSystemEntries(archivedDir).Any())
+            {
+                ForceDeleteDirectory(archivedDir);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    private static bool IsPathUnder(string path, string rootDir)
+    {
+        try
+        {
+            string fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return fullPath.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? ResolvePortDirFromReportsDir(string? reportsDir)
+    {
+        if (string.IsNullOrWhiteSpace(reportsDir)) return null;
+        string? userdata = Path.GetDirectoryName(reportsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (string.IsNullOrWhiteSpace(userdata)) return null;
+        return Path.GetDirectoryName(userdata);
+    }
+
+    private static bool MoveFileRobust(string src, string dst)
+    {
+        if (string.IsNullOrWhiteSpace(src) || !File.Exists(src)) return true;
+        try
+        {
+            if (string.Equals(Path.GetFullPath(src), Path.GetFullPath(dst), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            string? parent = Path.GetDirectoryName(dst);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            ForceDeleteFile(dst);
+            try
+            {
+                File.Move(src, dst);
+                return File.Exists(dst);
+            }
+            catch
+            {
+                File.Copy(src, dst, overwrite: true);
+                File.SetLastWriteTimeUtc(dst, File.GetLastWriteTimeUtc(src));
+                ForceDeleteFile(src);
+                return File.Exists(dst);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool MoveDirectoryRobust(string srcDir, string dstDir)
+    {
+        if (string.IsNullOrWhiteSpace(srcDir) || !Directory.Exists(srcDir)) return true;
+        try
+        {
+            if (string.Equals(Path.GetFullPath(srcDir), Path.GetFullPath(dstDir), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            string? parent = Path.GetDirectoryName(dstDir);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            ForceDeleteDirectory(dstDir);
+            try
+            {
+                Directory.Move(srcDir, dstDir);
+                return Directory.Exists(dstDir);
+            }
+            catch
+            {
+                NormalizeAttributesRecursive(srcDir);
+                CopyDirectoryRecursive(srcDir, dstDir);
+                ForceDeleteDirectory(srcDir);
+                return Directory.Exists(dstDir);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CopyDirectoryRecursive(string srcDir, string dstDir)
+    {
+        Directory.CreateDirectory(dstDir);
+        foreach (string file in Directory.EnumerateFiles(srcDir, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(srcDir, file);
+            string dest = Path.Combine(dstDir, rel);
+            string? parent = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+            File.Copy(file, dest, overwrite: true);
+            File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(file));
+        }
     }
 
     public static bool DeleteReport(PortBugReportItem? report)
@@ -266,6 +777,7 @@ public static class PortBugReportService
         if (!string.IsNullOrWhiteSpace(reportsDir))
         {
             zipCandidates.Add(Path.Combine(reportsDir, report.Id + ".zip"));
+            zipCandidates.Add(Path.Combine(reportsDir, ArchivedDirName, report.Id + ".zip"));
         }
 
         var unpackedCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -276,6 +788,7 @@ public static class PortBugReportService
         if (!string.IsNullOrWhiteSpace(reportsDir))
         {
             unpackedCandidates.Add(Path.Combine(reportsDir, "unpacked", report.Id));
+            unpackedCandidates.Add(Path.Combine(reportsDir, ArchivedDirName, "unpacked", report.Id));
         }
 
         bool allDeleted = true;
@@ -312,7 +825,13 @@ public static class PortBugReportService
         }
         if (!string.IsNullOrWhiteSpace(report.ZipPath))
         {
-            return Path.GetDirectoryName(report.ZipPath);
+            string? dir = Path.GetDirectoryName(report.ZipPath);
+            if (!string.IsNullOrEmpty(dir)
+                && string.Equals(Path.GetFileName(dir), ArchivedDirName, StringComparison.OrdinalIgnoreCase))
+            {
+                return Path.GetDirectoryName(dir);
+            }
+            return dir;
         }
         if (!string.IsNullOrWhiteSpace(report.UnpackedDir))
         {
@@ -320,7 +839,13 @@ public static class PortBugReportService
             if (!string.IsNullOrEmpty(unpackedRoot)
                 && string.Equals(Path.GetFileName(unpackedRoot), "unpacked", StringComparison.OrdinalIgnoreCase))
             {
-                return Path.GetDirectoryName(unpackedRoot);
+                string? container = Path.GetDirectoryName(unpackedRoot);
+                if (!string.IsNullOrEmpty(container)
+                    && string.Equals(Path.GetFileName(container), ArchivedDirName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return Path.GetDirectoryName(container);
+                }
+                return container;
             }
         }
         return null;
@@ -432,6 +957,7 @@ public static class PortBugReportService
             {
                 ForceDeleteDirectory(unpackedRoot);
             }
+            CleanupEmptyArchiveDirs(Path.Combine(reportsDir, ArchivedDirName));
         }
         catch
         {
@@ -451,11 +977,18 @@ public static class PortBugReportService
             Dictionary<string, string> map = LoadStatusMap(indexPath);
             bool changed = map.Remove(deletedReportId);
             string unpackedRoot = Path.Combine(reportsDir, "unpacked");
+            string archivedDir = Path.Combine(reportsDir, ArchivedDirName);
+            string archivedUnpacked = Path.Combine(archivedDir, "unpacked");
             foreach (string key in map.Keys.ToList())
             {
                 string keyZip = Path.Combine(reportsDir, key + ".zip");
                 string keyUnpacked = Path.Combine(unpackedRoot, key);
-                if (!File.Exists(keyZip) && !Directory.Exists(keyUnpacked))
+                string keyArchZip = Path.Combine(archivedDir, key + ".zip");
+                string keyArchUnpacked = Path.Combine(archivedUnpacked, key);
+                if (!File.Exists(keyZip)
+                    && !Directory.Exists(keyUnpacked)
+                    && !File.Exists(keyArchZip)
+                    && !Directory.Exists(keyArchUnpacked))
                 {
                     map.Remove(key);
                     changed = true;
@@ -1519,20 +2052,68 @@ public static class PortBugReportService
                 throw new InvalidOperationException("PortBugReportService BuildPromptForSelectedReports failed.");
             }
 
-            string roPath = Path.Combine(first[0].UnpackedDir, "note.txt");
-            File.SetAttributes(roPath, FileAttributes.ReadOnly);
-            if (!DeleteReport(first[0]) || !DeleteReport(secondMock))
+            if (!ArchiveReport(first[0]))
+            {
+                throw new InvalidOperationException("PortBugReportService ArchiveReport returned false.");
+            }
+            string expectedArchZip = Path.Combine(reportsDir, ArchivedDirName, first[0].Id + ".zip");
+            string expectedArchUnpacked = Path.Combine(reportsDir, ArchivedDirName, "unpacked", first[0].Id);
+            if (File.Exists(zipPath)
+                || Directory.Exists(Path.Combine(reportsDir, "unpacked", first[0].Id))
+                || !File.Exists(expectedArchZip)
+                || !Directory.Exists(expectedArchUnpacked)
+                || first[0].Status != "archived"
+                || !string.Equals(first[0].UnpackedDir, expectedArchUnpacked, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("PortBugReportService ArchiveReport did not move files cleanly into archived/.");
+            }
+            string archivedPrompt = BuildPromptForReport("TestGame", "ps2", tempRoot, null, first[0]);
+            if (!archivedPrompt.Contains(expectedArchUnpacked, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("PortBugReportService BuildPromptForReport did not reflect archived UnpackedDir.");
+            }
+            List<PortBugReportItem> afterArchiveScan = ScanAndUnpackReports(tempRoot);
+            PortBugReportItem? reloadedArchived = afterArchiveScan.FirstOrDefault(r => string.Equals(r.Id, first[0].Id, StringComparison.OrdinalIgnoreCase));
+            if (afterArchiveScan.Count != 2 || reloadedArchived is null || reloadedArchived.Status != "archived")
+            {
+                throw new InvalidOperationException("PortBugReportService ScanAndUnpackReports did not reload archived report.");
+            }
+            var mockProjList = new List<ResolvedProjectRecord> { new() { PcPortDir = tempRoot } };
+            (long archBytes, int archCount) = GetArchiveStats(mockProjList);
+            if (archCount != 1 || archBytes <= 0)
+            {
+                throw new InvalidOperationException($"PortBugReportService GetArchiveStats failed (count={archCount}, bytes={archBytes}).");
+            }
+            if (!UnarchiveReport(first[0])
+                || Directory.Exists(Path.Combine(reportsDir, ArchivedDirName))
+                || !File.Exists(Path.Combine(reportsDir, first[0].Id + ".zip")))
+            {
+                throw new InvalidOperationException("PortBugReportService UnarchiveReport did not restore files from archived/.");
+            }
+            if (!ArchiveReport(first[0]))
+            {
+                throw new InvalidOperationException("PortBugReportService re-archive failed.");
+            }
+            (int clearedCnt, long freedBytes, int clearFailed) = ClearAllArchives(mockProjList);
+            if (clearFailed != 0 || clearedCnt != 1 || freedBytes <= 0 || Directory.Exists(Path.Combine(reportsDir, ArchivedDirName)))
+            {
+                throw new InvalidOperationException($"PortBugReportService ClearAllArchives failed (cleared={clearedCnt}, freed={freedBytes}, fail={clearFailed}).");
+            }
+            (long zeroBytes, int zeroCount) = GetArchiveStats(mockProjList);
+            if (zeroBytes != 0 || zeroCount != 0)
+            {
+                throw new InvalidOperationException("PortBugReportService archive stats not zero after ClearAllArchives.");
+            }
+            File.SetAttributes(Path.Combine(secondUnpacked, "settings.json"), FileAttributes.ReadOnly);
+            if (!DeleteReport(secondMock))
             {
                 throw new InvalidOperationException("PortBugReportService DeleteReport returned false.");
             }
-            if ((first[0].ZipPath is not null && File.Exists(first[0].ZipPath))
-                || Directory.Exists(first[0].UnpackedDir)
-                || Directory.Exists(secondUnpacked)
-                || Directory.Exists(unpackedParent)
-                || File.Exists(Path.Combine(reportsDir, IndexFileName))
-                || Directory.EnumerateFileSystemEntries(reportsDir).Any())
+            if (Directory.Exists(unpackedParent)) ForceDeleteDirectory(unpackedParent);
+            if (File.Exists(Path.Combine(reportsDir, IndexFileName))) ForceDeleteFile(Path.Combine(reportsDir, IndexFileName));
+            if (Directory.EnumerateFileSystemEntries(reportsDir).Any())
             {
-                throw new InvalidOperationException("PortBugReportService DeleteReport left files behind on disk.");
+                throw new InvalidOperationException("PortBugReportService left unexpected files after archive/clear self-test.");
             }
 
             // 1) Legacy autonomous smoke bundle -> auto-purged

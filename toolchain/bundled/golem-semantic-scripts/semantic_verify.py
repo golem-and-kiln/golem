@@ -40,7 +40,10 @@ AUTO_DATA_RE = re.compile(
 HEX_GLOBAL_RE = re.compile(
     r"\bg[A-Za-z0-9_]*_(?:8[01]|0[012])[0-9A-Fa-f]{6}\b|\b(?:D|jtbl|lbl)_[0-9A-Fa-f]{6,8}\b"
 )
-HEX_FUNC_REF_RE = re.compile(r"\b(?:func|sub)_[0-9A-Fa-f]{6,8}\b")
+HEX_FUNC_REF_RE = re.compile(
+    r"\b(?:func|sub)_[0-9A-Fa-f]{6,8}\b|"
+    r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9]+_(?:Proc|StepMethod|EvalFloat|Vtable\d+_Slot\d+)(?:_\d+)?\b"
+)
 PTR_CAST_HELPER_RE = re.compile(
     r"\b[A-Za-z0-9_]*(?:"
     r"S32ToPtr|U32ToPtr|PtrToS32|PtrToU32|IntToPtr|ByteAdd|WordPtrConv|"
@@ -49,7 +52,9 @@ PTR_CAST_HELPER_RE = re.compile(
     r"_OffsetAddr|_MakeOpaque|"
     r"_(?:ptr_to_[su]32(?:_ptr)?|[su]32_to_ptr|addr_to_ptr|void_to_[su]32|"
     r"bytes_to_[su]32_ptr|byte_offset_[A-Za-z0-9_]+|bytes_offset|ptr_offset_[A-Za-z0-9_]+)"
-    r")\b"
+    r")\b|"
+    r"\b[a-z]{2,8}_c?view_[A-Z][A-Za-z0-9_]*\s*\(|"
+    r"\b[a-z]{2,8}_c?(?:w32|varw|i64|f64|as_vt|stack_addr)\s*\("
 )
 POLISH_MAX_FILE_LINES = 1800
 POLISH_MAX_FILE_BYTES = 95 * 1024
@@ -61,7 +66,10 @@ FUNC_DEF_RE = re.compile(
 )
 STRUCT_RE = re.compile(r"(?:typedef\s+)?struct\s+(\w*)\s*\{([^{}]*)\}\s*(\w*)\s*;", re.S)
 FIELD_DECL_RE = re.compile(r"^\s*(?:const\s+|volatile\s+)*([A-Za-z_]\w*(?:\s*\*+)?)\s+([^;]+);", re.M)
-UNKNOWN_FIELD_RE = re.compile(r"unk(?:_?[0-9A-Fa-f]+)?(?:_\w*)?$")
+UNKNOWN_FIELD_RE = re.compile(
+    r"(?:unk(?:_?[0-9A-Fa-f]+)?(?:_\w*)?|"
+    r"(?:field|fval|uval|sval|pval|ptr|word|qword|half|flag|byte)_[0-9A-Fa-f]{2,4})$"
+)
 PADDING_FIELD_RE = re.compile(r"pad(?:_?[0-9A-Fa-f]+)?(?:_\d+)?$")
 COMMENTS_AND_STRINGS_RE = re.compile(
     r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'",
@@ -70,6 +78,8 @@ COMMENTS_AND_STRINGS_RE = re.compile(
 MATCH_NOTE_RE = re.compile(r"(?://|/\*)\s*match:")
 BATCH_FILENAME_RE = re.compile(r"(?:^|_)band_[0-9a-f]+|(?:^|_)w\d+$", re.I)
 PART_FILENAME_RE = re.compile(r"(?:^|_)(?:part|chunk|batch|slice)\d+$", re.I)
+WAVE_STRUCT_NAME_RE = re.compile(r"(?:W\d{1,3}(?:$|[A-Z_])|_w\d{1,3}(?:_|$)|Part\d{2,3}(?:$|[A-Z_]))")
+TODO_COMMENT_RE = re.compile(r"\b(?:TODO|FIXME)\b", re.I)
 
 SDK_QUARANTINE_MARKERS = (
     "sdk_quarantined",
@@ -95,17 +105,24 @@ ANTI_CHEAT_RULES = {
         r"\b[A-Za-z0-9_]*_(?:ptr_to_[su]32(?:_ptr)?|[su]32_to_ptr|addr_to_ptr|void_to_[su]32|"
         r"bytes_to_[su]32_ptr|byte_offset_[A-Za-z0-9_]+|bytes_offset|ptr_offset_[A-Za-z0-9_]+)\s*\(|"
         r"\b(?:READ|WRITE)_(?:U|S|F)(?:8|16|32|64)\s*\(\s*[^,)]*\+|"
-        r"\(\s*uintptr_t\s*\)\s*(?:\([^()]*\)|[A-Za-z_]\w*)\s*\+\s*(?:0x[0-9A-Fa-f]+|\d+)"
+        r"\(\s*uintptr_t\s*\)\s*(?:\([^()]*\)|[A-Za-z_]\w*)\s*\+\s*(?:0x[0-9A-Fa-f]+|\d+)|"
+        r"\b[a-z]{2,8}_c?view_[A-Z][A-Za-z0-9_]*\s*\(|"
+        r"\b[a-z]{2,8}_c?(?:w32|varw|i64|f64|as_vt|stack_addr)\s*\("
     ),
     "m2c-name": re.compile(
         r"(?<![.>])\b(?:"
         r"p_arg_\d+|arg_?\d+|param_[1-9]\d*|"
         r"[ui]?Var\d+|p[cuif]Var\d+|"
         r"local_(?:res)?(?:[0-9][0-9A-Fa-f]*|[a-fA-F][0-9][0-9A-Fa-f]*)|"
+        r"local_slot_[0-9A-Fa-f]{1,4}|frame_sp|sp_slot_[0-9A-Fa-f]{1,4}|"
+        r"(?:saved_val|acc_val|cur_val|next_val|cur_arg|f_tmp|f_acc|step_val)_[0-9]+|"
         r"temp_\w+|var_\w+|phi_\w+|sp[0-9A-F]{1,3}|saved_reg_\w+|"
         r"(?:tmp|loc|reg)_(?:v[01]|a[0-3]|t[0-9]|s[0-8]|k[01]|at|gp|sp|fp|ra|lo|hi|f(?:[0-9]|[12][0-9]|3[01])|r\d+|\d+)(?:_\d+)?|"
         r"stk_[0-9A-Fa-f]{1,4}"
         r")\b"
+    ),
+    "auto-func-name": re.compile(
+        r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9]+_(?:Proc|StepMethod|EvalFloat|Vtable\d+_Slot\d+)(?:_\d+)?\b"
     ),
     "goto-emulation": re.compile(
         r"\bflow_block\b|\bflow_jump\b|"
@@ -359,10 +376,33 @@ def _iter_rule_findings(
     return out
 
 
+_VOID_SUPPRESSION_RE = re.compile(r"^\s*\(void\)\s*\w+\s*;\s*$", re.M)
+_SUSPECT_VOID_RE = re.compile(
+    r"^\s*\(void\)\s*(?:local_slot_|frame_|sp_|saved_val|acc_val|cur_val|next_val|state_val|cur_arg|f_tmp|f_acc|step_val)\w*\s*;\s*$",
+    re.M,
+)
+
+
+def _dead_store_suppression_findings(code: str) -> list[tuple[int, str, str]]:
+    out: list[tuple[int, str, str]] = []
+    matches = list(FUNC_DEF_RE.finditer(code))
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(code)
+        body = code[m.start() : end]
+        susp = len(_SUSPECT_VOID_RE.findall(body))
+        tot = len(_VOID_SUPPRESSION_RE.findall(body))
+        if susp >= 6 or tot >= 20:
+            ln = code.count("\n", 0, m.start()) + 1
+            out.append((ln, "dead-store-suppression", f"{max(susp, tot)}x (void) <var>; in {m.group(1)}"))
+    return out
+
+
 def anti_cheat_findings(c_path: Path) -> list[tuple[int, str, str]]:
     text = c_path.read_text(encoding="utf-8", errors="replace")
     code = blank_comments_and_strings(text)
-    return _iter_rule_findings(code, ANTI_CHEAT_RULES)
+    out = _iter_rule_findings(code, ANTI_CHEAT_RULES)
+    out.extend(_dead_store_suppression_findings(code))
+    return out
 
 
 def builtin_lint_findings(c_path: Path, allow_part_filenames: bool = False) -> list[tuple[int, str, str]]:
@@ -380,6 +420,7 @@ def builtin_lint_findings(c_path: Path, allow_part_filenames: bool = False) -> l
     if not allow_part_filenames and PART_FILENAME_RE.search(c_path.stem):
         out.append((1, "part-filename", c_path.name))
     out.extend(_iter_rule_findings(code, BUILTIN_READABILITY_RULES, noted))
+    out.extend(_dead_store_suppression_findings(code))
     return out
 
 
@@ -409,15 +450,23 @@ def scan_structs(headers: list[Path]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for hdr in headers:
         raw = hdr.read_text(encoding="utf-8", errors="replace")
-        text = re.sub(r"//[^\n]*|/\*.*?\*/", "", raw, flags=re.S)
-        for tag, body, typedef_name in STRUCT_RE.findall(text):
+        raw_lines = raw.splitlines()
+        text = blank_comments_and_strings(raw)
+        for m in STRUCT_RE.finditer(text):
+            tag, body, typedef_name = m.group(1), m.group(2), m.group(3)
+            body_offset = m.start(2)
             name = typedef_name or tag
             if not name:
                 continue
             fields = 0
             named = 0
             padding = 0
+            todo_fields = 0
             for fm in FIELD_DECL_RE.finditer(body):
+                start_ln = raw.count("\n", 0, body_offset + fm.start())
+                end_ln = raw.count("\n", 0, body_offset + fm.end())
+                decl_snippet = "\n".join(raw_lines[start_ln : end_ln + 1])
+                line_has_todo = bool(TODO_COMMENT_RE.search(decl_snippet))
                 for part in fm.group(2).split(","):
                     ident = part.strip().lstrip("*")
                     ident = re.split(r"[\[:=]", ident, maxsplit=1)[0].strip()
@@ -429,14 +478,31 @@ def scan_structs(headers: list[Path]) -> list[dict[str, Any]]:
                         fields += 1
                         if not UNKNOWN_FIELD_RE.match(ident):
                             named += 1
+                        if line_has_todo:
+                            todo_fields += 1
             if fields > 0:
                 rows.append({
                     "name": name,
                     "fields": fields,
                     "named_fields": named,
                     "padding_fields": padding,
+                    "todo_fields": todo_fields,
+                    "is_wave_dup": bool(WAVE_STRUCT_NAME_RE.search(name)),
                 })
     return rows
+
+
+def scan_wave_structs(repo: Path, headers: list[Path]) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for hdr in headers:
+        rel = hdr.relative_to(repo).as_posix()
+        raw = hdr.read_text(encoding="utf-8", errors="replace")
+        text = blank_comments_and_strings(raw)
+        for tag, _body, typedef_name in STRUCT_RE.findall(text):
+            name = typedef_name or tag
+            if name and WAVE_STRUCT_NAME_RE.search(name):
+                out.append((rel, name))
+    return out
 
 
 def scan_source_debt(c_paths: list[Path], scan_mod: Any) -> dict[str, int]:
@@ -846,6 +912,8 @@ def main() -> int:
     ap.add_argument("--observer", action="store_true", help="Notify Decomp Observer after emitting summary.json")
     ap.add_argument("--clang-results", type=Path, default=None, help="Optional precomputed JSON map of relpath -> bool")
     ap.add_argument("--allow-part-filenames", action="store_true", help="Allow legacy numbered _partXX/_chunkXX filenames")
+    ap.add_argument("--allow-wave-structs", action="store_true", help="Allow legacy per-wave/per-part duplicated structs")
+    ap.add_argument("--require-shadow", action="store_true", help="Fail if oracle_overrides > 0 without clean shadow verification runs")
     args = ap.parse_args()
 
     repo = args.repo.resolve()
@@ -855,6 +923,7 @@ def main() -> int:
 
     verify_cfg = load_json_if(repo / "config" / "verify_config.json")
     allow_part_filenames = bool(args.allow_part_filenames or verify_cfg.get("allow_part_filenames", False))
+    allow_wave_structs = bool(args.allow_wave_structs or verify_cfg.get("allow_wave_structs", False))
 
     platform = detect_platform(repo, args.platform)
     mode, verify_label = detect_mode_and_verify(repo, platform)
@@ -1092,15 +1161,24 @@ def main() -> int:
     # Readability & struct coverage
     src_debt = scan_source_debt(studio_c, scan_mod)
     struct_rows = scan_structs(studio_h)
+    if not allow_wave_structs:
+        for wrel, wname in scan_wave_structs(repo, studio_h):
+            total_lint += 1
+            lint_by_rule["wave-struct-dup"] = lint_by_rule.get("wave-struct-dup", 0) + 1
     data_map = sym_info["data_addr_to_name"]
     named_globals = sum(1 for n in data_map.values() if not AUTO_DATA_RE.match(n))
     total_globals = max(len(data_map), named_globals)
+    total_struct_fields = sum(r["fields"] for r in struct_rows)
+    named_struct_fields = sum(r["named_fields"] for r in struct_rows)
+    todo_struct_fields = sum(int(r.get("todo_fields", 0)) for r in struct_rows)
 
     readability_measures = {
         "total_structs": len(struct_rows),
-        "recovered_structs": sum(1 for r in struct_rows if r["named_fields"] == r["fields"]),
-        "total_fields": sum(r["fields"] for r in struct_rows),
-        "named_fields": sum(r["named_fields"] for r in struct_rows),
+        "recovered_structs": sum(1 for r in struct_rows if r["named_fields"] == r["fields"] and int(r.get("todo_fields", 0)) == 0),
+        "total_fields": total_struct_fields,
+        "named_fields": named_struct_fields,
+        "unnamed_fields": max(0, total_struct_fields - named_struct_fields),
+        "todo_fields": todo_struct_fields,
         "padding_fields": sum(r["padding_fields"] for r in struct_rows),
         **src_debt,
         "total_globals": total_globals,
@@ -1108,6 +1186,7 @@ def main() -> int:
     }
 
     override_count, shadow_calls, shadow_mismatches = read_oracle_stats(repo)
+    shadow_verified = shadow_calls > 0 and shadow_mismatches == 0
 
     total_units = max(len(authored_units) + (1 if sdk_unit_funcs > 0 else 0), 1)
     complete_units = sum(1 for u in authored_units if u["complete"])
@@ -1130,6 +1209,7 @@ def main() -> int:
         "oracle_verified_functions": override_count,
         "oracle_shadow_calls": shadow_calls,
         "oracle_shadow_mismatches": shadow_mismatches,
+        "shadow_verified": shadow_verified,
         "semantic_verified_code": game_verified_bytes,
         "semantic_verified_functions": game_verified_funcs,
         "total_code": total_code,
@@ -1227,6 +1307,9 @@ def main() -> int:
         clean_c_pct=clean_c_pct,
         verified_pct=verified_pct,
     )
+    polish_measures["shadow_calls"] = shadow_calls
+    polish_measures["shadow_mismatches"] = shadow_mismatches
+    polish_measures["shadow_verified"] = shadow_verified
 
     top_unresolved_externs = [
         sym for sym, _ in sorted(unresolved_extern_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
@@ -1302,14 +1385,20 @@ def main() -> int:
         f"semantic={game_verified_funcs}/{total_funcs} fns ({pct(game_verified_bytes, max(total_code, 1)):.2f}%) | "
         f"named={named_funcs}/{total_funcs} | sdk_quarantined={sdk_unit_funcs} | "
         f"clang_files={sum(1 for v in clang_ok_map.values() if v)}/{len(studio_c)} | lint={total_lint} | "
-        f"oracle_overrides={override_count}"
+        f"oracle_overrides={override_count} | shadow_calls={shadow_calls} | shadow_mismatches={shadow_mismatches}"
     )
+    if override_count > 0 and shadow_calls == 0:
+        print(
+            "[semantic_verify] warning: oracle_overrides > 0 but shadow_calls == 0 "
+            "(build/semantic_verify_report.json missing or empty; run Stage 4 -DVERIFY_SEMANTIC=1 harness)"
+        )
     print(
         f"[semantic_verify] polish={polish_measures['percent']:.1f}% "
         f"(gates={polish_measures['gates_passed']}/{polish_measures['gates_total']}, "
         f"hex_glb={polish_measures['hex_globals']}, hex_fn={polish_measures['hex_func_refs']}, "
         f"ptr_cast={polish_measures['ptr_cast_helpers']}, oversized={polish_measures['oversized_files']}, "
-        f"export={'yes' if polish_measures['export_ready'] else 'no'})"
+        f"export={'yes' if polish_measures['export_ready'] else 'no'}, "
+        f"todo_fields={todo_struct_fields})"
     )
     if total_lint > 0:
         breakdown = ", ".join(f"{k}={v}" for k, v in sorted(lint_by_rule.items()))
@@ -1334,6 +1423,9 @@ def main() -> int:
         ])
 
     strict_ok = (total_lint == 0 and all(clang_ok_map.values()))
+    shadow_ok = (override_count == 0) or (shadow_calls > 0 and shadow_mismatches == 0)
+    if args.require_shadow and not shadow_ok:
+        return 1
     if args.require_polish and (not polish_measures["ready"] or not strict_ok):
         return 1
     return 0 if strict_ok else (1 if args.strict else 0)

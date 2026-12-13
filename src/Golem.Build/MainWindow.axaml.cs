@@ -530,16 +530,16 @@ public partial class MainWindow : Window
         {
             if (view is Views.ICanvasHost host)
             {
-                host.CanvasView.ViewPortRequested += _ =>
+                host.CanvasView.OpenDecompRequested += snap =>
                 {
-                    PushNavHistory();
-                    if (_activeViewId == ViewGameDetail)
+                    string? dir = ResolveDecompExplorerDir(snap);
+                    if (!string.IsNullOrWhiteSpace(dir))
                     {
-                        GameDetailWorkspaceHost.SelectTab(Views.GameDetailWorkspaceView.TabPcPort);
+                        OpenExistingFolderInExplorer(dir);
                     }
                     else
                     {
-                        OpenGameDetailForTitleOrSnapshot(_activePlatformId, _selectedGameTitle, Views.GameDetailWorkspaceView.TabPcPort);
+                        host.CanvasView.ShowActionFeedback("Decomp folder not found");
                     }
                 };
                 host.CanvasView.GeneratePromptRequested += async snap =>
@@ -595,7 +595,11 @@ public partial class MainWindow : Window
                 OpenGameDetailForTitleOrSnapshot(target.Platform, target.Title, Views.GameDetailWorkspaceView.TabPcPort);
             }
         };
-        BugReportsWorkspaceHost.ReportsChanged += () => ScanAndRenderAll(followStateFile: false);
+        BugReportsWorkspaceHost.ReportsChanged += () =>
+        {
+            ScanAndRenderAll(followStateFile: false);
+            AppSettingsWorkspaceHost.RefreshBugArchiveUi();
+        };
         BugReportsWorkspaceHost.OpenGameRequested += (platId, title) =>
         {
             OpenGameDetailForTitleOrSnapshot(platId, title, Views.GameDetailWorkspaceView.TabPcPort);
@@ -632,6 +636,13 @@ public partial class MainWindow : Window
             SelectWorkspaceView(ViewToolchain, persist: true);
         };
         AppSettingsWorkspaceHost.ScrapeMissingRequested += ScrapeMissingLibraryAsync;
+        AppSettingsWorkspaceHost.ResolveBugArchiveStats = () => PortBugReportService.GetArchiveStats(_resolvedProjects);
+        AppSettingsWorkspaceHost.ClearBugArchiveRequested = () =>
+        {
+            var res = PortBugReportService.ClearAllArchives(_resolvedProjects);
+            ScanAndRenderAll(followStateFile: false);
+            return res;
+        };
         AppSettingsWorkspaceHost.ResolveSendTargets = () => _buildSyncService?.GetAvailableSendTargets() ?? [];
         AppSettingsWorkspaceHost.SendAllSavesRequested += async (peerId, progress, ct) =>
         {
@@ -2619,6 +2630,31 @@ public partial class MainWindow : Window
             {
                 throw new InvalidOperationException("Empty 0% progress bars must not display a '0%' label.");
             }
+            var trackWidths = LibraryHomeWorkspaceHost.GetVisualDescendants()
+                .OfType<Border>()
+                .Where(b => string.Equals(b.Name, "ProgressBarTrack", StringComparison.Ordinal) && b.Bounds.Width > 0.5)
+                .Select(b => b.Bounds.Width)
+                .ToList();
+            if (trackWidths.Count >= 2 && trackWidths.Max() - trackWidths.Min() > 0.5)
+            {
+                throw new InvalidOperationException($"All percentage progress bars must share identical track width (min={trackWidths.Min():F1}, max={trackWidths.Max():F1}).");
+            }
+            var footerWithTitle = LibraryHomeWorkspaceHost.GetVisualDescendants()
+                .OfType<Button>()
+                .Where(b => b.Classes.Contains("gameCoverCardBtn"))
+                .FirstOrDefault(b =>
+                    b.Tag is string cardTitle
+                    && b.Content is Panel p
+                    && p.Children.Count > 0
+                    && p.Children[0] is Border surf
+                    && surf.Child is StackPanel cardContent
+                    && cardContent.Children.Count >= 2
+                    && cardContent.Children[1] is StackPanel footer
+                    && footer.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, cardTitle, StringComparison.OrdinalIgnoreCase)));
+            if (footerWithTitle is not null)
+            {
+                throw new InvalidOperationException($"Home card '{footerWithTitle.Tag}' should not render a footer title under the cover.");
+            }
             if (_unifiedGames.Any(g => Views.LibraryHomeWorkspaceView.IsGolemCompleteDecomp(g) && !Views.LibraryHomeWorkspaceView.IsModReadyCard(g))
                 && !LibraryHomeWorkspaceHost.GetVisualDescendants()
                     .OfType<TextBlock>()
@@ -2806,12 +2842,16 @@ public partial class MainWindow : Window
             }
             Console.WriteLine("[self-test] Smart ROM title filtering on Home cards & helper cases (OK)");
 
-            List<List<string>> cardTextGroups = LibraryHomeWorkspaceHost
+            var homeCardButtons = LibraryHomeWorkspaceHost
                 .GetVisualDescendants()
                 .OfType<Button>()
                 .Where(b => b.Classes.Contains("gameCoverCardBtn"))
-                .Select(b => b.GetVisualDescendants().OfType<TextBlock>().Select(tb => tb.Text ?? "").Where(t => !string.IsNullOrWhiteSpace(t)).ToList())
                 .ToList();
+            Button? FindHomeCardBtn(string title) =>
+                homeCardButtons.FirstOrDefault(b => string.Equals(b.Tag as string, title, StringComparison.OrdinalIgnoreCase));
+            static List<string> GetHomeCardTexts(Button? b) => b is null
+                ? []
+                : b.GetVisualDescendants().OfType<TextBlock>().Select(tb => tb.Text ?? "").Where(t => !string.IsNullOrWhiteSpace(t)).ToList();
 
             UnifiedGameEntry? kf4Entry = _unifiedGames.FirstOrDefault(g =>
                 string.Equals(g.GameKey, "king-s-field-iv", StringComparison.OrdinalIgnoreCase)
@@ -2827,10 +2867,10 @@ public partial class MainWindow : Window
                     throw new InvalidOperationException(
                         $"King's Field IV expected byte-match + holyland 100%, got byteMatch={kf4Entry.HasByteMatchReference}, port='{kf4Entry.ExternalPcPortName}', decomp={kf4Entry.DecompPercent}, pcPort={kf4Entry.PcPortPercent}.");
                 }
-                List<string>? kf4Card = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, kf4Entry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                if (kf4Card is null || !kf4Card.Contains("Mod Ready", StringComparer.Ordinal))
+                List<string> kf4Card = GetHomeCardTexts(FindHomeCardBtn(kf4Entry.DisplayTitle));
+                if (!kf4Card.Contains("Mod Ready", StringComparer.Ordinal))
                 {
-                    throw new InvalidOperationException($"King's Field IV Home card missing 'Mod Ready' label: [{string.Join(", ", kf4Card ?? [])}].");
+                    throw new InvalidOperationException($"King's Field IV Home card missing 'Mod Ready' label: [{string.Join(", ", kf4Card)}].");
                 }
             }
 
@@ -2847,10 +2887,10 @@ public partial class MainWindow : Window
                     throw new InvalidOperationException(
                         $"Silent Hill expected byte-match + Silent Hill PC 100%, got byteMatch={sh1Entry.HasByteMatchReference}, port='{sh1Entry.ExternalPcPortName}', decomp={sh1Entry.DecompPercent}, pcPort={sh1Entry.PcPortPercent}.");
                 }
-                List<string>? sh1Card = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, sh1Entry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                if (sh1Card is null || !sh1Card.Contains("Mod Ready", StringComparer.Ordinal))
+                List<string> sh1Card = GetHomeCardTexts(FindHomeCardBtn(sh1Entry.DisplayTitle));
+                if (!sh1Card.Contains("Mod Ready", StringComparer.Ordinal))
                 {
-                    throw new InvalidOperationException($"Silent Hill Home card missing 'Mod Ready' label: [{string.Join(", ", sh1Card ?? [])}].");
+                    throw new InvalidOperationException($"Silent Hill Home card missing 'Mod Ready' label: [{string.Join(", ", sh1Card)}].");
                 }
             }
 
@@ -2860,8 +2900,8 @@ public partial class MainWindow : Window
                     string.Equals(g.DisplayTitle, snapshotTitle, StringComparison.OrdinalIgnoreCase)
                     && g.Snapshot is not null);
                 if (snapEntry is null) continue;
-                List<string>? snapCard = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, snapEntry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                if (snapCard is not null && snapCard.Contains("byte-match", StringComparer.Ordinal))
+                List<string> snapCard = GetHomeCardTexts(FindHomeCardBtn(snapEntry.DisplayTitle));
+                if (snapCard.Contains("byte-match", StringComparer.Ordinal))
                 {
                     throw new InvalidOperationException($"Snapshot-backed game '{snapshotTitle}' should not render 'byte-match' label on Home card.");
                 }
@@ -2880,22 +2920,15 @@ public partial class MainWindow : Window
             }
             if (hasPublishedRepoDirs && publishedEntries.Count > 0)
             {
-                var cardButtons = LibraryHomeWorkspaceHost
-                    .GetVisualDescendants()
-                    .OfType<Button>()
-                    .Where(b => b.Classes.Contains("gameCoverCardBtn"))
-                    .ToList();
-
                 foreach (UnifiedGameEntry pubEntry in publishedEntries)
                 {
-                    List<string>? pubCardTexts = cardTextGroups.FirstOrDefault(g => g.Any(t => string.Equals(t, pubEntry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
-                    if (pubCardTexts is not null && pubCardTexts.Contains("published on github", StringComparer.Ordinal))
+                    Button? pubBtn = FindHomeCardBtn(pubEntry.DisplayTitle);
+                    List<string> pubCardTexts = GetHomeCardTexts(pubBtn);
+                    if (pubCardTexts.Contains("published on github", StringComparer.Ordinal))
                     {
                         throw new InvalidOperationException($"Published game '{pubEntry.DisplayTitle}' should no longer show bottom 'published on github' text.");
                     }
 
-                    Button? pubBtn = cardButtons.FirstOrDefault(b =>
-                        b.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, pubEntry.DisplayTitle, StringComparison.OrdinalIgnoreCase)));
                     Grid? starBadge = pubBtn?.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => string.Equals(g.Name, "PublishedStarBadge", StringComparison.Ordinal));
                     var starPath = starBadge?.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault(p => string.Equals(p.Name, "PublishedStarIcon", StringComparison.Ordinal));
                     if (starBadge is null
@@ -2944,7 +2977,7 @@ public partial class MainWindow : Window
                         .GetVisualDescendants()
                         .OfType<Button>()
                         .Where(b => b.Classes.Contains("gameCoverCardBtn"))
-                        .FirstOrDefault(b => b.GetVisualDescendants().OfType<TextBlock>().Any(tb => string.Equals(tb.Text, publishedEntries[0].DisplayTitle, StringComparison.OrdinalIgnoreCase)));
+                        .FirstOrDefault(b => string.Equals(b.Tag as string, publishedEntries[0].DisplayTitle, StringComparison.OrdinalIgnoreCase));
                     Grid? solidBadge = toggledBtn?.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => string.Equals(g.Name, "PublishedStarBadge", StringComparison.Ordinal));
                     var solidPath = solidBadge?.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Path>().FirstOrDefault(p => string.Equals(p.Name, "PublishedStarIcon", StringComparison.Ordinal));
                     if (solidBadge is null || solidPath is null || !Equals(solidBadge.Tag, "solid-gold-star") || ReferenceEquals(solidPath.Fill, Brushes.Transparent))
@@ -3375,6 +3408,13 @@ public partial class MainWindow : Window
             finally
             {
                 AppSettingsWorkspaceHost.SetSnapshotReminderDays(origSnapshotDays);
+            }
+            AppSettingsWorkspaceHost.SelectSection(Views.AppSettingsWorkspaceView.SectionBugReports);
+            if (!string.Equals(AppSettingsWorkspaceHost.ActiveSectionId, Views.AppSettingsWorkspaceView.SectionBugReports, StringComparison.Ordinal)
+                || !AppSettingsWorkspaceHost.IsClearBugArchiveButtonVisible
+                || string.IsNullOrWhiteSpace(AppSettingsWorkspaceHost.BugArchiveSizeLabel))
+            {
+                throw new InvalidOperationException("Settings Bug Reports section / Clear Archive button + size check failed.");
             }
             AppSettingsWorkspaceHost.SelectSection(Views.AppSettingsWorkspaceView.SectionGolemPlay);
             if (!string.Equals(AppSettingsWorkspaceHost.ActiveSectionId, Views.AppSettingsWorkspaceView.SectionGolemPlay, StringComparison.Ordinal)
@@ -4203,10 +4243,15 @@ public partial class MainWindow : Window
         }
         GameCanvasSnapshot? dw = _gamesByPlatform.GetValueOrDefault(PlatformIds.Ps2, [])
             .FirstOrDefault(g => g.Title.Contains("Darkwatch", StringComparison.OrdinalIgnoreCase));
+        bool dwHasDecompProgress = dw is not null
+            && !string.IsNullOrWhiteSpace(dw.DecompDir)
+            && (File.Exists(System.IO.Path.Combine(dw.DecompDir, "docs", "progress", "summary.json"))
+                || File.Exists(System.IO.Path.Combine(dw.DecompDir, "build", "readability.json")));
         if (dw is not null
-            && (dw.PipelineSteps[3].Percent >= 5.0
-                || dw.PipelineSteps[4].Percent >= 5.0
-                || dw.PipelineSteps[5].Percent >= 5.0
+            && ((!dwHasDecompProgress
+                    && (dw.PipelineSteps[3].Percent >= 5.0
+                        || dw.PipelineSteps[4].Percent >= 5.0
+                        || dw.PipelineSteps[5].Percent >= 5.0))
                 || (dw.PortReport?.PortPercent ?? 0.0) != 0.0))
         {
             throw new InvalidOperationException(

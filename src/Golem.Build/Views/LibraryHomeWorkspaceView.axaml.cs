@@ -423,19 +423,6 @@ public partial class LibraryHomeWorkspaceView : UserControl
 
         Control coverVisual = BuildCoverVisual(entry, accentHex);
 
-        var titleText = new TextBlock
-        {
-            Text = entry.DisplayTitle,
-            FontSize = 12.5,
-            FontWeight = FontWeight.SemiBold,
-            Foreground = ParseBrush("#F8FAFC", "#F8FAFC"),
-            TextWrapping = TextWrapping.Wrap,
-            MaxLines = 2,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            LineHeight = 16,
-            MinHeight = 32
-        };
-
         Control statusArea;
         if (IsModReadyCard(entry))
         {
@@ -443,7 +430,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
             {
                 Width = 150.0,
                 Height = 24.0,
-                Margin = new Thickness(0, 2, 0, 0),
+                Margin = new Thickness(0),
                 HorizontalAlignment = HorizontalAlignment.Left
             };
             modReadySlot.Children.Add(new TextBlock
@@ -576,7 +563,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
             statusArea = new StackPanel
             {
                 Spacing = 2,
-                Margin = new Thickness(0, 2, 0, 0),
+                Margin = new Thickness(0),
                 Children =
                 {
                     decompSlot,
@@ -587,9 +574,9 @@ public partial class LibraryHomeWorkspaceView : UserControl
 
         var footerChildren = new StackPanel
         {
-            Spacing = 6,
-            Margin = new Thickness(10, 9, 10, 10),
-            Children = { titleText, statusArea }
+            Spacing = 0,
+            Margin = new Thickness(10, 7, 10, 8),
+            Children = { statusArea }
         };
 
         var cardContent = new StackPanel
@@ -629,6 +616,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
         var btn = new Button
         {
             Classes = { "gameCoverCardBtn" },
+            Tag = entry.DisplayTitle,
             Width = CardWidth,
             Margin = new Thickness(0, 0, 14, 16),
             Content = new Panel { Children = { surface, frame } },
@@ -961,6 +949,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
         double visualPct = Math.Max(clamped, 3.0);
         var track = new Border
         {
+            Name = "ProgressBarTrack",
             Height = 4.5,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
@@ -1007,6 +996,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
             FontWeight = FontWeight.SemiBold,
             LineHeight = 11,
             Foreground = ParseBrush(labelHex, fillHex),
+            TextAlignment = TextAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right
         };
@@ -1015,7 +1005,7 @@ public partial class LibraryHomeWorkspaceView : UserControl
         {
             Width = slotWidth,
             Height = 11.0,
-            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("*,28"),
             VerticalAlignment = VerticalAlignment.Center
         };
         Grid.SetColumn(track, 0);
