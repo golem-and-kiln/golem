@@ -185,7 +185,7 @@ public static class Program
         })
         {
             IsBackground = true,
-            Name = "GolemPlaySigExitWatchdog"
+            Name = "GolemSigExitWatchdog"
         };
         watchdog.Start();
 

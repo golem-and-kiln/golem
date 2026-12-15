@@ -40,7 +40,7 @@ public sealed class ProtonManagerService : IDisposable
         {
             Timeout = TimeSpan.FromMinutes(30)
         };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("GolemPlay/1.0");
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("Golem/1.0");
     }
 
     public async Task<List<ProtonReleaseOption>> FetchAvailableVersionsAsync(CancellationToken ct = default)

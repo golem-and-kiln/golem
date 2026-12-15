@@ -18,6 +18,7 @@ public sealed class UpdateCheckResult
     public string DownloadUrl { get; set; } = "";
     public string AssetName { get; set; } = "";
     public bool RequiresGitHubAuth { get; set; }
+    public bool UseReversePush { get; set; }
     public string ExpectedSha256 { get; set; } = "";
     public long ExpectedSizeBytes { get; set; }
     public string Message { get; set; } = "";
@@ -76,19 +77,35 @@ public sealed class GolemPlayUpdaterService : IDisposable
         _rangeHttp.DefaultRequestHeaders.UserAgent.ParseAdd("Golem-Updater/1.0");
     }
 
-    public async Task<UpdateCheckResult> CheckForUpdateAsync(
+    public Task<UpdateCheckResult> CheckForUpdateAsync(
         PlaySettings settings,
         (string Host, int Port)? lanBuildTarget,
         LocalBuildInfo current,
         CancellationToken ct = default,
-        string? lanAuthToken = null)
+        string? lanAuthToken = null,
+        PlayUpdateManifest? pushedLanManifest = null)
+        => CheckForUpdateAsync(
+            settings,
+            lanBuildTarget is { } single ? [single] : Array.Empty<(string Host, int Port)>(),
+            current,
+            ct,
+            lanAuthToken,
+            pushedLanManifest);
+
+    public async Task<UpdateCheckResult> CheckForUpdateAsync(
+        PlaySettings settings,
+        IReadOnlyList<(string Host, int Port)>? lanBuildTargets,
+        LocalBuildInfo current,
+        CancellationToken ct = default,
+        string? lanAuthToken = null,
+        PlayUpdateManifest? pushedLanManifest = null)
     {
         var candidates = new List<UpdateCheckResult>();
         string? gitHubNote = null;
 
         using var ghCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task<UpdateCheckResult?>? lanTask = lanBuildTarget is not null
-            ? TryCheckLanBuildAsync(lanBuildTarget.Value.Host, lanBuildTarget.Value.Port, ct, lanAuthToken)
+        Task<UpdateCheckResult?>? lanTask = lanBuildTargets is { Count: > 0 }
+            ? TryCheckLanBuildCandidatesAsync(lanBuildTargets, ct, lanAuthToken)
             : null;
         Task<(UpdateCheckResult? Candidate, string? Error)> ghTask = TryCheckGitHubAsync(settings, ghCts.Token);
 
@@ -96,19 +113,25 @@ public sealed class GolemPlayUpdaterService : IDisposable
         if (lanTask is not null)
         {
             lanResult = await lanTask.ConfigureAwait(false);
-            if (lanResult is not null)
+        }
+
+        if (lanResult is null && pushedLanManifest is not null && !string.IsNullOrWhiteSpace(pushedLanManifest.BuildId))
+        {
+            lanResult = BuildReverseLanCandidate(pushedLanManifest);
+        }
+
+        if (lanResult is not null)
+        {
+            candidates.Add(lanResult);
+            if (lanResult.Manifest is not null && IsNewerBuild(lanResult.Manifest, current))
             {
-                candidates.Add(lanResult);
-                if (lanResult.Manifest is not null && IsNewerBuild(lanResult.Manifest, current))
+                if (!ghTask.IsCompleted)
                 {
-                    if (!ghTask.IsCompleted)
-                    {
-                        await Task.WhenAny(ghTask, Task.Delay(350, ct)).ConfigureAwait(false);
-                    }
-                    if (!ghTask.IsCompleted)
-                    {
-                        try { ghCts.Cancel(); } catch { }
-                    }
+                    await Task.WhenAny(ghTask, Task.Delay(350, ct)).ConfigureAwait(false);
+                }
+                if (!ghTask.IsCompleted)
+                {
+                    try { ghCts.Cancel(); } catch { }
                 }
             }
         }
@@ -134,8 +157,16 @@ public sealed class GolemPlayUpdaterService : IDisposable
 
         var newer = candidates
             .Where(c => c.Manifest is not null && IsNewerBuild(c.Manifest, current))
-            .OrderByDescending(c => ParseUtcOrMin(c.Manifest!.BuildUtc))
-            .ThenBy(c => string.Equals(c.Source, "LAN", StringComparison.OrdinalIgnoreCase) ? 0 : 1) // prefer fast LAN if identical build
+            .OrderByDescending(c => c, Comparer<UpdateCheckResult>.Create((a, b) =>
+            {
+                int verCmp = PortVersionService.CompareVersions(a.Manifest!.Version, b.Manifest!.Version);
+                if (verCmp != 0) return verCmp;
+                int utcCmp = ParseUtcOrMin(a.Manifest.BuildUtc).CompareTo(ParseUtcOrMin(b.Manifest.BuildUtc));
+                if (utcCmp != 0) return utcCmp;
+                int aLan = string.Equals(a.Source, "LAN", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                int bLan = string.Equals(b.Source, "LAN", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                return aLan.CompareTo(bLan);
+            }))
             .FirstOrDefault();
 
         if (newer is not null)
@@ -161,24 +192,75 @@ public sealed class GolemPlayUpdaterService : IDisposable
         };
     }
 
+    private async Task<UpdateCheckResult?> TryCheckLanBuildCandidatesAsync(
+        IReadOnlyList<(string Host, int Port)> targets,
+        CancellationToken ct,
+        string? lanAuthToken)
+    {
+        foreach (var (host, port) in targets)
+        {
+            if (ct.IsCancellationRequested) break;
+            if (string.IsNullOrWhiteSpace(host) || port <= 0) continue;
+            UpdateCheckResult? hit = await TryCheckLanBuildAsync(host, port, ct, lanAuthToken).ConfigureAwait(false);
+            if (hit is not null) return hit;
+        }
+        return null;
+    }
+
+    private static UpdateCheckResult BuildReverseLanCandidate(PlayUpdateManifest manifest)
+    {
+        bool isWin = OperatingSystem.IsWindows();
+        string rid = isWin ? "win-x64" : "linux-x64";
+        string assetName = isWin ? manifest.WindowsAssetName : manifest.LinuxAssetName;
+        string expectedSha = isWin ? manifest.WindowsSha256 : manifest.LinuxSha256;
+        long expectedSize = isWin ? manifest.WindowsSizeBytes : manifest.LinuxSizeBytes;
+        if (string.IsNullOrWhiteSpace(assetName))
+        {
+            assetName = isWin ? "Golem-win-x64.zip" : "Golem-linux-x64.tar.gz";
+        }
+
+        return new UpdateCheckResult
+        {
+            Manifest = manifest,
+            Source = "LAN",
+            DownloadUrl = $"reverse://kiln/app-update/{rid}",
+            AssetName = assetName,
+            RequiresGitHubAuth = false,
+            UseReversePush = true,
+            ExpectedSha256 = expectedSha,
+            ExpectedSizeBytes = expectedSize
+        };
+    }
+
     private async Task<UpdateCheckResult?> TryCheckLanBuildAsync(string host, int port, CancellationToken ct, string? lanAuthToken = null)
     {
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(2));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(4));
 
             string baseUrl = $"http://{host.Trim()}:{port}";
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/golem-play/manifest");
-            if (!string.IsNullOrWhiteSpace(lanAuthToken))
+            PlayUpdateManifest? manifest = null;
+            string matchedPrefix = "/api/golem";
+            foreach (string prefix in new[] { "/api/golem", "/api/golem-play" })
             {
-                req.Headers.TryAddWithoutValidation("X-Golem-Pair-Token", lanAuthToken.Trim());
-            }
-            using HttpResponseMessage resp = await _plainHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode) return null;
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}{prefix}/manifest");
+                if (!string.IsNullOrWhiteSpace(lanAuthToken))
+                {
+                    req.Headers.TryAddWithoutValidation("X-Golem-Pair-Token", lanAuthToken.Trim());
+                }
+                using HttpResponseMessage resp = await _plainHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode) continue;
 
-            await using Stream s = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
-            PlayUpdateManifest? manifest = await JsonSerializer.DeserializeAsync<PlayUpdateManifest>(s, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false);
+                await using Stream s = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+                PlayUpdateManifest? parsed = await JsonSerializer.DeserializeAsync<PlayUpdateManifest>(s, GolemSyncDefaults.JsonOptions, timeoutCts.Token).ConfigureAwait(false);
+                if (parsed is not null && !string.IsNullOrWhiteSpace(parsed.BuildId))
+                {
+                    manifest = parsed;
+                    matchedPrefix = prefix;
+                    break;
+                }
+            }
             if (manifest is null || string.IsNullOrWhiteSpace(manifest.BuildId)) return null;
 
             bool isWin = OperatingSystem.IsWindows();
@@ -195,7 +277,7 @@ public sealed class GolemPlayUpdaterService : IDisposable
             {
                 Manifest = manifest,
                 Source = "LAN",
-                DownloadUrl = $"{baseUrl}/api/golem-play/package/{rid}",
+                DownloadUrl = $"{baseUrl}{matchedPrefix}/package/{rid}",
                 AssetName = assetName,
                 RequiresGitHubAuth = false,
                 ExpectedSha256 = expectedSha,
@@ -875,7 +957,8 @@ public sealed class GolemPlayUpdaterService : IDisposable
         Action<string>? onStatus = null,
         Action<string, double>? onPhaseProgress = null,
         CancellationToken ct = default,
-        string? lanAuthToken = null)
+        string? lanAuthToken = null,
+        Func<string, Action<string, double>?, CancellationToken, Task<string>>? reverseDownloadProvider = null)
     {
         if (candidate.Manifest is null || string.IsNullOrWhiteSpace(candidate.DownloadUrl))
         {
@@ -906,22 +989,58 @@ public sealed class GolemPlayUpdaterService : IDisposable
             onPhaseProgress?.Invoke(dlMsg, 2.0);
 
             bool isLanSource = string.Equals(candidate.Source, "LAN", StringComparison.OrdinalIgnoreCase);
-            await DownloadAssetToFileAsync(
-                candidate.DownloadUrl,
-                candidate.RequiresGitHubAuth,
-                isLanSource,
-                archivePath,
-                safeAsset,
-                candidate.ExpectedSizeBytes,
-                progress,
-                (p, bytesPerSec) =>
+            string rid = OperatingSystem.IsWindows() ? "win-x64" : "linux-x64";
+
+            async Task FetchViaReverseAsync()
+            {
+                if (reverseDownloadProvider is null)
                 {
-                    double pct = Math.Clamp(p.Percentage * 0.75, 0.0, 75.0);
-                    string speedSuffix = bytesPerSec > 1024 ? $" ({FormatSpeed(bytesPerSec)})" : "";
-                    onPhaseProgress?.Invoke($"Downloading v{candidate.Manifest.Version}: {p.Percentage:0}%{speedSuffix}", pct);
-                },
-                ct,
-                lanAuthToken).ConfigureAwait(false);
+                    throw new InvalidOperationException("Kiln reverse-push download is unavailable.");
+                }
+                string pushedPath = await reverseDownloadProvider(rid, onPhaseProgress, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(pushedPath) || !File.Exists(pushedPath))
+                {
+                    throw new FileNotFoundException("Kiln did not deliver the update package.", pushedPath);
+                }
+                File.Move(pushedPath, archivePath, overwrite: true);
+            }
+
+            if (candidate.UseReversePush)
+            {
+                await FetchViaReverseAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                try
+                {
+                    await DownloadAssetToFileAsync(
+                        candidate.DownloadUrl,
+                        candidate.RequiresGitHubAuth,
+                        isLanSource,
+                        archivePath,
+                        safeAsset,
+                        candidate.ExpectedSizeBytes,
+                        progress,
+                        (p, bytesPerSec) =>
+                        {
+                            double pct = Math.Clamp(p.Percentage * 0.75, 0.0, 75.0);
+                            string speedSuffix = bytesPerSec > 1024 ? $" ({FormatSpeed(bytesPerSec)})" : "";
+                            onPhaseProgress?.Invoke($"Downloading v{candidate.Manifest.Version}: {p.Percentage:0}%{speedSuffix}", pct);
+                        },
+                        ct,
+                        lanAuthToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (isLanSource
+                    && reverseDownloadProvider is not null
+                    && !ct.IsCancellationRequested
+                    && ex is HttpRequestException or TimeoutException or OperationCanceledException or IOException)
+                {
+                    try { if (File.Exists(archivePath)) File.Delete(archivePath); } catch { }
+                    onStatus?.Invoke($"Direct LAN download failed — requesting Golem v{candidate.Manifest.Version} push from Kiln...");
+                    onPhaseProgress?.Invoke($"Requesting update push from Kiln...", 4.0);
+                    await FetchViaReverseAsync().ConfigureAwait(false);
+                }
+            }
 
             if (!string.IsNullOrWhiteSpace(candidate.ExpectedSha256))
             {

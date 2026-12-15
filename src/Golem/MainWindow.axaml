@@ -275,7 +275,7 @@
                              Foreground="#F8FAFC"
                              HorizontalAlignment="Center" />
                   <TextBlock x:Name="DownloadsEmptyHintText"
-                             Text="Make sure Golem is open on your PC (or enter its IP in Settings → Manual PC IP)."
+                             Text="Make sure Kiln is open on your PC (or enter its IP in Settings → Manual PC IP)."
                              FontSize="13"
                              Foreground="#94A3B8"
                              TextWrapping="Wrap"
@@ -325,7 +325,7 @@
         </ScrollViewer>
       </Grid>
 
-      <!-- VIEW 2: DEDICATED GOLEM PLAY GAME DETAIL VIEW (Single Continuous Column: Info -> Saves -> Controls) -->
+      <!-- VIEW 2: DEDICATED GOLEM GAME DETAIL VIEW (Single Continuous Column: Info -> Saves -> Controls) -->
       <ScrollViewer x:Name="DetailView" IsVisible="False" VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="22" Margin="0,0,0,32">
 
@@ -1571,7 +1571,7 @@
                        TextWrapping="Wrap" />
           </Grid>
 
-          <TextBlock Text="Open Golem on your PC, go to the Handheld tab, click Add New Device, and enter a device name along with this 6-digit PIN:"
+          <TextBlock Text="Open Kiln on your PC, go to the Handheld tab, click Add New Device, and enter a device name along with this 6-digit PIN:"
                      FontSize="13"
                      LineHeight="19"
                      Foreground="#CBD5E1"

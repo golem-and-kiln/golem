@@ -20,7 +20,9 @@ public static class AppVersionInfo
                 {
                     if (string.IsNullOrWhiteSpace(parsed.Version))
                     {
-                        parsed.Version = ReadAssemblyMetadata("GolemPlayVersion") ?? "0.1.22";
+                        parsed.Version = ReadAssemblyMetadata("GolemVersion")
+                            ?? ReadAssemblyMetadata("GolemPlayVersion")
+                            ?? "0.1.22";
                     }
                     return parsed;
                 }
@@ -30,8 +32,8 @@ public static class AppVersionInfo
         {
         }
 
-        string? metaVer = ReadAssemblyMetadata("GolemPlayVersion");
-        string? metaBuild = ReadAssemblyMetadata("GolemPlayBuildId");
+        string? metaVer = ReadAssemblyMetadata("GolemVersion") ?? ReadAssemblyMetadata("GolemPlayVersion");
+        string? metaBuild = ReadAssemblyMetadata("GolemBuildId") ?? ReadAssemblyMetadata("GolemPlayBuildId");
         string? infoVer = typeof(AppVersionInfo).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         if (!string.IsNullOrWhiteSpace(infoVer))

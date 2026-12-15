@@ -119,7 +119,7 @@
       <Setter Property="BorderThickness" Value="2" />
     </Style>
 
-    <!-- Golem Build Cedar-Style Boilerplate Settings & Pill Styles -->
+    <!-- Kiln Cedar-Style Boilerplate Settings & Pill Styles -->
     <Style Selector="Button.primaryPillBtn">
       <Setter Property="Background" Value="#1D4ED8" />
       <Setter Property="Foreground" Value="#FFFFFF" />

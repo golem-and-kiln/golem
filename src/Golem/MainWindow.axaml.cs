@@ -168,6 +168,8 @@ public partial class MainWindow : Window
     private bool _runningSelfTest;
     private bool _shuttingDown;
     private bool? _isPrimaryFromPush;
+    private PlayUpdateManifest? _pushedAppUpdateManifest;
+    private readonly ConcurrentDictionary<string, string> _receivedAppUpdatePaths = new(StringComparer.OrdinalIgnoreCase);
 
     private bool IsDevMode => _storage.Settings.DeveloperMode;
     private bool IsWiredMode => string.Equals(_storage.Settings.DeveloperConnectionMode, "wired", StringComparison.OrdinalIgnoreCase);
@@ -267,6 +269,13 @@ public partial class MainWindow : Window
             });
             _server.TransferStatusReceived += update => Dispatcher.UIThread.Post(() => HandleTransferStatusUpdate(update));
             _server.ReleaseReceived += manifest => Dispatcher.UIThread.Post(() => HandleIncomingReleaseInstalled(manifest));
+            _server.AppUpdatePackageReceived += (reqId, path) =>
+            {
+                if (!string.IsNullOrWhiteSpace(reqId) && !string.IsNullOrWhiteSpace(path))
+                {
+                    _receivedAppUpdatePaths[reqId] = path;
+                }
+            };
 
             _discovery.PeersChanged += () => Dispatcher.UIThread.Post(() =>
             {
@@ -872,7 +881,7 @@ public partial class MainWindow : Window
             })
             {
                 IsBackground = true,
-                Name = "GolemPlayCloseWatchdog"
+                Name = "GolemCloseWatchdog"
             };
             exitWatchdog.Start();
         }
@@ -2082,7 +2091,8 @@ public partial class MainWindow : Window
 
         foreach (SaveFileViewItem s in saves)
         {
-            bool fromGolem = string.Equals(s.Origin, "Golem", StringComparison.OrdinalIgnoreCase);
+            bool fromKiln = string.Equals(s.Origin, "Kiln", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.Origin, "Golem Build", StringComparison.OrdinalIgnoreCase);
             var row = new Border
             {
                 Background = Brush.Parse("#151822"),
@@ -2127,8 +2137,8 @@ public partial class MainWindow : Window
 
             var originPill = new Border
             {
-                Background = Brush.Parse(fromGolem ? "#172554" : "#064E3B"),
-                BorderBrush = Brush.Parse(fromGolem ? "#3B82F6" : "#10B981"),
+                Background = Brush.Parse(fromKiln ? "#172554" : "#064E3B"),
+                BorderBrush = Brush.Parse(fromKiln ? "#3B82F6" : "#10B981"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(999),
                 Padding = new Thickness(10, 2),
@@ -2139,7 +2149,7 @@ public partial class MainWindow : Window
                     Text = s.Origin,
                     FontSize = 11,
                     FontWeight = FontWeight.Bold,
-                    Foreground = Brush.Parse(fromGolem ? "#93C5FD" : "#6EE7B7")
+                    Foreground = Brush.Parse(fromKiln ? "#93C5FD" : "#6EE7B7")
                 }
             };
             Grid.SetColumn(originPill, 3);
@@ -2159,7 +2169,7 @@ public partial class MainWindow : Window
             res);
         if (res == SaveConflictResolution.UseIncoming)
         {
-            _storage.MarkAllCurrentSavesOrigin(gameId, "Golem");
+            _storage.MarkAllCurrentSavesOrigin(gameId, "Kiln");
         }
         else if (res == SaveConflictResolution.KeepBoth)
         {
@@ -2697,6 +2707,10 @@ public partial class MainWindow : Window
         }
         _lastWorkingBuildTarget = (env.SourceHost, env.SourcePort, label);
         _isPrimaryFromPush = env.IsPrimaryDevice;
+        if (env.AppUpdateManifest is not null && !string.IsNullOrWhiteSpace(env.AppUpdateManifest.BuildId))
+        {
+            _pushedAppUpdateManifest = env.AppUpdateManifest;
+        }
         _catalog = MergeCatalogItems(_defaultGitHubCatalog, env.Items ?? []);
         _catalogStatusError = null;
         _catalogNeedsLink = false;
@@ -2724,6 +2738,19 @@ public partial class MainWindow : Window
         _catalogPushWaiter?.TrySetResult(true);
         _ = AutoScrapeMissingCatalogCoversAsync(_catalog.ToList());
         _ = TryFlushPendingBugReportsAsync();
+        if (env.AppUpdateManifest is not null
+            && GolemPlayUpdaterService.IsNewerBuild(env.AppUpdateManifest, _currentBuild)
+            && !_retriedUpdateOnLanPeer
+            && _storage.Settings.AutoUpdateOnLaunch
+            && !Program.SkipAutoUpdateArg
+            && !Program.PostUpdateArg
+            && _pendingAppUpdate is null
+            && !_checkingAppUpdates
+            && !_installingUpdate)
+        {
+            _retriedUpdateOnLanPeer = true;
+            _ = RunAppUpdateCheckAsync(isStartupAuto: true);
+        }
     }
 
     private void HandleTransferStatusUpdate(HandheldTransferStatusUpdate update)
@@ -2916,15 +2943,15 @@ public partial class MainWindow : Window
                 DownloadsRetryBtn.IsVisible = true;
                 DownloadsEmptyTitleText.Text = wiredMode ? "Waiting for USB-to-Ethernet PC" : "No Kiln PC Connected";
                 DownloadsEmptyHintText.Text = wiredMode
-                    ? "Plug in your USB-to-Ethernet adapter or USB-C cable with Golem open on your PC."
-                    : "Open Golem on your Windows PC, or configure Developer settings.";
+                    ? "Plug in your USB-to-Ethernet adapter or USB-C cable with Kiln open on your PC."
+                    : "Open Kiln on your Windows PC, or configure Developer settings.";
                 DownloadsEmptyHintText.IsVisible = true;
             }
             else if (!_catalogLoadedOnce || _activeCatalogTask is { IsCompleted: false })
             {
                 DownloadsRetryBtn.IsVisible = false;
                 DownloadsEmptyTitleText.Text = "Connecting...";
-                DownloadsEmptyHintText.Text = devMode ? "Looking for Golem on GitHub / local PC..." : "Checking released projects...";
+                DownloadsEmptyHintText.Text = devMode ? "Looking for Kiln on local PC / GitHub..." : "Checking released projects...";
                 DownloadsEmptyHintText.IsVisible = true;
             }
             else
@@ -2932,7 +2959,7 @@ public partial class MainWindow : Window
                 DownloadsRetryBtn.IsVisible = true;
                 DownloadsEmptyTitleText.Text = "No catalog games available";
                 DownloadsEmptyHintText.Text = devMode
-                    ? "Build a PC port (or connect a native PC game) in Golem on your PC and it will appear here."
+                    ? "Build a PC port (or connect a native PC game) in Kiln on your PC and it will appear here."
                     : "Released games from Golem will appear here automatically.";
                 DownloadsEmptyHintText.IsVisible = true;
             }
@@ -3479,8 +3506,9 @@ public partial class MainWindow : Window
             {
                 try { if (File.Exists(tmpZip)) File.Delete(tmpZip); } catch { }
                 dlVerb = "Downloading full";
-                UpdateProgressOverlayState($"Delta mismatch — downloading full {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
-                SetStatus($"Delta mismatch — downloading full {item.DisplayTitle} ({verDisp})...");
+                string shortReason = applyEx.Message.Length > 120 ? applyEx.Message[..120] + "..." : applyEx.Message;
+                UpdateProgressOverlayState($"Delta mismatch ({shortReason}) — downloading full {item.DisplayTitle} ({verDisp})...", ToOverallPct(dlStart));
+                SetStatus($"Delta mismatch ({shortReason}) — downloading full {item.DisplayTitle} ({verDisp})...");
                 await _client.DownloadRcZipAsync(target.Value.Host, target.Value.Port, item.GameId, tmpZip, rcProgress, dlTimeoutCts.Token, baseFileIndex: null, pauseGate: transferPauseGate);
 
                 UpdateProgressOverlayState($"Extracting {item.DisplayTitle} ({verDisp})...", ToOverallPct(88));
@@ -4755,10 +4783,10 @@ public partial class MainWindow : Window
                     game.Platform,
                     localRev,
                     _storage.GetSaveRevisionPath(game.GameId),
-                    "Golem");
+                    "Kiln");
                 if (resp.Status == SaveSyncStatus.AutoPromoted)
                 {
-                    _storage.MarkAllCurrentSavesOrigin(game.GameId, "Golem");
+                    _storage.MarkAllCurrentSavesOrigin(game.GameId, "Kiln");
                     RefreshLibrary();
                     SetStatus($"Pre-launch save sync: loaded latest {game.GameTitle} saves from Kiln.");
                 }
@@ -4818,11 +4846,11 @@ public partial class MainWindow : Window
                 game.Platform,
                 localRev,
                 _storage.GetSaveRevisionPath(game.GameId),
-                "Golem");
+                "Kiln");
 
             if (resp.Status == SaveSyncStatus.AutoPromoted)
             {
-                _storage.MarkAllCurrentSavesOrigin(game.GameId, "Golem");
+                _storage.MarkAllCurrentSavesOrigin(game.GameId, "Kiln");
             }
             SetStatus($"Save Pull: {resp.Status} — {resp.Message}");
             RefreshLibrary();
@@ -6352,6 +6380,17 @@ public partial class MainWindow : Window
 
         if (IsLatchedToBuild)
         {
+            if (_lastWorkingBuildTarget is { } cachedTarget
+                && !string.IsNullOrWhiteSpace(cachedTarget.Host)
+                && !LanDiscoveryService.IsLinkLocalIpv4(cachedTarget.Host))
+            {
+                string key = $"{cachedTarget.Host}:{cachedTarget.Port}";
+                if (seen.Add(key))
+                {
+                    list.Add(cachedTarget);
+                }
+            }
+
             string pairedPeerId = _storage.Settings.PairedBuildPeerId.Trim();
             if (_discovery is not null)
             {
@@ -6496,26 +6535,46 @@ public partial class MainWindow : Window
         return cands.Count > 0 ? (cands[0].Host, cands[0].Port) : null;
     }
 
-    private (string Host, int Port)? ResolveBuildTargetForAppUpdate()
+    private List<(string Host, int Port)> ResolveBuildTargetsForAppUpdate()
     {
-        if (!IsDevMode) return null;
+        if (!IsDevMode) return [];
 
-        (string Host, int Port)? primary = ResolveBuildTarget();
-        if (primary is not null) return primary;
+        var results = new List<(string Host, int Port)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddTarget(string? host, int port)
+        {
+            if (string.IsNullOrWhiteSpace(host) || port <= 0) return;
+            string cleanHost = host.Trim();
+            string key = $"{cleanHost}:{port}";
+            if (seen.Add(key))
+            {
+                results.Add((cleanHost, port));
+            }
+        }
+
+        foreach (var cand in ResolveBuildCandidates())
+        {
+            AddTarget(cand.Host, cand.Port);
+        }
+
+        if (_lastWorkingBuildTarget is { } last)
+        {
+            AddTarget(last.Host, last.Port);
+        }
 
         if (_discovery is not null)
         {
             bool wiredOnly = IsWiredMode;
             if (!wiredOnly || IsWiredLinkConfigured)
             {
-                PeerAnnouncement? anyBuild = _discovery.GetPeers()
-                    .FirstOrDefault(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)
+                foreach (PeerAnnouncement p in _discovery.GetPeers()
+                    .Where(p => string.Equals(p.Role, "build", StringComparison.OrdinalIgnoreCase)
                         && (wiredOnly ? p.IsDirectWired : !p.IsDirectWired)
                         && !string.IsNullOrWhiteSpace(p.HostIp)
-                        && p.HttpPort > 0);
-                if (anyBuild is not null)
+                        && p.HttpPort > 0))
                 {
-                    return (anyBuild.HostIp.Trim(), anyBuild.HttpPort);
+                    AddTarget(p.HostIp, p.HttpPort);
                 }
             }
         }
@@ -6524,10 +6583,10 @@ public partial class MainWindow : Window
         {
             string host = _storage.Settings.ManualBuildHost.Trim();
             int port = _storage.Settings.ManualBuildPort > 0 ? _storage.Settings.ManualBuildPort : GolemSyncDefaults.DefaultBuildPort;
-            return (host, port);
+            AddTarget(host, port);
         }
 
-        return null;
+        return results;
     }
 
     private void OnDevModeToggled(object? sender, RoutedEventArgs e)
@@ -7211,12 +7270,13 @@ public partial class MainWindow : Window
 
         try
         {
-            (string Host, int Port)? buildTarget = ResolveBuildTargetForAppUpdate();
+            List<(string Host, int Port)> buildTargets = ResolveBuildTargetsForAppUpdate();
             UpdateCheckResult appRes = await _updater.CheckForUpdateAsync(
                 _storage.Settings,
-                buildTarget,
+                buildTargets,
                 _currentBuild,
-                lanAuthToken: _storage.Settings.PairedAuthToken);
+                lanAuthToken: _storage.Settings.PairedAuthToken,
+                pushedLanManifest: HasActiveDevPcConnection ? _pushedAppUpdateManifest : null);
             if (_shuttingDown) return;
 
             UpdateStateRecord state = _storage.LoadUpdateState();
@@ -7355,7 +7415,7 @@ public partial class MainWindow : Window
         try
         {
             (string Host, int Port)? buildTarget = ResolveBuildTarget();
-            if (buildTarget is null)
+            if (buildTarget is null && !HasActiveDevPcConnection)
             {
                 _pendingGameUpdates.Clear();
                 return;
@@ -7509,7 +7569,38 @@ public partial class MainWindow : Window
                     TransferProgressBar.Value = phasePct;
                     SetStatus(phaseMsg);
                 }),
-                lanAuthToken: _storage.Settings.PairedAuthToken);
+                lanAuthToken: _storage.Settings.PairedAuthToken,
+                reverseDownloadProvider: async (rid, onPhase, dlCt) =>
+                {
+                    if (!HasActiveDevPcConnection)
+                    {
+                        throw new InvalidOperationException("Kiln PC is not connected for reverse update push.");
+                    }
+                    HandheldTransferStatusUpdate result = await SendReverseRequestAndWaitAsync(
+                        "install_app_update",
+                        "__app_update__",
+                        upd =>
+                        {
+                            double clamped = Math.Clamp(upd.Percentage, 0.0, 75.0);
+                            string msg = string.IsNullOrWhiteSpace(upd.Message)
+                                ? $"Receiving Golem v{appUpdate.Manifest.Version} from Kiln..."
+                                : upd.Message;
+                            onPhase?.Invoke(msg, clamped);
+                        },
+                        TimeSpan.FromMinutes(10),
+                        fileName: rid,
+                        initialAckTimeout: TimeSpan.FromSeconds(25),
+                        ct: dlCt).ConfigureAwait(false);
+                    if (!string.Equals(result.Phase, "completed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(string.IsNullOrWhiteSpace(result.Message) ? "Kiln app update push failed." : result.Message);
+                    }
+                    if (!_receivedAppUpdatePaths.TryRemove(result.RequestId, out string? stagedPath) || string.IsNullOrWhiteSpace(stagedPath) || !File.Exists(stagedPath))
+                    {
+                        throw new FileNotFoundException("Kiln reported update delivery complete, but the staged package was not found.");
+                    }
+                    return stagedPath;
+                });
 
             if (installRes.ShouldExitForSwap)
             {
@@ -7541,7 +7632,7 @@ public partial class MainWindow : Window
                 })
                 {
                     IsBackground = true,
-                    Name = "GolemPlayUpdateRestartWatchdog"
+                    Name = "GolemUpdateRestartWatchdog"
                 };
                 restartWatchdog.Start();
 
@@ -10486,6 +10577,161 @@ public partial class MainWindow : Window
                 Assert(noneWhenOnlyBackground == 0,
                     $"Expected 0 when no new game window is mapped yet, got 0x{noneWhenOnlyBackground:X}");
                 Console.WriteLine("[self-test] SteamOS Gaming Mode window-switcher mapping & X11 focus handoff (OK)");
+
+                // 19. Delta live-disk validation, Far Cry native PC runtime filters, reverse-push app update & save origin naming
+                Task.Run(async () =>
+                {
+                    string deltaTempRoot = Path.Combine(Path.GetTempPath(), $"golem_delta_selftest_{Guid.NewGuid():N}");
+                    try
+                    {
+                        string pcGameRoot = Path.Combine(deltaTempRoot, "pc_game");
+                        string storageRoot = Path.Combine(deltaTempRoot, "golem_data");
+                        Directory.CreateDirectory(Path.Combine(pcGameRoot, "Bin32"));
+                        Directory.CreateDirectory(Path.Combine(pcGameRoot, "Shaders", "Cache"));
+                        Directory.CreateDirectory(Path.Combine(pcGameRoot, "FCData"));
+                        Directory.CreateDirectory(Path.Combine(pcGameRoot, "Profiles", "player", "default", "savegames"));
+
+                        string exePath = Path.Combine(pcGameRoot, "Bin32", "FarCry.exe");
+                        string dllPath = Path.Combine(pcGameRoot, "Bin32", "d3d9.dll");
+                        string shaderPath = Path.Combine(pcGameRoot, "Shaders", "Cache", "test.cgbin");
+                        string cfgPath = Path.Combine(pcGameRoot, "system.cfg");
+                        string pakPath = Path.Combine(pcGameRoot, "FCData", "big.pak");
+                        string savPath = Path.Combine(pcGameRoot, "Profiles", "player", "default", "savegames", "checkpoint_Training_Training_1.sav");
+
+                        File.WriteAllBytes(exePath, new byte[4096]);
+                        File.WriteAllBytes(dllPath, new byte[2048]);
+                        File.WriteAllBytes(shaderPath, Enumerable.Repeat((byte)0x11, 1024).ToArray());
+                        File.WriteAllText(cfgPath, "r_Fullscreen = \"1\"\n");
+                        File.WriteAllBytes(pakPath, Enumerable.Repeat((byte)0x55, 80 * 1024).ToArray());
+                        File.WriteAllBytes(savPath, [9, 8, 7, 6]);
+
+                        var testStorage = new HandheldStorageManager(storageRoot);
+                        string fullZip = Path.Combine(deltaTempRoot, "full_v1.zip");
+                        await ReleaseBundlePacker.PackRcBundleAsync(
+                            "Far Cry",
+                            "pc",
+                            portDir: null,
+                            romPath: null,
+                            version: "v1.0.0",
+                            sourceDevice: "SelfTest",
+                            destZipPath: fullZip,
+                            nativeExePath: exePath,
+                            portVersion: "1.0.0",
+                            nativeGameRoot: pcGameRoot).ConfigureAwait(false);
+
+                        await using (var fsFull = File.OpenRead(fullZip))
+                        {
+                            ReleaseManifest m1 = await testStorage.ReceiveReleaseZipAsync(fsFull).ConfigureAwait(false);
+                            Assert(!m1.IsDelta, "Initial release install must not be a delta");
+                        }
+
+                        // Simulate handheld mutations on disk (shader size change, deleted cfg, orphaned .win_dxvk_disabled)
+                        InstalledGameState? installedFc = testStorage.GetInstalledGames()
+                            .FirstOrDefault(g => string.Equals(g.GameId, "far-cry", StringComparison.OrdinalIgnoreCase));
+                        Assert(installedFc is not null, "Far Cry self-test release must appear in GetInstalledGames");
+                        string installedWinRoot = Path.Combine(installedFc!.ActiveReleaseDir, "win-x64");
+                        Assert(!File.Exists(Path.Combine(installedWinRoot, "Profiles", "player", "default", "savegames", "checkpoint_Training_Training_1.sav")),
+                            "Native PC packer must skip runtime savegames folder");
+                        Assert(File.Exists(Path.Combine(installedWinRoot, "Shaders", "Cache", "test.cgbin")),
+                            "Native PC packer must keep Shaders/Cache/*.cgbin files");
+
+                        File.WriteAllBytes(Path.Combine(installedWinRoot, "Shaders", "Cache", "test.cgbin"), new byte[512]);
+                        File.Delete(Path.Combine(installedWinRoot, "system.cfg"));
+                        File.Move(
+                            Path.Combine(installedWinRoot, "Bin32", "d3d9.dll"),
+                            Path.Combine(installedWinRoot, "Bin32", "d3d9.dll.win_dxvk_disabled"));
+
+                        ReleaseFileIndex? liveIdx = await testStorage.GetInstalledFileIndexAsync("far-cry").ConfigureAwait(false);
+                        Assert(liveIdx is not null, "GetInstalledFileIndexAsync must succeed after mutations");
+                        Assert(File.Exists(Path.Combine(installedWinRoot, "Bin32", "d3d9.dll")),
+                            "GetInstalledFileIndexAsync must restore orphaned .win_dxvk_disabled");
+                        Assert(!liveIdx!.Files.Any(f => f.Path.EndsWith("Shaders/Cache/test.cgbin", StringComparison.OrdinalIgnoreCase)),
+                            "Mutated test.cgbin must be omitted from live base index so Kiln re-sends it");
+                        Assert(!liveIdx.Files.Any(f => f.Path.EndsWith("/system.cfg", StringComparison.OrdinalIgnoreCase)),
+                            "Deleted system.cfg must be omitted from live base index so Kiln re-sends it");
+                        Assert(liveIdx.Files.Any(f => f.Path.EndsWith("FCData/big.pak", StringComparison.OrdinalIgnoreCase)),
+                            "Unchanged big.pak must remain in live base index for hardlink/copy delta reuse");
+
+                        // Update PC build version and pack + apply delta
+                        File.WriteAllBytes(exePath, Enumerable.Repeat((byte)0x22, 4096).ToArray());
+                        string deltaZip = Path.Combine(deltaTempRoot, "delta_v2.zip");
+                        (_, ReleaseManifest deltaPacked) = await ReleaseBundlePacker.PackRcBundleAsync(
+                            "Far Cry",
+                            "pc",
+                            portDir: null,
+                            romPath: null,
+                            version: "v1.0.1",
+                            sourceDevice: "SelfTest",
+                            destZipPath: deltaZip,
+                            nativeExePath: exePath,
+                            portVersion: "1.0.1",
+                            nativeGameRoot: pcGameRoot,
+                            baseFileIndex: liveIdx).ConfigureAwait(false);
+                        Assert(deltaPacked.IsDelta && deltaPacked.ChangedFileCount < deltaPacked.TotalFileCount,
+                            $"Expected partial delta pack, got IsDelta={deltaPacked.IsDelta} ({deltaPacked.ChangedFileCount}/{deltaPacked.TotalFileCount})");
+
+                        await using (var fsDelta = File.OpenRead(deltaZip))
+                        {
+                            ReleaseManifest m2 = await testStorage.ReceiveReleaseZipAsync(fsDelta).ConfigureAwait(false);
+                            Assert(m2.IsDelta, "Applied release must be recorded as delta");
+                        }
+
+                        InstalledGameState? updatedFc = testStorage.GetInstalledGames()
+                            .FirstOrDefault(g => string.Equals(g.GameId, "far-cry", StringComparison.OrdinalIgnoreCase));
+                        Assert(updatedFc is not null && updatedFc.ActiveVersion == "v1.0.1", "Far Cry delta must upgrade active version to v1.0.1");
+                        string updatedWinRoot = Path.Combine(updatedFc!.ActiveReleaseDir, "win-x64");
+                        Assert(new FileInfo(Path.Combine(updatedWinRoot, "Shaders", "Cache", "test.cgbin")).Length == 1024,
+                            "Delta must restore exact test.cgbin length");
+                        Assert(File.Exists(Path.Combine(updatedWinRoot, "system.cfg")),
+                            "Delta must restore deleted system.cfg");
+
+                        // Save origin naming + legacy normalization
+                        string fcMemcard = testStorage.GetGameMemcardDir("far-cry");
+                        Directory.CreateDirectory(fcMemcard);
+                        File.WriteAllBytes(Path.Combine(fcMemcard, "slot1.sav"), [1, 2, 3, 4]);
+                        testStorage.ScanAndMarkLocalPlaySaves("far-cry");
+                        List<SaveFileViewItem> saveItems = testStorage.GetSaveEntriesWithOrigin("far-cry");
+                        Assert(saveItems.Count == 1 && saveItems[0].Origin == "Golem",
+                            $"Expected save origin 'Golem', got '{(saveItems.Count > 0 ? saveItems[0].Origin : "<empty>")}'");
+                        testStorage.MarkAllCurrentSavesOrigin("far-cry", "Golem Build");
+                        saveItems = testStorage.GetSaveEntriesWithOrigin("far-cry");
+                        Assert(saveItems.Count == 1 && saveItems[0].Origin == "Kiln",
+                            $"Expected legacy 'Golem Build' save origin normalized to 'Kiln', got '{saveItems[0].Origin}'");
+                    }
+                    finally
+                    {
+                        try { if (Directory.Exists(deltaTempRoot)) Directory.Delete(deltaTempRoot, recursive: true); } catch { }
+                    }
+
+                    // Reverse-push app update discovery & version ranking
+                    using (var testUpdater = new GolemPlayUpdaterService())
+                    {
+                        var pushedManifest = new PlayUpdateManifest
+                        {
+                            Version = "9.9.9",
+                            BuildId = "20991231-000000",
+                            BuildUtc = "2099-12-31T00:00:00Z",
+                            Tag = "golem-v0.1.0-beta",
+                            WindowsAssetName = "Golem-v0.1.0-beta-win-x64.zip",
+                            WindowsSizeBytes = 123456,
+                            LinuxAssetName = "Golem-v0.1.0-beta-linux-x64.tar.gz",
+                            LinuxSizeBytes = 123456
+                        };
+                        var offlineSettings = new PlaySettings
+                        {
+                            UpdateGitHubRepo = "invalid-owner-selftest/nonexistent-repo-selftest",
+                            UpdateReleaseTag = "nonexistent-tag"
+                        };
+                        UpdateCheckResult revUpd = await testUpdater.CheckForUpdateAsync(
+                            offlineSettings,
+                            [("127.0.0.1", 1)],
+                            new LocalBuildInfo { Version = "0.1.55", BuildId = "20261214-000000", BuildUtc = "2026-12-14T00:00:00Z" },
+                            pushedLanManifest: pushedManifest).ConfigureAwait(false);
+                        Assert(revUpd.UpdateAvailable && revUpd.Source == "LAN" && revUpd.UseReversePush && revUpd.Manifest?.Version == "9.9.9",
+                            $"Expected LAN reverse-push app update candidate, got Available={revUpd.UpdateAvailable}, Source={revUpd.Source}, Reverse={revUpd.UseReversePush}, Msg={revUpd.Message}");
+                    }
+                }).GetAwaiter().GetResult();
+                Console.WriteLine("[self-test] Delta live-disk validation, Far Cry filters, reverse app update & save origin naming (OK)");
             }
             finally
             {
