@@ -22,6 +22,7 @@ This downloads, verifies SHA-256, extracts to `~/GolemApp/` (or keeps existing `
 2. Check **Golem** in the list and click **Add Selected Programs**.
 3. Switch back to **Gaming Mode** and launch **Golem**.
    - Steam Input maps your handheld controls to Xbox/XInput automatically.
+   - Using **Add Steam Shortcut** also populates full native SteamOS artwork (600×900 cover, 920×430 wide capsule, 1920×620 hero banner, transparent logo + placement JSON, and 512×512 icon) directly into your Steam profile grid.
 
 ## 3. Drop ROMs & Play (`~/Golem/ROMs/`)
 1. Open **Settings → General → Open ROMs Folder** (`~/Golem/ROMs/` or `~/GolemPlay/ROMs/` on upgraded installs).

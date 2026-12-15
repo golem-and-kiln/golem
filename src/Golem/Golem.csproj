@@ -8,7 +8,7 @@
     <RootNamespace>Golem.Play</RootNamespace>
     <Product>Golem</Product>
     <Title>Golem</Title>
-    <GolemPlayVersion Condition="'$(GolemPlayVersion)' == ''">0.1.55</GolemPlayVersion>
+    <GolemPlayVersion Condition="'$(GolemPlayVersion)' == ''">0.1.57</GolemPlayVersion>
     <GolemPlayBuildId Condition="'$(GolemPlayBuildId)' == ''">dev</GolemPlayBuildId>
     <Version>$(GolemPlayVersion)</Version>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
@@ -26,6 +26,11 @@
   <ItemGroup>
     <AvaloniaResource Include="..\Assets\golem-logo.png" Link="Assets\golem-logo.png" />
     <AvaloniaResource Include="..\Assets\golem-icon.png" Link="Assets\golem-icon.png" />
+    <AvaloniaResource Include="..\Assets\steam\grid_portrait.png" Link="Assets\steam\grid_portrait.png" />
+    <AvaloniaResource Include="..\Assets\steam\grid_wide.png" Link="Assets\steam\grid_wide.png" />
+    <AvaloniaResource Include="..\Assets\steam\hero.png" Link="Assets\steam\hero.png" />
+    <AvaloniaResource Include="..\Assets\steam\logo.png" Link="Assets\steam\logo.png" />
+    <AvaloniaResource Include="..\Assets\steam\icon.png" Link="Assets\steam\icon.png" />
   </ItemGroup>
 
   <ItemGroup>

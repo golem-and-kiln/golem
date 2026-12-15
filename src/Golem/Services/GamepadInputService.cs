@@ -411,6 +411,22 @@ public sealed class GamepadInputService : IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
+                if (_paused)
+                {
+                    if (openPads.Count > 0)
+                    {
+                        foreach (LinuxOpenPad pad in openPads.Values)
+                        {
+                            pad.Dispose();
+                        }
+                        openPads.Clear();
+                        _linuxActiveDevices.Clear();
+                    }
+                    nextScanUtc = DateTime.MinValue;
+                    await Task.Delay(100, ct).ConfigureAwait(false);
+                    continue;
+                }
+
                 DateTime nowUtc = DateTime.UtcNow;
 
                 if (nowUtc >= nextScanUtc)

@@ -686,6 +686,7 @@ public partial class MainWindow : Window
             _ = Task.Run(() =>
             {
                 LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false);
+                SteamShortcutService.EnsureGridArtworkForRegisteredProfiles();
                 if (!_storage.Settings.SteamShortcutPromptHandled && !_runningSelfTest && !_headlessRender && !_shuttingDown)
                 {
                     if (SteamShortcutService.IsRunningInsideGamingMode() || SteamShortcutService.IsRegisteredInSteam())
@@ -4930,7 +4931,9 @@ public partial class MainWindow : Window
                     LastLaunchMode = rec.LaunchMode
                 };
 
-            List<string> logs = GameLauncherService.CollectSessionCrashLogs(rec.ReleaseDir, rec.ExeDir, startedUtc);
+            GameLauncherService.RestoreDisabledWindowsDxvk(rec.ExeDir);
+            string protonLogDir = Path.Combine(_storage.GetProtonPrefixDir(rec.GameId), "golem_proton_logs");
+            List<string> logs = GameLauncherService.CollectSessionCrashLogs(rec.ReleaseDir, rec.ExeDir, startedUtc, protonLogDir);
             string summary = "[AUTO HANG / FORCE-QUIT REPORT] Previous session did not exit cleanly (game hung or was force-quit).";
             string hangDiag = $"Unclean prior session recovered\nReleaseDir: {rec.ReleaseDir}\nExeDir: {rec.ExeDir}\nStartedUtc: {rec.StartedUtc}\nLaunchMode: {rec.LaunchMode}\nExtraLogsFound: {(logs.Count > 0 ? string.Join(", ", logs.Select(Path.GetFileName)) : "<none>")}";
             string crashZip = await BugBundlePacker.CreateLaunchFailureBugBundleAsync(
@@ -9826,7 +9829,17 @@ public partial class MainWindow : Window
                         && golemEntry.GetString("Exe") == "\"/home/deck/GolemPlayApp/launch_golem_play.sh\"",
                         "Inserted Golem shortcut must serialize AppName and quoted Exe cleanly");
                     string expectedGrid = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}p.png");
-                    Assert(File.Exists(expectedGrid), "Grid portrait artwork must be populated for Gaming Mode");
+                    string expectedWide = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}.png");
+                    string expectedHero = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_hero.png");
+                    string expectedLogo = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_logo.png");
+                    string expectedIcon = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_icon.png");
+                    string expectedLogoJson = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_logo.json");
+                    Assert(File.Exists(expectedGrid) && new FileInfo(expectedGrid).Length > 0, "Grid portrait artwork must be populated for Gaming Mode");
+                    Assert(File.Exists(expectedWide) && new FileInfo(expectedWide).Length > 0, "Grid wide capsule artwork must be populated for Gaming Mode");
+                    Assert(File.Exists(expectedHero) && new FileInfo(expectedHero).Length > 0, "Grid hero banner artwork must be populated for Gaming Mode");
+                    Assert(File.Exists(expectedLogo) && new FileInfo(expectedLogo).Length > 0, "Grid transparent logo artwork must be populated for Gaming Mode");
+                    Assert(File.Exists(expectedIcon) && new FileInfo(expectedIcon).Length > 0, "Grid square icon artwork must be populated for Gaming Mode");
+                    Assert(File.Exists(expectedLogoJson) && new FileInfo(expectedLogoJson).Length > 0, "Grid logo positioning metadata must be populated for Gaming Mode");
                 }
                 finally
                 {
@@ -10697,6 +10710,26 @@ public partial class MainWindow : Window
                         saveItems = testStorage.GetSaveEntriesWithOrigin("far-cry");
                         Assert(saveItems.Count == 1 && saveItems[0].Origin == "Kiln",
                             $"Expected legacy 'Golem Build' save origin normalized to 'Kiln', got '{saveItems[0].Origin}'");
+                        // CryEngine Proton display config patching (borderless-windowed by default across Desktop Wayland and Gamescope)
+                        string protonCfgTest = Path.Combine(deltaTempRoot, "proton_test_system.cfg");
+                        File.WriteAllText(protonCfgTest, "r_Driver = \"Direct3D9\"\nr_Fullscreen = \"1\"\nr_VSync = \"0\"\nr_Width = \"2560\"\nr_Height = \"1440\"\n");
+                        Assert(GameLauncherService.PatchCryEngineSystemCfgForProton(protonCfgTest, (1920, 1200)),
+                            "PatchCryEngineSystemCfgForProton default must update CryEngine config to borderless-windowed");
+                        string desktopPatched = File.ReadAllText(protonCfgTest);
+                        Assert(desktopPatched.Contains("r_Fullscreen = \"0\"", StringComparison.Ordinal)
+                            && desktopPatched.Contains("r_VSync = \"1\"", StringComparison.Ordinal)
+                            && desktopPatched.Contains("r_Width = \"1920\"", StringComparison.Ordinal)
+                            && desktopPatched.Contains("r_Height = \"1200\"", StringComparison.Ordinal),
+                            "Default Proton CryEngine config must set r_Fullscreen=0, r_VSync=1, and target resolution");
+
+                        Assert(GameLauncherService.PatchCryEngineSystemCfgForProton(protonCfgTest, (1920, 1200), useFullscreen: true),
+                            "PatchCryEngineSystemCfgForProton with explicit useFullscreen:true must set fullscreen");
+                        string gamescopePatched = File.ReadAllText(protonCfgTest);
+                        Assert(gamescopePatched.Contains("r_Fullscreen = \"1\"", StringComparison.Ordinal)
+                            && gamescopePatched.Contains("r_VSync = \"1\"", StringComparison.Ordinal)
+                            && gamescopePatched.Contains("r_Width = \"1920\"", StringComparison.Ordinal)
+                            && gamescopePatched.Contains("r_Height = \"1200\"", StringComparison.Ordinal),
+                            "Explicit useFullscreen:true CryEngine config must set r_Fullscreen=1, r_VSync=1, and target resolution");
                     }
                     finally
                     {

@@ -388,6 +388,7 @@ public sealed class GameLauncherService
                 game.ActiveReleaseDir,
                 exeDir,
                 detectedDisplay,
+                useFullscreen: false,
                 line => AppendLogLine(logPath, line));
             string candSummary = string.Join(", ", protonCandidates.Select(c => c.IsKnownBroken ? $"{c.Name}(known-broken)" : c.Name));
             AppendLogLine(logPath, $"[ProtonCandidates] {candSummary}");
@@ -1478,6 +1479,7 @@ public sealed class GameLauncherService
         string releaseDir,
         string exeDir,
         (int Width, int Height)? displayRes,
+        bool useFullscreen,
         Action<string>? log = null)
     {
         var roots = new List<string>();
@@ -1526,7 +1528,7 @@ public sealed class GameLauncherService
         var patchedNames = new List<string>();
         foreach (string cfgPath in cfgPaths)
         {
-            if (PatchCryEngineSystemCfgForProton(cfgPath, displayRes))
+            if (PatchCryEngineSystemCfgForProton(cfgPath, displayRes, useFullscreen))
             {
                 patchedNames.Add(Path.GetFileName(cfgPath));
             }
@@ -1537,13 +1539,18 @@ public sealed class GameLauncherService
             string resLabel = displayRes is { Width: > 0, Height: > 0 }
                 ? $"{displayRes.Value.Width}x{displayRes.Value.Height}"
                 : "existing";
-            log?.Invoke($"[Proton] Prepared CryEngine fullscreen display config ({patchedNames.Count} file(s): {string.Join(", ", patchedNames)}, target={resLabel}, r_Fullscreen=1, r_VSync=1).");
+            string modeLabel = useFullscreen ? "fullscreen" : "borderless-windowed";
+            string fsValue = useFullscreen ? "1" : "0";
+            log?.Invoke($"[Proton] Prepared CryEngine display config ({patchedNames.Count} file(s): {string.Join(", ", patchedNames)}, target={resLabel}, mode={modeLabel}, r_Fullscreen={fsValue}, r_VSync=1).");
         }
 
         return patchedNames.Count;
     }
 
-    internal static bool PatchCryEngineSystemCfgForProton(string cfgPath, (int Width, int Height)? displayRes)
+    internal static bool PatchCryEngineSystemCfgForProton(
+        string cfgPath,
+        (int Width, int Height)? displayRes,
+        bool useFullscreen = false)
     {
         try
         {
@@ -1556,7 +1563,7 @@ public sealed class GameLauncherService
             }
 
             string newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-            string updated = UpsertCfgStringVar(original, "r_Fullscreen", "1", newline);
+            string updated = UpsertCfgStringVar(original, "r_Fullscreen", useFullscreen ? "1" : "0", newline);
             updated = UpsertCfgStringVar(updated, "r_VSync", "1", newline);
             if (displayRes is { Width: > 0, Height: > 0 })
             {

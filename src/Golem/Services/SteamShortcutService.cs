@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using Avalonia.Platform;
 
 namespace Golem.Play.Services;
 
@@ -176,11 +177,31 @@ public static class SteamShortcutService
         }
 
         string iconPath = Path.Combine(home, ".local", "share", "icons", "hicolor", "256x256", "apps", "golem.png");
-        if (!File.Exists(iconPath))
+        string steamIconPath = Path.Combine(home, ".local", "share", "icons", "hicolor", "512x512", "apps", "golem-steam.png");
+        byte[]? steamIconBytes = LoadSteamArtworkBytes(appDir, "icon.png");
+        if (steamIconBytes is { Length: > 0 })
         {
-            string bundledIcon = File.Exists(Path.Combine(appDir, "golem.png"))
-                ? Path.Combine(appDir, "golem.png")
-                : Path.Combine(appDir, "golem-play.png");
+            try
+            {
+                string? steamIconDir = Path.GetDirectoryName(steamIconPath);
+                if (!string.IsNullOrWhiteSpace(steamIconDir))
+                {
+                    Directory.CreateDirectory(steamIconDir);
+                }
+                File.WriteAllBytes(steamIconPath, steamIconBytes);
+                iconPath = steamIconPath;
+            }
+            catch
+            {
+            }
+        }
+        if (string.IsNullOrWhiteSpace(iconPath) || !File.Exists(iconPath))
+        {
+            string bundledIcon = File.Exists(Path.Combine(appDir, "steam", "icon.png"))
+                ? Path.Combine(appDir, "steam", "icon.png")
+                : File.Exists(Path.Combine(appDir, "golem.png"))
+                    ? Path.Combine(appDir, "golem.png")
+                    : Path.Combine(appDir, "golem-play.png");
             iconPath = File.Exists(bundledIcon) ? bundledIcon : "";
         }
 
@@ -196,6 +217,7 @@ public static class SteamShortcutService
         bool gamingMode = IsRunningInsideGamingMode();
         if (gamingMode && IsRegisteredInSteam())
         {
+            EnsureGridArtworkForRegisteredProfiles();
             return new SteamShortcutResult(
                 true,
                 AlreadyExisted: true,
@@ -319,30 +341,190 @@ public static class SteamShortcutService
         File.WriteAllBytes(tmpPath, serialized);
         File.Move(tmpPath, vdfPath, overwrite: true);
 
-        if (!string.IsNullOrWhiteSpace(configDir) && !string.IsNullOrWhiteSpace(iconPath) && File.Exists(iconPath))
+        if (!string.IsNullOrWhiteSpace(configDir))
         {
-            TryPopulateGridArtwork(configDir, appId, iconPath);
+            TryPopulateGridArtwork(configDir, appId, startDir, iconPath);
         }
 
         return (existed, appId, shortcutsMap.Count);
     }
 
-    private static void TryPopulateGridArtwork(string configDir, uint appId, string iconPath)
+    public static void EnsureGridArtworkForRegisteredProfiles()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+
+        string appDir = Path.GetFullPath(AppContext.BaseDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            home = Environment.GetEnvironmentVariable("HOME") ?? "/tmp";
+        }
+
+        string legacyIconPath = Path.Combine(home, ".local", "share", "icons", "hicolor", "256x256", "apps", "golem.png");
+        if (!File.Exists(legacyIconPath))
+        {
+            string bundled = File.Exists(Path.Combine(appDir, "golem.png"))
+                ? Path.Combine(appDir, "golem.png")
+                : Path.Combine(appDir, "golem-play.png");
+            legacyIconPath = File.Exists(bundled) ? bundled : "";
+        }
+
+        foreach (string configDir in DiscoverSteamUserConfigDirs(home))
+        {
+            string vdfPath = Path.Combine(configDir, "shortcuts.vdf");
+            if (!File.Exists(vdfPath)) continue;
+            try
+            {
+                VdfMap root = ParseShortcutsFile(vdfPath);
+                string? key = FindGolemShortcutKey(root);
+                if (key is null) continue;
+                if (!root.TryGetMap("shortcuts", out VdfMap? shortcuts) || shortcuts is null) continue;
+                if (!shortcuts.TryGetMap(key, out VdfMap? entry) || entry is null) continue;
+
+                uint appId = 0;
+                if (entry.TryGetNode("appid", out VdfNode? appIdNode) && appIdNode?.Type == VdfValueType.Int32)
+                {
+                    appId = unchecked((uint)appIdNode.Int32Value);
+                }
+                if (appId == 0)
+                {
+                    string exe = entry.GetString("Exe") ?? entry.GetString("exe") ?? "";
+                    string name = entry.GetString("AppName") ?? entry.GetString("appname") ?? ShortcutAppName;
+                    if (!string.IsNullOrWhiteSpace(exe))
+                    {
+                        appId = ComputeShortcutAppId(exe, name);
+                    }
+                }
+
+                if (appId != 0)
+                {
+                    TryPopulateGridArtwork(configDir, appId, appDir, legacyIconPath, forceOverwrite: false);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static byte[]? LoadSteamArtworkBytes(string? startDir, string fileName)
+    {
+        if (!string.IsNullOrWhiteSpace(startDir))
+        {
+            string cleanStart = startDir.Trim('\"');
+            string diskPath = Path.Combine(cleanStart, "steam", fileName);
+            try
+            {
+                if (File.Exists(diskPath))
+                {
+                    return File.ReadAllBytes(diskPath);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        try
+        {
+            using Stream? stream = AssetLoader.Open(new Uri($"avares://Golem/Assets/steam/{fileName}"));
+            if (stream is not null)
+            {
+                using var ms = new MemoryStream();
+                stream.CopyTo(ms);
+                byte[] bytes = ms.ToArray();
+                if (bytes.Length > 0)
+                {
+                    return bytes;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    private static bool IsLegacyIconPlaceholder(string existingPath, params string[] legacyCandidates)
+    {
+        try
+        {
+            byte[] existing = File.ReadAllBytes(existingPath);
+            foreach (string candidate in legacyCandidates)
+            {
+                if (string.IsNullOrWhiteSpace(candidate) || !File.Exists(candidate)) continue;
+                byte[] legacy = File.ReadAllBytes(candidate);
+                if (existing.Length == legacy.Length && existing.AsSpan().SequenceEqual(legacy))
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
+    private static void TryPopulateGridArtwork(
+        string configDir,
+        uint appId,
+        string startDir,
+        string iconPath,
+        bool forceOverwrite = false)
     {
         try
         {
             string gridDir = Path.Combine(configDir, "grid");
             Directory.CreateDirectory(gridDir);
             string idText = appId.ToString(CultureInfo.InvariantCulture);
-            string portrait = Path.Combine(gridDir, $"{idText}p.png");
-            string landscape = Path.Combine(gridDir, $"{idText}.png");
-            if (!File.Exists(portrait))
+
+            string cleanStart = startDir.Trim('\"');
+            string[] legacyCandidates =
+            [
+                iconPath,
+                Path.Combine(cleanStart, "golem.png"),
+                Path.Combine(cleanStart, "golem-play.png")
+            ];
+
+            byte[]? fallbackIconBytes = null;
+            if (!string.IsNullOrWhiteSpace(iconPath) && File.Exists(iconPath))
             {
-                File.Copy(iconPath, portrait, overwrite: false);
+                try { fallbackIconBytes = File.ReadAllBytes(iconPath); } catch { }
             }
-            if (!File.Exists(landscape))
+
+            void WriteSlot(string destPath, string steamFileName, bool allowLegacyUpgrade, bool allowFallbackIcon)
             {
-                File.Copy(iconPath, landscape, overwrite: false);
+                byte[]? data = LoadSteamArtworkBytes(cleanStart, steamFileName);
+                if (data is null && allowFallbackIcon)
+                {
+                    data = fallbackIconBytes;
+                }
+                if (data is null || data.Length == 0) return;
+
+                if (File.Exists(destPath) && !forceOverwrite)
+                {
+                    if (!allowLegacyUpgrade || !IsLegacyIconPlaceholder(destPath, legacyCandidates))
+                    {
+                        return;
+                    }
+                }
+                File.WriteAllBytes(destPath, data);
+            }
+
+            WriteSlot(Path.Combine(gridDir, $"{idText}p.png"), "grid_portrait.png", allowLegacyUpgrade: true, allowFallbackIcon: true);
+            WriteSlot(Path.Combine(gridDir, $"{idText}.png"), "grid_wide.png", allowLegacyUpgrade: true, allowFallbackIcon: true);
+            WriteSlot(Path.Combine(gridDir, $"{idText}_hero.png"), "hero.png", allowLegacyUpgrade: false, allowFallbackIcon: false);
+            WriteSlot(Path.Combine(gridDir, $"{idText}_logo.png"), "logo.png", allowLegacyUpgrade: false, allowFallbackIcon: false);
+            WriteSlot(Path.Combine(gridDir, $"{idText}_icon.png"), "icon.png", allowLegacyUpgrade: true, allowFallbackIcon: true);
+
+            string logoMetaPath = Path.Combine(gridDir, $"{idText}_logo.json");
+            if (forceOverwrite || !File.Exists(logoMetaPath))
+            {
+                const string logoPositionJson = "{\"logoPosition\":{\"pinnedPosition\":\"BottomLeft\",\"widthPct\":32,\"heightPct\":40}}\n";
+                File.WriteAllText(logoMetaPath, logoPositionJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
         }
         catch

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Version = "",
     [string]$Tag = "golem-v0.1.0-beta",
     [string]$BridgeTag = "golem-play-v0.1.0-beta",
@@ -28,6 +28,7 @@ if ([string]::IsNullOrWhiteSpace($Notes)) {
 }
 
 $LinuxAssetsDir = Join-Path $Root "src\Golem\LinuxAssets"
+$SteamArtDir = Join-Path $Root "src\Assets\steam"
 $IconPng = Join-Path $Root "src\Assets\golem-icon.png"
 $LicenseFile = Join-Path $Root "LICENSE"
 $SharedReleasesDir = Join-Path (Split-Path -Parent $Root) "Shared\Releases"
@@ -93,6 +94,16 @@ foreach ($asset in @("install_golem.sh", "launch_golem.sh", "setup_wired_link.sh
 if (Test-Path -LiteralPath $IconPng) {
     Copy-Item -LiteralPath $IconPng -Destination (Join-Path $LinuxExportDir "golem.png") -Force
     Copy-Item -LiteralPath $IconPng -Destination (Join-Path $LinuxExportDir "golem-play.png") -Force
+}
+if (Test-Path -LiteralPath $SteamArtDir) {
+    $DestSteamDir = Join-Path $LinuxExportDir "steam"
+    New-Item -ItemType Directory -Force -Path $DestSteamDir | Out-Null
+    foreach ($steamAsset in @("grid_portrait.png", "grid_wide.png", "hero.png", "logo.png", "icon.png")) {
+        $srcSteam = Join-Path $SteamArtDir $steamAsset
+        if (Test-Path -LiteralPath $srcSteam) {
+            Copy-Item -LiteralPath $srcSteam -Destination (Join-Path $DestSteamDir $steamAsset) -Force
+        }
+    }
 }
 if (Test-Path -LiteralPath $LicenseFile) {
     Copy-Item -LiteralPath $LicenseFile -Destination (Join-Path $LinuxExportDir "LICENSE") -Force
