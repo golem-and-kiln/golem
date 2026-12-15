@@ -50,9 +50,14 @@ $ManifestPath = Join-Path $ExportsDir "golem-manifest.json"
 $BridgeManifestPath = Join-Path $ExportsDir "golem-play-manifest.json"
 $CurlInstallerPath = Join-Path $ExportsDir "install-steamdeck.sh"
 
-$env:DOTNET_ROOT = "R:\.application\Antigravity\Data\.dotnet"
-$DotnetExe = Join-Path $env:DOTNET_ROOT "dotnet.exe"
-if (-not (Test-Path -LiteralPath $DotnetExe)) {
+foreach ($candRoot in @("R:\.application\Antigravity\Data\.dotnet", "R:\.application\Antigravity\Data\AppData\Local\Microsoft\dotnet")) {
+    if (Test-Path -LiteralPath (Join-Path $candRoot "dotnet.exe")) {
+        $env:DOTNET_ROOT = $candRoot
+        break
+    }
+}
+$DotnetExe = if ($env:DOTNET_ROOT) { Join-Path $env:DOTNET_ROOT "dotnet.exe" } else { "" }
+if ([string]::IsNullOrWhiteSpace($DotnetExe) -or -not (Test-Path -LiteralPath $DotnetExe)) {
     $DotnetExe = (Get-Command dotnet).Source
 }
 $PythonExe = (Get-Command python).Source
@@ -77,7 +82,7 @@ if (Test-Path -LiteralPath $LinuxExportDir) {
 New-Item -ItemType Directory -Force -Path $LinuxExportDir | Out-Null
 
 & $DotnetExe publish $Csproj -c Release -r linux-x64 --self-contained true `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false `
     "-p:GolemPlayVersion=$Version" "-p:GolemPlayBuildId=$BuildId" `
     -o $LinuxExportDir
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish linux-x64 failed with exit code $LASTEXITCODE" }
@@ -144,7 +149,7 @@ with tarfile.open(out_tar, 'w:gz', compresslevel=9) as tf:
             ti.gid = 0
             ti.uname = ''
             ti.gname = ''
-            if name in ('Golem', 'Golem.Play') or name.endswith('.sh') or name.endswith('.desktop'):
+            if name in ('Golem', 'Golem.Play') or name.endswith('.sh') or name.endswith('.desktop') or name.endswith('.so') or '.so.' in name:
                 ti.mode = 0o755
             else:
                 ti.mode = 0o644

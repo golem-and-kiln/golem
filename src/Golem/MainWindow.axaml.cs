@@ -7624,13 +7624,15 @@ public partial class MainWindow : Window
                 _pendingAppUpdate = null;
                 Program.ReleaseSingleInstanceLock();
 
+                if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Program.PendingLinuxExecPath))
+                {
+                    Program.ExecutePendingLinuxRestartNow();
+                }
+
                 var restartWatchdog = new Thread(() =>
                 {
-                    Thread.Sleep(1500);
-                    if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Program.PendingLinuxExecPath))
-                    {
-                        Program.ExecutePendingLinuxRestartNow();
-                    }
+                    Thread.Sleep(2500);
+                    Program.ReleaseSingleInstanceLock();
                     Environment.Exit(0);
                 })
                 {
@@ -7639,8 +7641,14 @@ public partial class MainWindow : Window
                 };
                 restartWatchdog.Start();
 
-                try { Close(); } catch { }
-                try { Program.RequestShutdownCallback?.Invoke(); } catch { }
+                if (Program.RequestShutdownCallback is not null)
+                {
+                    try { Program.RequestShutdownCallback.Invoke(); } catch { }
+                }
+                else
+                {
+                    try { Close(); } catch { }
+                }
                 return;
             }
 

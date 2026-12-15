@@ -1087,7 +1087,6 @@ public sealed class GolemPlayUpdaterService : IDisposable
                 onPhaseProgress?.Invoke("Applying update files atomically...", 98.0);
                 ApplyLinuxPayloadAtomically(payloadDir, appDir);
                 try { if (Directory.Exists(stageDir)) Directory.Delete(stageDir, recursive: true); } catch { }
-                try { LinuxDesktopIntegrationService.EnsureRegistered(createDesktopShortcut: false); } catch { }
 
                 string launchSh = File.Exists(Path.Combine(appDir, "launch_golem.sh"))
                     ? Path.Combine(appDir, "launch_golem.sh")

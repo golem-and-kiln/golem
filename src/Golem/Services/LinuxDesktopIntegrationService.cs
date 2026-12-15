@@ -46,12 +46,20 @@ public static class LinuxDesktopIntegrationService
             string iconPath = Path.Combine(iconDir, "golem.png");
             Directory.CreateDirectory(iconDir);
 
+            bool changed = false;
+
             string bundledIcon = File.Exists(Path.Combine(appDir, "golem.png"))
                 ? Path.Combine(appDir, "golem.png")
                 : Path.Combine(appDir, "golem-play.png");
             if (File.Exists(bundledIcon))
             {
-                File.Copy(bundledIcon, iconPath, overwrite: true);
+                byte[] srcBytes = File.ReadAllBytes(bundledIcon);
+                byte[]? existingBytes = File.Exists(iconPath) ? File.ReadAllBytes(iconPath) : null;
+                if (existingBytes is null || !existingBytes.AsSpan().SequenceEqual(srcBytes))
+                {
+                    File.WriteAllBytes(iconPath, srcBytes);
+                    changed = true;
+                }
             }
             else
             {
@@ -65,7 +73,12 @@ public static class LinuxDesktopIntegrationService
                         byte[] bytes = ms.ToArray();
                         if (bytes.Length > 0)
                         {
-                            File.WriteAllBytes(iconPath, bytes);
+                            byte[]? existingBytes = File.Exists(iconPath) ? File.ReadAllBytes(iconPath) : null;
+                            if (existingBytes is null || !existingBytes.AsSpan().SequenceEqual(bytes))
+                            {
+                                File.WriteAllBytes(iconPath, bytes);
+                                changed = true;
+                            }
                             try
                             {
                                 if (!File.Exists(bundledIcon))
@@ -106,8 +119,13 @@ public static class LinuxDesktopIntegrationService
             string appsDir = Path.Combine(home, ".local", "share", "applications");
             Directory.CreateDirectory(appsDir);
             string appDesktopPath = Path.Combine(appsDir, "golem.desktop");
-            File.WriteAllText(appDesktopPath, desktopContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            TryChmod755(appDesktopPath);
+            string? existingAppDesktop = File.Exists(appDesktopPath) ? File.ReadAllText(appDesktopPath) : null;
+            if (!string.Equals(existingAppDesktop, desktopContent, StringComparison.Ordinal))
+            {
+                File.WriteAllText(appDesktopPath, desktopContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                TryChmod755(appDesktopPath);
+                changed = true;
+            }
 
             if (createDesktopShortcut)
             {
@@ -115,13 +133,21 @@ public static class LinuxDesktopIntegrationService
                 if (Directory.Exists(desktopDir))
                 {
                     string shortcutPath = Path.Combine(desktopDir, "Golem.desktop");
-                    File.WriteAllText(shortcutPath, desktopContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                    TryChmod755(shortcutPath);
+                    string? existingShortcut = File.Exists(shortcutPath) ? File.ReadAllText(shortcutPath) : null;
+                    if (!string.Equals(existingShortcut, desktopContent, StringComparison.Ordinal))
+                    {
+                        File.WriteAllText(shortcutPath, desktopContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                        TryChmod755(shortcutPath);
+                        changed = true;
+                    }
                 }
             }
 
-            TryRunBestEffort("update-desktop-database", appsDir);
-            TryRunBestEffort("gtk-update-icon-cache", Path.Combine(home, ".local", "share", "icons", "hicolor"));
+            if (changed)
+            {
+                TryRunBestEffort("update-desktop-database", appsDir);
+                TryRunBestEffort("gtk-update-icon-cache", Path.Combine(home, ".local", "share", "icons", "hicolor"));
+            }
 
             return (true, appDesktopPath, "Registered Golem app shortcut for Steam Non-Steam Games & KDE Menu.");
         }

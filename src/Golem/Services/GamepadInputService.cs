@@ -1283,7 +1283,8 @@ public sealed class GamepadInputService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _cts.Cancel();
-        _cts.Dispose();
+        try { _cts.Cancel(); } catch { }
+        try { _pollTask.Wait(250); } catch { }
+        try { _cts.Dispose(); } catch { }
     }
 }

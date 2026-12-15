@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia;
@@ -45,28 +46,16 @@ public static class Program
         string? execPath = PendingLinuxExecPath;
         string[] execArgs = PendingLinuxExecArgs ?? [];
         PendingLinuxExecPath = null;
+        PendingLinuxExecArgs = null;
         if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(execPath))
         {
             return;
         }
 
         ReleaseSingleInstanceLock();
-        try
-        {
-            Environment.SetEnvironmentVariable("AVALONIA_GLOBAL_SCALE_FACTOR", null);
-            Environment.SetEnvironmentVariable("AVALONIA_SCREEN_SCALE_FACTORS", null);
-        }
-        catch
-        {
-        }
         TryEnsureExecutable(execPath);
-        Thread.Sleep(150);
-        TryExecReplaceOnLinux(execPath, execArgs);
-        Environment.Exit(0);
+        SpawnLinuxPostExitRestarter(Environment.ProcessId, execPath, execArgs);
     }
-
-    [DllImport("libc", SetLastError = true, EntryPoint = "execv")]
-    private static extern int PosixExecv(IntPtr path, IntPtr[] argv);
 
     [STAThread]
     public static int Main(string[] args)
@@ -213,44 +202,24 @@ public static class Program
         }
     }
 
-    private static void TryExecReplaceOnLinux(string execPath, string[] extraArgs)
+    private static void SpawnLinuxPostExitRestarter(int targetPid, string execPath, string[] extraArgs)
     {
-        var allArgs = new List<string>(1 + extraArgs.Length) { execPath };
-        allArgs.AddRange(extraArgs);
-
-        IntPtr pathPtr = IntPtr.Zero;
-        var argv = new IntPtr[allArgs.Count + 1];
-        try
-        {
-            pathPtr = AllocUtf8(execPath);
-            for (int i = 0; i < allArgs.Count; i++)
-            {
-                argv[i] = AllocUtf8(allArgs[i]);
-            }
-            argv[allArgs.Count] = IntPtr.Zero;
-            PosixExecv(pathPtr, argv);
-        }
-        catch
-        {
-        }
-        finally
-        {
-            if (pathPtr != IntPtr.Zero) Marshal.FreeHGlobal(pathPtr);
-            for (int i = 0; i < argv.Length; i++)
-            {
-                if (argv[i] != IntPtr.Zero) Marshal.FreeHGlobal(argv[i]);
-            }
-        }
-
-        // Fallback if execv failed (stay in Steam's process group so Steam can still reap on Exit Game)
         try
         {
             var psi = new ProcessStartInfo
             {
-                FileName = execPath,
+                FileName = "/bin/bash",
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(execPath) ?? AppContext.BaseDirectory
             };
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(
+                "pid=\"$1\"; shift; for _ in $(seq 1 80); do kill -0 \"$pid\" 2>/dev/null || break; sleep 0.1; done; " +
+                "unset AVALONIA_GLOBAL_SCALE_FACTOR AVALONIA_SCREEN_SCALE_FACTORS; exec \"$@\"");
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add(targetPid.ToString(CultureInfo.InvariantCulture));
+            psi.ArgumentList.Add(execPath);
             foreach (string a in extraArgs)
             {
                 psi.ArgumentList.Add(a);
@@ -260,15 +229,6 @@ public static class Program
         catch
         {
         }
-    }
-
-    private static IntPtr AllocUtf8(string value)
-    {
-        byte[] bytes = Encoding.UTF8.GetBytes(value);
-        IntPtr ptr = Marshal.AllocHGlobal(bytes.Length + 1);
-        Marshal.Copy(bytes, 0, ptr, bytes.Length);
-        Marshal.WriteByte(ptr, bytes.Length, 0);
-        return ptr;
     }
 
     public static AppBuilder BuildAvaloniaApp()
