@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -270,6 +272,8 @@ public sealed class GameLauncherService
             : (IsNonZeroId(existingSteamAppId) ? existingSteamAppId!.Trim()
             : (IsNonZeroId(existingSteamGameId) ? existingSteamGameId!.Trim() : "0"));
 
+        (int Width, int Height)? detectedDisplay = DetectCurrentDisplayResolution();
+
         ProcessStartInfo BuildAttemptStartInfo(string? activeProtonScript, bool allowSniper, bool enableProtonLogFile)
         {
             var attemptPsi = new ProcessStartInfo
@@ -349,6 +353,14 @@ public sealed class GameLauncherService
             attemptPsi.Environment["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0";
             attemptPsi.Environment["GOLEM_NO_CRASH_DIALOG"] = "1";
             attemptPsi.Environment["GOLEM_BUG_REPORT_ENABLED"] = enableBugReporting ? "1" : "0";
+            if (detectedDisplay is { Width: > 0, Height: > 0 } dispRes)
+            {
+                attemptPsi.Environment["GOLEM_DISPLAY_WIDTH"] = dispRes.Width.ToString(CultureInfo.InvariantCulture);
+                attemptPsi.Environment["GOLEM_DISPLAY_HEIGHT"] = dispRes.Height.ToString(CultureInfo.InvariantCulture);
+                attemptPsi.Environment["GOLEM_DISPLAY_ASPECT"] = ((double)dispRes.Width / dispRes.Height).ToString("F6", CultureInfo.InvariantCulture);
+            }
+            attemptPsi.Environment["GOLEM_GAMEPAD_MODE"] =
+                (SteamShortcutService.IsRunningInsideGamingMode() || _gamepad.IsConnected) ? "1" : "0";
             return attemptPsi;
         }
 
@@ -377,11 +389,11 @@ public sealed class GameLauncherService
         catch { }
 
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
+        string detectedDisplayLabel = detectedDisplay is { } dd ? $"{dd.Width}x{dd.Height}" : "<unknown>";
+        diagSb.AppendLine($"DetectedDisplay: {detectedDisplayLabel}");
         if (useProton)
         {
             DisableBundledWindowsDxvkForProton(exeDir, line => AppendLogLine(logPath, line));
-            (int Width, int Height)? detectedDisplay = DetectLinuxDisplayResolution();
-            string detectedDisplayLabel = detectedDisplay is { } dd ? $"{dd.Width}x{dd.Height}" : "<unknown>";
             AppendLogLine(logPath, $"[Proton] Detected Linux display resolution: {detectedDisplayLabel}");
             diagSb.AppendLine($"DetectedLinuxDisplay: {detectedDisplayLabel}");
             PrepareProtonCryEngineDisplayConfigs(
@@ -1472,6 +1484,33 @@ public sealed class GameLauncherService
         {
         }
 
+        return null;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    internal static (int Width, int Height)? DetectCurrentDisplayResolution()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            return DetectLinuxDisplayResolution();
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                int w = GetSystemMetrics(0);
+                int h = GetSystemMetrics(1);
+                if (w is >= 640 and <= 7680 && h is >= 480 and <= 4320)
+                {
+                    return (w, h);
+                }
+            }
+            catch
+            {
+            }
+        }
         return null;
     }
 

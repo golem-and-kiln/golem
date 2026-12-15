@@ -163,6 +163,11 @@ public partial class MainWindow : Window
     private Dictionary<string, RomPairingResult> _pairedRomByGameId = new(StringComparer.OrdinalIgnoreCase);
     private FileSystemWatcher? _romsWatcher;
     private CancellationTokenSource? _romsRescanDebounceCts;
+    private readonly DispatcherTimer _cursorIdleTimer;
+    private static readonly Cursor HiddenCursor = new(StandardCursorType.None);
+    private bool _cursorHidden;
+    private Point? _lastCursorPos;
+
     private string _lastStatusMessage = "Ready.";
     private bool _enablingWiredLink;
     private bool _runningSelfTest;
@@ -215,6 +220,9 @@ public partial class MainWindow : Window
 
         _captureCountdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _captureCountdownTimer.Tick += OnCaptureCountdownTick;
+
+        _cursorIdleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+        _cursorIdleTimer.Tick += (_, _) => HideMouseCursor();
 
         _storage = new HandheldStorageManager(explicitDataDir);
         if (explicitPort is int p && p > 0)
@@ -369,9 +377,32 @@ public partial class MainWindow : Window
                 UpdateGamepadFocusRingPosition();
             }
         };
+        PointerMoved += (_, ev) =>
+        {
+            if (_headlessRender || _runningSelfTest) return;
+            Point pos = ev.GetPosition(this);
+            if (_lastCursorPos is Point prev
+                && (Math.Abs(pos.X - prev.X) + Math.Abs(pos.Y - prev.Y)) <= 3.0)
+            {
+                return;
+            }
+            _lastCursorPos = pos;
+            ShowMouseCursorTemporarily();
+        };
+        PointerWheelChanged += (_, _) =>
+        {
+            if (!_headlessRender && !_runningSelfTest)
+            {
+                ShowMouseCursorTemporarily();
+            }
+        };
         PointerPressed += (_, _) =>
         {
             CancelSmoothScroll();
+            if (!_headlessRender && !_runningSelfTest)
+            {
+                ShowMouseCursorTemporarily();
+            }
             if (!_runningSelfTest && _gamepadNavActive)
             {
                 ClearGamepadVisualHighlight();
@@ -784,6 +815,11 @@ public partial class MainWindow : Window
             _ = RunStartupAutoUpdateAsync();
         }
 
+        if ((_gamepad?.IsConnected == true || SteamShortcutService.IsRunningInsideGamingMode())
+            && !_headlessRender && !_runningSelfTest)
+        {
+            HideMouseCursor();
+        }
         if (_gamepad?.IsConnected == true && !_headlessRender && !_runningSelfTest && !IsAnyPromptOrTransferModalOpen())
         {
             _gamepadNavActive = true;
@@ -857,6 +893,7 @@ public partial class MainWindow : Window
         Services.GameLauncherService.TerminateActiveGameIfRunning();
         CancelPostUpdateBannerAutoDismiss();
         CancelSmoothScroll();
+        try { _cursorIdleTimer.Stop(); } catch { }
         try { _romsRescanDebounceCts?.Cancel(); } catch { }
         try { _romsWatcher?.Dispose(); } catch { }
         try { _wiredMonitorCts.Cancel(); } catch { }
@@ -4293,6 +4330,7 @@ public partial class MainWindow : Window
                 {
                     PlayPrimaryBtn.Focus();
                     if (_gamepadNavActive) UpdateGamepadFocusRingPosition();
+                    if (isLinuxGamingMode || _gamepadNavActive) HideMouseCursor();
                 }, DispatcherPriority.Background);
             }
             catch
@@ -5377,6 +5415,7 @@ public partial class MainWindow : Window
 
     private void ScheduleDebouncedRomReappraisal()
     {
+        try { _cursorIdleTimer.Stop(); } catch { }
         try { _romsRescanDebounceCts?.Cancel(); } catch { }
         var cts = new CancellationTokenSource();
         _romsRescanDebounceCts = cts;
@@ -8522,9 +8561,35 @@ public partial class MainWindow : Window
         }
     }
 
+    private void HideMouseCursor()
+    {
+        try { _cursorIdleTimer.Stop(); } catch { }
+        if (!_cursorHidden)
+        {
+            _cursorHidden = true;
+            Cursor = HiddenCursor;
+        }
+    }
+
+    private void ShowMouseCursorTemporarily()
+    {
+        if (_cursorHidden)
+        {
+            _cursorHidden = false;
+            Cursor = null;
+        }
+        try
+        {
+            _cursorIdleTimer.Stop();
+            _cursorIdleTimer.Start();
+        }
+        catch { }
+    }
+
     private void HandleRightStickScroll(double deltaY)
     {
         if (_capturingEntry is not null) return;
+        HideMouseCursor();
         ScrollViewer? scroller = GetActiveRightStickScrollViewer();
         if (scroller is null) return;
 
@@ -8576,6 +8641,7 @@ public partial class MainWindow : Window
 
         if (!fromKeyboard)
         {
+            HideMouseCursor();
             _lastGamepadNavAction = action;
             _lastGamepadNavActionUtc = DateTime.UtcNow;
         }
