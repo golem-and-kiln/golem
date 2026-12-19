@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Golem.Sync;
 
 namespace Golem.Play.Services;
@@ -13,10 +14,31 @@ public sealed class GitHubCatalogService : IDisposable
 {
     public const string DefaultOrg = "Golem-and-Kiln";
     public const string LegacyOrg = "sheeshfr-mods";
+    public const string ChannelStable = "stable";
+    public const string ChannelBeta = "beta";
+    public const string TopicFinished = "golem-finished";
+    public const string TopicPlayable = "golem-playable";
+
+    public static string NormalizePlayChannel(string? channel)
+        => string.Equals(channel?.Trim(), ChannelBeta, StringComparison.OrdinalIgnoreCase)
+            ? ChannelBeta
+            : ChannelStable;
+
+    public static bool MatchesPlayChannel(CatalogGameItem item, string? channel, bool developerMode)
+    {
+        if (developerMode) return true;
+        if (!string.Equals(item.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)) return true;
+        return NormalizePlayChannel(channel) == ChannelBeta
+            ? (item.IsPlayable || item.IsFinished)
+            : item.IsFinished;
+    }
 
     private static readonly HashSet<string> ExcludedRepos = new(StringComparer.OrdinalIgnoreCase)
     {
         "farcry-sheesh-mod",
+        "pc-far-cry",
+        "far-cry",
+        "farcry",
         ".github",
         "golem",
         "kiln"
@@ -25,12 +47,40 @@ public sealed class GitHubCatalogService : IDisposable
     private static readonly Dictionary<string, (string GameId, string Title, string Platform)> KnownGolemRepos =
         new(StringComparer.OrdinalIgnoreCase)
         {
+            ["N64-007-the-world-is-not-enough"] = ("n64-007-the-world-is-not-enough", "007: The World Is Not Enough", "n64"),
+            ["N64-armorines-project-swarm"] = ("n64-armorines-project-s-w-a-r-m-u", "Armorines: Project S.W.A.R.M.", "n64"),
+            ["N64-body-harvest"] = ("n64-body-harvest-u", "Body Harvest", "n64"),
+            ["N64-castlevania-legacy-of-darkness"] = ("n64-castlevania-legacy-of-darkness-u", "Castlevania: Legacy of Darkness", "n64"),
+            ["N64-jet-force-gemini"] = ("n64-jet-force-gemini-u", "Jet Force Gemini", "n64"),
+            ["PS2-echo-night-beyond"] = ("ps2-echo-night-beyond", "Echo Night: Beyond", "ps2"),
+            ["PS2-eternal-ring"] = ("ps2-eternal-ring", "Eternal Ring", "ps2"),
+            ["PS2-evergrace"] = ("ps2-evergrace", "Evergrace", "ps2"),
+            ["PS2-kings-field-iv"] = ("ps2-kings-field-iv", "King's Field: The Ancient City", "ps2"),
+            ["PS2-michigan-report-from-hell"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
+            ["PS2-shadow-tower-abyss"] = ("ps2-shadow-tower-abyss", "Shadow Tower Abyss", "ps2"),
+            ["PS1-silent-hill"] = ("ps1-silent-hill", "Silent Hill", "ps1"),
+            ["PC-kabus-22"] = ("pc-kabus-22", "Kabus 22", "pc"),
+            ["PC-midgard"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
+            ["armorines64"] = ("n64-armorines-project-s-w-a-r-m-u", "Armorines: Project S.W.A.R.M.", "n64"),
+            ["bodyharvest64"] = ("n64-body-harvest-u", "Body Harvest", "n64"),
+            ["cvlod64"] = ("n64-castlevania-legacy-of-darkness-u", "Castlevania: Legacy of Darkness", "n64"),
+            ["enbps2"] = ("ps2-echo-night-beyond", "Echo Night: Beyond", "ps2"),
+            ["evergraceps2"] = ("ps2-evergrace", "Evergrace", "ps2"),
+            ["jfg64"] = ("n64-jet-force-gemini-u", "Jet Force Gemini", "n64"),
+            ["kabus22pc"] = ("pc-kabus-22", "Kabus 22", "pc"),
+            ["kf4ps2"] = ("ps2-kings-field-iv", "King's Field: The Ancient City", "ps2"),
+            ["midgard98"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
+            ["mrfhps2"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
+            ["sh1ps1"] = ("ps1-silent-hill", "Silent Hill", "ps1"),
+            ["twine64"] = ("n64-007-the-world-is-not-enough", "007: The World Is Not Enough", "n64"),
+            ["evergraceps2-golem"] = ("ps2-evergrace", "Evergrace", "ps2"),
             ["evergrace-golem"] = ("ps2-evergrace", "Evergrace", "ps2"),
             ["twine64-golem"] = ("n64-007-the-world-is-not-enough", "007: The World Is Not Enough", "n64"),
             ["jfg64-golem"] = ("n64-jet-force-gemini-u", "Jet Force Gemini", "n64"),
             ["armorines64-golem"] = ("n64-armorines-project-s-w-a-r-m-u", "Armorines: Project S.W.A.R.M.", "n64"),
             ["bodyharvest64-golem"] = ("n64-body-harvest-u", "Body Harvest", "n64"),
             ["cvlod64-golem"] = ("n64-castlevania-legacy-of-darkness-u", "Castlevania: Legacy of Darkness", "n64"),
+            ["kabus22pc-golem"] = ("pc-kabus-22", "Kabus 22", "pc"),
             ["kabus22-golem"] = ("pc-kabus-22", "Kabus 22", "pc"),
             ["mrfhps2-golem"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
             ["midgard98-golem"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
@@ -69,7 +119,11 @@ public sealed class GitHubCatalogService : IDisposable
         if (string.IsNullOrWhiteSpace(repoName)) return false;
         string trimmed = repoName.Trim();
         if (ExcludedRepos.Contains(trimmed)) return false;
-        if (!trimmed.EndsWith("-golem", StringComparison.OrdinalIgnoreCase) || trimmed.Length <= "-golem".Length)
+        bool isKnownOrPlatformSlug = KnownGolemRepos.ContainsKey(trimmed)
+            || Regex.IsMatch(trimmed, @"^(?:n64|ps1|ps2|ps3|psp|dc|gc|wii|gba|gbc|gb|nds|nes|snes|sat|gen|xbox|pc)-[a-z0-9-]+$", RegexOptions.IgnoreCase)
+            || (trimmed.EndsWith("-golem", StringComparison.OrdinalIgnoreCase) && trimmed.Length > "-golem".Length)
+            || Regex.IsMatch(trimmed, @"^[a-z0-9-]+(?:64|ps1|ps2|pc|98)$", RegexOptions.IgnoreCase);
+        if (!isKnownOrPlatformSlug)
         {
             return false;
         }
@@ -127,6 +181,27 @@ public sealed class GitHubCatalogService : IDisposable
                 : $"https://github.com/{fullName}";
             string desc = repo.TryGetProperty("description", out var dEl) ? dEl.GetString() ?? "" : "";
             bool isPrivate = repo.TryGetProperty("private", out var pEl) && pEl.ValueKind == JsonValueKind.True;
+            bool isFinished = false;
+            bool isPlayable = false;
+            if (repo.TryGetProperty("topics", out var topicsEl) && topicsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement tEl in topicsEl.EnumerateArray())
+                {
+                    if (tEl.ValueKind != JsonValueKind.String) continue;
+                    string topic = (tEl.GetString() ?? "").Trim();
+                    if (string.Equals(topic, TopicFinished, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(topic, "finished", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isFinished = true;
+                        isPlayable = true;
+                    }
+                    else if (string.Equals(topic, TopicPlayable, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(topic, "playable", StringComparison.OrdinalIgnoreCase))
+                    {
+                        isPlayable = true;
+                    }
+                }
+            }
 
             var (gameId, displayTitle, platform) = ResolveRepoIdentity(name, desc);
             string gameKey = gameId.StartsWith($"{platform}-", StringComparison.OrdinalIgnoreCase)
@@ -146,6 +221,8 @@ public sealed class GitHubCatalogService : IDisposable
                 GitHubRepoFullName = fullName,
                 GitHubRepoUrl = htmlUrl,
                 IsPrivateRepo = isPrivate,
+                IsFinished = isFinished,
+                IsPlayable = isPlayable,
                 Metadata = new GameMetadataPayload
                 {
                     DisplayTitle = displayTitle,
@@ -167,6 +244,8 @@ public sealed class GitHubCatalogService : IDisposable
 
     public async Task<(List<CatalogGameItem> Items, string? Note)> FetchOrgCatalogAsync(
         string? org = null,
+        string? releaseChannel = null,
+        bool developerMode = true,
         CancellationToken ct = default)
     {
         string primaryOrg = string.IsNullOrWhiteSpace(org) ? DefaultOrg : org.Trim();
@@ -213,10 +292,13 @@ public sealed class GitHubCatalogService : IDisposable
                 string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 List<CatalogGameItem> items = ParseOrgReposJson(body, cleanOrg);
 
-                if (items.Count > 0)
+                List<CatalogGameItem> toHydrate = items
+                    .Where(i => MatchesPlayChannel(i, releaseChannel, developerMode))
+                    .ToList();
+                if (toHydrate.Count > 0)
                 {
                     await Parallel.ForEachAsync(
-                        items,
+                        toHydrate,
                         new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
                         async (item, tokenCt) =>
                         {
@@ -298,6 +380,15 @@ public sealed class GitHubCatalogService : IDisposable
         if (!string.IsNullOrWhiteSpace(manifest.WikipediaSlug)) item.Metadata.WikipediaSlug = manifest.WikipediaSlug.Trim();
         if (manifest.SteamGridDbGameId is int sgdbId && sgdbId > 0) item.Metadata.SteamGridDbGameId = sgdbId;
         if (!string.IsNullOrWhiteSpace(manifest.CoverUrl)) item.Metadata.CoverUrl = manifest.CoverUrl.Trim();
+        if (manifest.IsFinished == true)
+        {
+            item.IsFinished = true;
+            item.IsPlayable = true;
+        }
+        else if (manifest.IsPlayable == true)
+        {
+            item.IsPlayable = true;
+        }
     }
 
     private async Task PopulateLatestReleaseAsync(CatalogGameItem item, CancellationToken ct)
@@ -370,6 +461,66 @@ public sealed class GitHubCatalogService : IDisposable
         catch
         {
         }
+    }
+
+    public sealed class GitHubReleaseHistoryItem
+    {
+        public string TagName { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Body { get; set; } = "";
+        public string PublishedAtUtc { get; set; } = "";
+        public bool IsPrerelease { get; set; }
+    }
+
+    public async Task<List<GitHubReleaseHistoryItem>> FetchReleaseHistoryAsync(
+        string repoFullName,
+        CancellationToken ct = default)
+    {
+        var results = new List<GitHubReleaseHistoryItem>();
+        if (string.IsNullOrWhiteSpace(repoFullName)) return results;
+
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+
+            using var req = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://api.github.com/repos/{repoFullName.Trim()}/releases?per_page=10");
+
+            using HttpResponseMessage resp = await _apiHttp.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return results;
+
+            await using Stream s = await resp.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+            using JsonDocument doc = await JsonDocument.ParseAsync(s, cancellationToken: timeoutCts.Token).ConfigureAwait(false);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return results;
+
+            foreach (JsonElement rel in doc.RootElement.EnumerateArray())
+            {
+                bool isDraft = rel.TryGetProperty("draft", out var drEl) && drEl.ValueKind == JsonValueKind.True;
+                if (isDraft) continue;
+
+                string tag = rel.TryGetProperty("tag_name", out var tEl) ? tEl.GetString() ?? "" : "";
+                string name = rel.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                string body = rel.TryGetProperty("body", out var bEl) ? bEl.GetString() ?? "" : "";
+                string pub = rel.TryGetProperty("published_at", out var pEl) ? pEl.GetString() ?? "" : "";
+                bool pre = rel.TryGetProperty("prerelease", out var prEl) && prEl.ValueKind == JsonValueKind.True;
+
+                results.Add(new GitHubReleaseHistoryItem
+                {
+                    TagName = tag,
+                    Title = string.IsNullOrWhiteSpace(name) ? tag : name,
+                    Body = body.Trim(),
+                    PublishedAtUtc = pub,
+                    IsPrerelease = pre
+                });
+            }
+        }
+        catch
+        {
+        }
+
+        return results;
     }
 
     public async Task DownloadReleaseAssetAsync(
@@ -477,7 +628,16 @@ public sealed class GitHubCatalogService : IDisposable
         string lower = repoName.Trim().ToLowerInvariant();
         string slug = lower.EndsWith("-golem", StringComparison.Ordinal) ? lower[..^"-golem".Length] : lower;
         string platform = "pc";
-        if (descContains(description, "N64") || slug.EndsWith("64", StringComparison.Ordinal))
+        Match platPrefixMatch = Regex.Match(
+            slug,
+            @"^(?<plat>n64|ps1|ps2|ps3|psp|dc|gc|wii|gba|gbc|gb|nds|nes|snes|sat|gen|xbox|pc)-(?<slug>[a-z0-9-]+)$",
+            RegexOptions.IgnoreCase);
+        if (platPrefixMatch.Success)
+        {
+            platform = platPrefixMatch.Groups["plat"].Value.ToLowerInvariant();
+            slug = platPrefixMatch.Groups["slug"].Value.ToLowerInvariant();
+        }
+        else if (descContains(description, "N64") || slug.EndsWith("64", StringComparison.Ordinal))
         {
             platform = "n64";
         }

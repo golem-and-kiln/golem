@@ -74,6 +74,9 @@ public partial class MainWindow : Window
     private CatalogGameItem? _pendingDownloadConfirmItem;
     private CatalogGameItem? _selectedCatalogItem;
     private (InstalledGameState Game, CatalogGameItem Catalog, bool ForceProton)? _pendingPlayUpdatePrompt;
+    private InstalledGameState? _pendingDeleteGame;
+    private int _deleteGameStep;
+    private CancellationTokenSource? _versionHistoryCts;
     private readonly Queue<Action> _queuedPromptModals = new();
     private sealed class SavedPageFocus
     {
@@ -89,9 +92,20 @@ public partial class MainWindow : Window
     private readonly Dictionary<int, SavedPageFocus> _savedPageFocus = new();
     private Vector _savedSettingsScrollOffset;
     private bool _gamepadNavActive;
+    private volatile bool _uiReadyForGamepadInput;
+    private int _rightStickScrollPending;
+    private double _pendingRightStickScrollDelta;
+    private long _pendingRightStickScrollPostedMs;
     private bool _suppressNativeBringIntoView;
     private DateTime _lastGamepadNavActionUtc = DateTime.MinValue;
     private GamepadNavAction? _lastGamepadNavAction;
+
+    internal const long MaxGamepadActionAgeMs = 250;
+    internal static bool IsGamepadActionStale(long postedTickMs, long handledTickMs)
+        => (handledTickMs - postedTickMs) > MaxGamepadActionAgeMs;
+
+    private static readonly object _bitmapCacheLock = new();
+    private static readonly Dictionary<string, (DateTime LastWriteUtc, Bitmap Bitmap)> _bitmapCache = new(StringComparer.OrdinalIgnoreCase);
     private bool _downloadingProton;
     private int _activePage = PageLibrary; // Library opens first thing on load
     private string _librarySortMode = "title";
@@ -110,6 +124,12 @@ public partial class MainWindow : Window
     private bool _pausedGamepadForCapture;
     private bool _loadingUi;
     private bool _launching;
+    internal const int LaunchCancelGraceDelayMs = 5000;
+    private string? _runningGameId;
+    private bool _runningGameCanCancel;
+    private bool _cancellingRunningGame;
+    private CancellationTokenSource? _launchCancelGraceCts;
+    private CancellationTokenSource? _focusHandoffCts;
     private bool _downloading;
     private CancellationTokenSource? _activeDownloadCts;
     private TransferPauseGate? _activeDownloadPauseGate;
@@ -241,6 +261,7 @@ public partial class MainWindow : Window
         if (!headlessRender)
         {
             _gamepad = new GamepadInputService();
+            _gamepad.Pause();
             _launcher = new GameLauncherService(_storage, _gamepad);
 
             _server = GolemSyncServer.CreatePlayServer(
@@ -338,8 +359,37 @@ public partial class MainWindow : Window
                     }
                 }
             });
-            _gamepad.ActionTriggered += action => Dispatcher.UIThread.Post(() => HandleGamepadAction(action));
-            _gamepad.RightStickScroll += dy => Dispatcher.UIThread.Post(() => HandleRightStickScroll(dy));
+            _gamepad.ActionTriggered += action =>
+            {
+                if (_shuttingDown || !_uiReadyForGamepadInput) return;
+                long postedMs = Environment.TickCount64;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_shuttingDown || !_uiReadyForGamepadInput) return;
+                    if (IsGamepadActionStale(postedMs, Environment.TickCount64)) return;
+                    HandleGamepadAction(action);
+                }, DispatcherPriority.Input);
+            };
+            _gamepad.RightStickScroll += dy =>
+            {
+                if (_shuttingDown || !_uiReadyForGamepadInput) return;
+                double next = _pendingRightStickScrollDelta + dy;
+                _pendingRightStickScrollDelta = next;
+                _pendingRightStickScrollPostedMs = Environment.TickCount64;
+                if (Interlocked.Exchange(ref _rightStickScrollPending, 1) != 0) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    long postedMs = _pendingRightStickScrollPostedMs;
+                    double delta = Interlocked.Exchange(ref _pendingRightStickScrollDelta, 0.0);
+                    Interlocked.Exchange(ref _rightStickScrollPending, 0);
+                    if (_shuttingDown || !_uiReadyForGamepadInput) return;
+                    if (IsGamepadActionStale(postedMs, Environment.TickCount64)) return;
+                    if (Math.Abs(delta) > 0.01)
+                    {
+                        HandleRightStickScroll(Math.Clamp(delta, -96.0, 96.0));
+                    }
+                }, DispatcherPriority.Input);
+            };
             _gamepad.GlyphStyleChanged += _ => Dispatcher.UIThread.Post(() =>
             {
                 if (!_shuttingDown && DetailView.IsVisible)
@@ -357,6 +407,23 @@ public partial class MainWindow : Window
             if (!_headlessRender && !_shuttingDown)
             {
                 _ = ReappraiseRomsAsync();
+                if (_launching && _runningGameCanCancel && !_cancellingRunningGame)
+                {
+                    _gamepad?.Resume();
+                    if (_activePage == PageDetail
+                        && _selectedGame is not null
+                        && string.Equals(_selectedGame.GameId, _runningGameId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SetGamepadFocus(PlayPrimaryBtn, bringIntoView: false, activateVisual: _gamepadNavActive);
+                    }
+                }
+            }
+        };
+        Deactivated += (_, _) =>
+        {
+            if (!_headlessRender && !_shuttingDown && _launching)
+            {
+                _gamepad?.Pause();
             }
         };
         SizeChanged += (_, _) =>
@@ -372,7 +439,7 @@ public partial class MainWindow : Window
         };
         LayoutUpdated += (_, _) =>
         {
-            if (_gamepadNavActive)
+            if (!_shuttingDown && _gamepadNavActive)
             {
                 UpdateGamepadFocusRingPosition();
             }
@@ -825,6 +892,8 @@ public partial class MainWindow : Window
             _gamepadNavActive = true;
             FocusDefaultGamepadControl(force: true);
         }
+        _uiReadyForGamepadInput = true;
+        _gamepad?.Resume();
     }
 
     public void ApplyCliViewArgs(string? viewArg, string? gameIdArg, string? detailTabArg)
@@ -890,7 +959,17 @@ public partial class MainWindow : Window
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         _shuttingDown = true;
-        Services.GameLauncherService.TerminateActiveGameIfRunning();
+        if (!_headlessRender && !_runningSelfTest && string.IsNullOrWhiteSpace(Program.PendingLinuxExecPath))
+        {
+            Program.StartHardExitFailsafe(delayMs: 1800, exitCode: 0);
+        }
+        try { _launchCancelGraceCts?.Cancel(); } catch { }
+        try { _launchCancelGraceCts?.Dispose(); } catch { }
+        _launchCancelGraceCts = null;
+        try { _focusHandoffCts?.Cancel(); } catch { }
+        try { _focusHandoffCts?.Dispose(); } catch { }
+        _focusHandoffCts = null;
+        Services.GameLauncherService.TerminateActiveGameIfRunning("window_closed");
         CancelPostUpdateBannerAutoDismiss();
         CancelSmoothScroll();
         try { _cursorIdleTimer.Stop(); } catch { }
@@ -908,21 +987,6 @@ public partial class MainWindow : Window
         _updater.Dispose();
         _gitHubCatalog.Dispose();
         _protonManager.Dispose();
-
-        if (!_headlessRender && !_runningSelfTest && string.IsNullOrWhiteSpace(Program.PendingLinuxExecPath))
-        {
-            var exitWatchdog = new Thread(() =>
-            {
-                Thread.Sleep(1500);
-                Program.ReleaseSingleInstanceLock();
-                Environment.Exit(0);
-            })
-            {
-                IsBackground = true,
-                Name = "GolemCloseWatchdog"
-            };
-            exitWatchdog.Start();
-        }
     }
 
     private void RefreshLibrary()
@@ -1283,7 +1347,7 @@ public partial class MainWindow : Window
 
         var posterPanel = new Panel();
 
-        Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath);
+        Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath, maxDecodeWidth: 360);
         if (coverBmp is not null)
         {
             posterPanel.Children.Add(BuildCenteredCoverLayer(coverBmp));
@@ -1405,18 +1469,21 @@ public partial class MainWindow : Window
         DetailVersionText.Foreground = Brush.Parse("#CBD5E1");
 
         UpdateGameBtn.IsVisible = false;
+        PlayPrimaryBtn.ClearValue(Button.BackgroundProperty);
+        PlayPrimaryBtn.ClearValue(Button.BorderBrushProperty);
+        PlayPrimaryBtn.ClearValue(Button.ForegroundProperty);
         PlayPrimaryBtn.Content = canDownloadFromBuild ? "Download" : "No Release Yet";
         PlayPrimaryBtn.IsEnabled = canDownloadFromBuild;
 
         string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
-        Bitmap? coverBmp = TryLoadBitmap(coverPath);
+        Bitmap? coverBmp = TryLoadBitmap(coverPath, maxDecodeWidth: 480);
         DetailCoverImage.Source = coverBmp;
         DetailCoverImage.IsVisible = coverBmp is not null;
         DetailCoverFallbackText.IsVisible = coverBmp is null;
         DetailCoverFallbackText.Text = item.DisplayTitle;
 
         string? heroPath = _storage.GetArtworkPath(item.GameId, "hero") ?? coverPath;
-        Bitmap? heroBmp = TryLoadBitmap(heroPath);
+        Bitmap? heroBmp = TryLoadBitmap(heroPath, maxDecodeWidth: 1280);
         DetailHeroBgImage.Source = heroBmp;
         DetailHeroBgImage.IsVisible = heroBmp is not null;
 
@@ -1479,7 +1546,22 @@ public partial class MainWindow : Window
 
     private void RefreshActiveDetailHeader()
     {
-        if (_activePage != PageDetail || _selectedGame is null) return;
+        if (_activePage != PageDetail) return;
+        if (_selectedGame is null)
+        {
+            if (_selectedCatalogItem is not null)
+            {
+                bool isGitHubRepoOnly = string.Equals(_selectedCatalogItem.SourceKind, "GitHub", StringComparison.OrdinalIgnoreCase)
+                    && string.IsNullOrWhiteSpace(_selectedCatalogItem.ReleaseDownloadApiUrl);
+                bool canDownloadFromBuild = !isGitHubRepoOnly || CanReachAnyBuildPeer();
+                PlayPrimaryBtn.ClearValue(Button.BackgroundProperty);
+                PlayPrimaryBtn.ClearValue(Button.BorderBrushProperty);
+                PlayPrimaryBtn.ClearValue(Button.ForegroundProperty);
+                PlayPrimaryBtn.Content = canDownloadFromBuild ? "Download" : "No Release Yet";
+                PlayPrimaryBtn.IsEnabled = canDownloadFromBuild;
+            }
+            return;
+        }
         InstalledGameState? fresh = _games.FirstOrDefault(g => string.Equals(g.GameId, _selectedGame.GameId, StringComparison.OrdinalIgnoreCase));
         if (fresh is not null)
         {
@@ -1528,19 +1610,80 @@ public partial class MainWindow : Window
             }
         }
 
-        Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath);
+        Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath, maxDecodeWidth: 480);
         DetailCoverImage.Source = coverBmp;
         DetailCoverImage.IsVisible = coverBmp is not null;
         DetailCoverFallbackText.IsVisible = coverBmp is null;
         DetailCoverFallbackText.Text = displayTitle;
 
-        Bitmap? heroBmp = TryLoadBitmap(game.HeroImagePath) ?? coverBmp;
+        Bitmap? heroBmp = TryLoadBitmap(game.HeroImagePath, maxDecodeWidth: 1280) ?? coverBmp;
         DetailHeroBgImage.Source = heroBmp;
         DetailHeroBgImage.IsVisible = heroBmp is not null;
 
-        PlayPrimaryBtn.Content = "Play";
+        UpdatePlayPrimaryButtonForLaunchState();
 
         UpdateDevModeUi();
+    }
+
+    private void UpdatePlayPrimaryButtonForLaunchState()
+    {
+        if (_selectedGame is null) return;
+
+        if (!_launching)
+        {
+            PlayPrimaryBtn.ClearValue(Button.BackgroundProperty);
+            PlayPrimaryBtn.ClearValue(Button.BorderBrushProperty);
+            PlayPrimaryBtn.ClearValue(Button.ForegroundProperty);
+            PlayPrimaryBtn.Content = "Play";
+            PlayPrimaryBtn.IsEnabled = true;
+            return;
+        }
+
+        bool isRunningGame = string.Equals(_selectedGame.GameId, _runningGameId, StringComparison.OrdinalIgnoreCase);
+        if (!isRunningGame)
+        {
+            PlayPrimaryBtn.ClearValue(Button.BackgroundProperty);
+            PlayPrimaryBtn.ClearValue(Button.BorderBrushProperty);
+            PlayPrimaryBtn.ClearValue(Button.ForegroundProperty);
+            PlayPrimaryBtn.Content = "Game Running";
+            PlayPrimaryBtn.IsEnabled = false;
+            return;
+        }
+
+        if (_cancellingRunningGame)
+        {
+            PlayPrimaryBtn.Background = Brush.Parse("#991B1B");
+            PlayPrimaryBtn.BorderBrush = Brush.Parse("#DC2626");
+            PlayPrimaryBtn.Foreground = Brush.Parse("#FEE2E2");
+            PlayPrimaryBtn.Content = "Closing...";
+            PlayPrimaryBtn.IsEnabled = false;
+        }
+        else if (_runningGameCanCancel)
+        {
+            PlayPrimaryBtn.Background = Brush.Parse("#DC2626");
+            PlayPrimaryBtn.BorderBrush = Brush.Parse("#EF4444");
+            PlayPrimaryBtn.Foreground = Brush.Parse("#FFFFFF");
+            PlayPrimaryBtn.Content = "Cancel";
+            PlayPrimaryBtn.IsEnabled = true;
+        }
+        else
+        {
+            PlayPrimaryBtn.ClearValue(Button.BackgroundProperty);
+            PlayPrimaryBtn.ClearValue(Button.BorderBrushProperty);
+            PlayPrimaryBtn.ClearValue(Button.ForegroundProperty);
+            PlayPrimaryBtn.Content = "Launching...";
+            PlayPrimaryBtn.IsEnabled = false;
+        }
+    }
+
+    private void CancelRunningGame()
+    {
+        if (!_launching || !_runningGameCanCancel || _cancellingRunningGame) return;
+        _cancellingRunningGame = true;
+        UpdatePlayPrimaryButtonForLaunchState();
+        string title = _selectedGame?.GameTitle ?? "game";
+        SetStatus($"Closing {title}...");
+        _ = Task.Run(() => GameLauncherService.TerminateActiveGameIfRunning("user_cancel"));
     }
 
     private void RenderDetailSections(bool includeControls = true)
@@ -2282,7 +2425,7 @@ public partial class MainWindow : Window
                 : $"Syncing default Golem catalog (github.com/orgs/{org})...");
 
             Task<(List<CatalogGameItem> Items, string? Note)> ghTask =
-                _gitHubCatalog.FetchOrgCatalogAsync(org, ct);
+                _gitHubCatalog.FetchOrgCatalogAsync(org, ActiveReleaseChannel, devMode, ct);
 
             List<(string Host, int Port, string Label)> candidates = devMode ? ResolveBuildCandidates() : [];
             List<CatalogGameItem>? lanFetched = null;
@@ -2935,16 +3078,43 @@ public partial class MainWindow : Window
         UpdateUpdateAllButtonUi();
         string query = (LibrarySearchBox.Text ?? "").Trim();
 
-        var filtered = SortCatalogGames(_catalog
+        var channelVisible = _catalog
+            .Where(c => GitHubCatalogService.MatchesPlayChannel(c, ActiveReleaseChannel, IsDevMode))
+            .ToList();
+        var filtered = SortCatalogGames(channelVisible
             .Where(c => string.IsNullOrEmpty(query)
                 || c.DisplayTitle.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || c.Platform.Contains(query, StringComparison.OrdinalIgnoreCase)));
 
-        if (_catalog.Count == 0)
+        if (SwitchToBetaCatalogBtn is not null) SwitchToBetaCatalogBtn.IsVisible = false;
+
+        if (channelVisible.Count == 0)
         {
             DownloadsEmptyState.IsVisible = true;
             bool devMode = IsDevMode;
             bool wiredMode = IsWiredMode;
+            if (!devMode && _catalog.Count > 0 && string.IsNullOrWhiteSpace(_catalogStatusError))
+            {
+                LinkCatalogNowBtn.IsVisible = false;
+                EnableWiredCatalogBtn.IsVisible = false;
+                OpenDevModeCatalogBtn.IsVisible = false;
+                if (ActiveReleaseChannel == GitHubCatalogService.ChannelStable)
+                {
+                    DownloadsEmptyTitleText.Text = "No Finished games in Stable yet";
+                    DownloadsEmptyHintText.Text = "Switch Play Channel to Beta to play in-progress Playable games from GitHub.";
+                    DownloadsEmptyHintText.IsVisible = true;
+                    DownloadsRetryBtn.IsVisible = false;
+                    if (SwitchToBetaCatalogBtn is not null) SwitchToBetaCatalogBtn.IsVisible = true;
+                }
+                else
+                {
+                    DownloadsEmptyTitleText.Text = "No Playable games in Beta yet";
+                    DownloadsEmptyHintText.Text = "Games marked Playable or Finished on GitHub will appear here automatically.";
+                    DownloadsEmptyHintText.IsVisible = true;
+                    DownloadsRetryBtn.IsVisible = true;
+                }
+                return;
+            }
             bool needsLink = devMode && ((wiredMode && !IsWiredLinkConfigured) || (!wiredMode && (_catalogNeedsLink || !IsLatchedToBuild)));
             LinkCatalogNowBtn.IsVisible = devMode && needsLink && !IsLatchedToBuild;
             EnableWiredCatalogBtn.IsVisible = devMode && needsLink && !IsWiredLinkConfigured;
@@ -3028,7 +3198,7 @@ public partial class MainWindow : Window
             bool installed = installedGame is not null;
             bool updateAvail = installedGame is not null && IsGameUpdateAvailable(game: installedGame, item);
             string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
-            Bitmap? coverBmp = TryLoadBitmap(coverPath);
+            Bitmap? coverBmp = TryLoadBitmap(coverPath, maxDecodeWidth: 360);
 
             var cardBtn = new Button
             {
@@ -3276,6 +3446,131 @@ public partial class MainWindow : Window
         _activeReverseRequestId = null;
     }
 
+    private void ShowDownloadBusyFeedback(bool showPopup = true)
+    {
+        const string msg = "Another download is already in progress.";
+        _lastDownloadError = msg;
+        SetStatus(msg);
+        if (showPopup && !UpdateProgressOverlay.IsVisible)
+        {
+            ShowPopupModal(
+                "DOWNLOAD BUSY",
+                "Download In Progress",
+                "Wait for the current download to finish or cancel it before starting another.",
+                PopupModalTone.Neutral);
+        }
+    }
+
+    private async Task<bool> ProbeKilnPeerOnDemandAsync(
+        bool showProgressOverlay,
+        string? titleForOverlay = null,
+        CancellationToken ct = default)
+    {
+        if (!IsDevMode || _shuttingDown || _runningSelfTest)
+        {
+            return ResolveBuildTarget() is not null || HasActiveDevPcConnection;
+        }
+
+        SetStatus("Looking for Kiln PC...");
+        if (showProgressOverlay)
+        {
+            ShowProgressOverlay(titleForOverlay ?? "Connecting to Kiln", "Looking for Kiln PC...", 0, showDownloadControls: false);
+        }
+
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        probeCts.CancelAfter(TimeSpan.FromMilliseconds(2000));
+
+        try
+        {
+            if (IsWiredMode && IsWiredLinkConfigured)
+            {
+                if (OperatingSystem.IsLinux())
+                {
+                    try
+                    {
+                        await WiredLinkSetupService.EnsureLinuxEthernetLinkLocalAsync(immediate: true, probeCts.Token);
+                    }
+                    catch
+                    {
+                    }
+                }
+                _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+                await ProbeWiredPeersOnceAsync(probeCts.Token);
+            }
+            else if (IsWirelessMode)
+            {
+                _ = _discovery?.SendImmediateAnnounceAsync(requestReplies: true);
+
+                var directHosts = new List<(string Host, int Port)>();
+                if (!string.IsNullOrWhiteSpace(_storage.Settings.PairedBuildHost))
+                {
+                    int pairedPort = _storage.Settings.PairedBuildPort > 0
+                        ? _storage.Settings.PairedBuildPort
+                        : GolemSyncDefaults.DefaultBuildPort;
+                    directHosts.Add((_storage.Settings.PairedBuildHost.Trim(), pairedPort));
+                }
+                if (!string.IsNullOrWhiteSpace(_storage.Settings.ManualBuildHost))
+                {
+                    string manualHost = _storage.Settings.ManualBuildHost.Trim();
+                    int manualPort = _storage.Settings.ManualBuildPort > 0
+                        ? _storage.Settings.ManualBuildPort
+                        : GolemSyncDefaults.DefaultBuildPort;
+                    if (!directHosts.Any(h => string.Equals(h.Host, manualHost, StringComparison.OrdinalIgnoreCase) && h.Port == manualPort))
+                    {
+                        directHosts.Add((manualHost, manualPort));
+                    }
+                }
+
+                if (directHosts.Count > 0)
+                {
+                    await Task.WhenAll(directHosts.Select(async entry =>
+                    {
+                        try
+                        {
+                            using var hostCts = CancellationTokenSource.CreateLinkedTokenSource(probeCts.Token);
+                            hostCts.CancelAfter(TimeSpan.FromMilliseconds(1000));
+                            PeerAnnouncement? info = await _client.ProbePeerAsync(entry.Host, entry.Port, hostCts.Token);
+                            if (info is not null && string.Equals(info.Role, "build", StringComparison.OrdinalIgnoreCase))
+                            {
+                                info.HostIp = entry.Host;
+                                if (info.HttpPort <= 0) info.HttpPort = entry.Port;
+                                info.LastSeenUtc = DateTime.UtcNow;
+                                _discovery?.InjectOrRefreshPeer(info);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }));
+                }
+
+                var deadline = DateTime.UtcNow.AddMilliseconds(1200);
+                while (ResolveBuildTarget() is null
+                    && !HasActiveDevPcConnection
+                    && DateTime.UtcNow < deadline
+                    && !probeCts.IsCancellationRequested)
+                {
+                    await Task.Delay(150, probeCts.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch
+        {
+        }
+
+        if (!_shuttingDown)
+        {
+            UpdatePeersUi();
+            UpdateLanStatusBadge();
+            RefreshActiveDetailHeader();
+        }
+
+        return ResolveBuildTarget() is not null || HasActiveDevPcConnection;
+    }
+
     private async Task<bool> DownloadCatalogItemAsync(
         CatalogGameItem item,
         bool showCompletionPopup = true,
@@ -3285,7 +3580,7 @@ public partial class MainWindow : Window
     {
         if (_downloading)
         {
-            _lastDownloadError = "Another download is already in progress.";
+            ShowDownloadBusyFeedback(showPopup: showCompletionPopup || showProgressOverlay);
             return false;
         }
         _lastDownloadError = null;
@@ -3401,16 +3696,50 @@ public partial class MainWindow : Window
 
         (string Host, int Port)? target = ResolveBuildTarget();
         bool canUseReversePush = HasActiveDevPcConnection;
+        if (target is null && !canUseReversePush && IsDevMode)
+        {
+            await ProbeKilnPeerOnDemandAsync(showProgressOverlay, $"Connecting for {item.DisplayTitle}");
+            target = ResolveBuildTarget();
+            canUseReversePush = HasActiveDevPcConnection;
+        }
+
         if (target is null && !canUseReversePush)
         {
-            string msg = isGitHubItem
-                ? $"No GitHub Release binary is uploaded for {item.DisplayTitle} ({item.GitHubRepoFullName}) yet, and no Kiln PC is connected."
-                : "No Kiln PC connected.";
+            if (showProgressOverlay)
+            {
+                HideProgressOverlay();
+            }
+
+            string msg;
+            if (isGitHubItem)
+            {
+                msg = $"No GitHub Release binary is uploaded for {item.DisplayTitle} ({item.GitHubRepoFullName}) yet, and no Kiln PC is connected.";
+            }
+            else if (!IsDevMode)
+            {
+                msg = "Developer Mode is off and no Kiln PC is connected. Enable Developer Mode in Settings to download directly from Kiln.";
+            }
+            else if (IsWiredMode && !IsWiredLinkConfigured)
+            {
+                msg = "Wired USB-to-Ethernet link is not configured. Enable it in Settings → Developer or switch to Wireless mode.";
+            }
+            else
+            {
+                msg = "Could not reach Kiln PC. Make sure Kiln is open on your PC and your USB/Wi-Fi link is active, then try again.";
+            }
+
             _lastDownloadError = msg;
             SetStatus(msg);
-            if (showCompletionPopup && isGitHubItem)
+            if (showCompletionPopup || showProgressOverlay)
             {
-                ShowPopupModal("NOT RELEASED YET", "Release Not Uploaded Yet", msg, PopupModalTone.Neutral);
+                if (isGitHubItem)
+                {
+                    ShowPopupModal("NOT RELEASED YET", "Release Not Uploaded Yet", msg, PopupModalTone.Neutral);
+                }
+                else
+                {
+                    ShowPopupModal("KILN NOT REACHABLE", "Could Not Reach Kiln PC", msg, isError: true);
+                }
             }
             return false;
         }
@@ -3820,6 +4149,7 @@ public partial class MainWindow : Window
         if (leavingPage == PageDetail && page != PageDetail)
         {
             CancelActiveCapture();
+            CloseDetailOverlays();
         }
 
         if (IsBrowsePage(leavingPage) && leavingPage != page)
@@ -3847,6 +4177,7 @@ public partial class MainWindow : Window
         SettingsView.IsVisible = page == PageSettings;
         DetailView.IsVisible = page == PageDetail;
         UniversalBackBtn.IsVisible = !IsBrowsePage(page);
+        DetailMoreMenuBtn.IsVisible = page == PageDetail;
 
         if (SwitchViewBtn is not null)
         {
@@ -3988,6 +4319,24 @@ public partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (DeleteGameOverlay.IsVisible)
+            {
+                OnDeleteGameCancelClicked(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (VersionHistoryOverlay.IsVisible)
+            {
+                OnVersionHistoryCloseClicked(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (DetailMoreMenuOverlay.IsVisible)
+            {
+                CloseDetailMoreMenu(restoreFocusToButton: true);
+                e.Handled = true;
+                return;
+            }
             if (UpdatePromptOverlay.IsVisible)
             {
                 OnPromptCancelClicked(this, new RoutedEventArgs());
@@ -4004,6 +4353,450 @@ public partial class MainWindow : Window
 
     private void OnUniversalBackClicked(object? sender, RoutedEventArgs e)
         => NavigateBack();
+
+    private void CloseDetailOverlays()
+    {
+        DetailMoreMenuOverlay.IsVisible = false;
+        VersionHistoryOverlay.IsVisible = false;
+        DeleteGameOverlay.IsVisible = false;
+        _pendingDeleteGame = null;
+        _deleteGameStep = 0;
+        CancelVersionHistoryFetch();
+    }
+
+    private void CancelVersionHistoryFetch()
+    {
+        CancellationTokenSource? cts = Interlocked.Exchange(ref _versionHistoryCts, null);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            try { cts.Dispose(); } catch { }
+        }
+    }
+
+    private void CloseDetailMoreMenu(bool restoreFocusToButton = false)
+    {
+        DetailMoreMenuOverlay.IsVisible = false;
+        if (restoreFocusToButton && DetailMoreMenuBtn.IsVisible && !IsAnyPromptOrTransferModalOpen())
+        {
+            SetGamepadFocus(DetailMoreMenuBtn);
+        }
+    }
+
+    private void OnDetailMoreMenuClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DetailMoreMenuOverlay.IsVisible)
+        {
+            CloseDetailMoreMenu(restoreFocusToButton: true);
+            return;
+        }
+
+        bool isInstalled = _selectedGame is not null;
+        DetailMenuDeleteGameBtn.IsEnabled = isInstalled;
+        DetailMenuDeleteGameBtn.Opacity = isInstalled ? 1.0 : 0.45;
+        ToolTip.SetTip(DetailMenuDeleteGameBtn, isInstalled ? "Remove this game from Golem" : "Game is not installed locally");
+        DetailMoreMenuOverlay.IsVisible = true;
+        FocusDefaultGamepadControl(force: true);
+    }
+
+    private void OnDetailMoreMenuBackdropPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, DetailMoreMenuOverlay))
+        {
+            CloseDetailMoreMenu(restoreFocusToButton: true);
+            e.Handled = true;
+        }
+    }
+
+    private void OnDetailVersionHistoryClicked(object? sender, RoutedEventArgs e)
+    {
+        DetailMoreMenuOverlay.IsVisible = false;
+        CancelVersionHistoryFetch();
+
+        string? gameId = _selectedGame?.GameId ?? _selectedCatalogItem?.GameId;
+        string displayTitle = _selectedGame is not null
+            ? (!string.IsNullOrWhiteSpace(_selectedGame.Metadata?.DisplayTitle) ? _selectedGame.Metadata!.DisplayTitle! : _selectedGame.GameTitle)
+            : (_selectedCatalogItem?.DisplayTitle ?? "Game");
+
+        if (string.IsNullOrWhiteSpace(gameId))
+        {
+            return;
+        }
+
+        CatalogGameItem? catMatch = _selectedGame is not null
+            ? FindCatalogMatch(_selectedGame)
+            : _selectedCatalogItem;
+
+        List<InstalledVersionRecord> localHistory = _storage.GetGameVersionHistory(gameId);
+
+        VersionHistoryTitleText.Text = $"{displayTitle} — Version History";
+        VersionHistorySubtitleText.Text = _selectedGame is not null
+            ? "Each entry below shows a release installed locally or published in your catalog. Active marks the version launched by Play. Updates keep your saves and custom controls separate."
+            : "This game is not installed locally yet. Below is the latest release information available from your catalog or GitHub.";
+
+        PopulateVersionHistoryCards(localHistory, catMatch, remoteReleases: null, loadingRemote: false);
+
+        string? repoFullName = catMatch?.GitHubRepoFullName;
+        bool willFetchRemote = !string.IsNullOrWhiteSpace(repoFullName) && !_headlessRender && !_runningSelfTest;
+        if (willFetchRemote)
+        {
+            PopulateVersionHistoryCards(localHistory, catMatch, remoteReleases: null, loadingRemote: true);
+            var cts = new CancellationTokenSource();
+            _versionHistoryCts = cts;
+            _ = LoadAndRenderRemoteVersionHistoryAsync(gameId, repoFullName!, localHistory, catMatch, cts);
+        }
+
+        VersionHistoryOverlay.IsVisible = true;
+        if (VersionHistoryScrollViewer is not null)
+        {
+            VersionHistoryScrollViewer.Offset = Vector.Zero;
+        }
+        FocusDefaultGamepadControl(force: true);
+    }
+
+    private async Task LoadAndRenderRemoteVersionHistoryAsync(
+        string gameId,
+        string repoFullName,
+        List<InstalledVersionRecord> localHistory,
+        CatalogGameItem? catMatch,
+        CancellationTokenSource cts)
+    {
+        try
+        {
+            List<GitHubCatalogService.GitHubReleaseHistoryItem> remote =
+                await _gitHubCatalog.FetchReleaseHistoryAsync(repoFullName, cts.Token).ConfigureAwait(false);
+            if (cts.IsCancellationRequested) return;
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (cts.IsCancellationRequested || !VersionHistoryOverlay.IsVisible) return;
+                string? activeId = _selectedGame?.GameId ?? _selectedCatalogItem?.GameId;
+                if (!string.Equals(activeId, gameId, StringComparison.OrdinalIgnoreCase)) return;
+                PopulateVersionHistoryCards(localHistory, catMatch, remote, loadingRemote: false);
+            });
+        }
+        catch
+        {
+        }
+    }
+
+    private void PopulateVersionHistoryCards(
+        List<InstalledVersionRecord> localHistory,
+        CatalogGameItem? catMatch,
+        List<GitHubCatalogService.GitHubReleaseHistoryItem>? remoteReleases,
+        bool loadingRemote)
+    {
+        VersionHistoryItemsStack.Children.Clear();
+        var shownVersions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (InstalledVersionRecord rec in localHistory)
+        {
+            string verLabel = PortVersionService.FormatDisplay(!string.IsNullOrWhiteSpace(rec.PortVersion) ? rec.PortVersion : rec.Version);
+            shownVersions.Add(PortVersionService.Normalize(rec.PortVersion));
+            shownVersions.Add(rec.Version);
+
+            var badges = new List<(string Text, string Bg, string Fg)>();
+            if (rec.IsActive)
+            {
+                badges.Add(("ACTIVE", "#065F46", "#D1FAE5"));
+            }
+            else
+            {
+                badges.Add(("INSTALLED", "#1E293B", "#CBD5E1"));
+            }
+            if (rec.IsDelta)
+            {
+                badges.Add(("DELTA", "#1E3A8A", "#DBEAFE"));
+            }
+
+            string metaLine = FormatVersionMetaLine(rec.CreatedAtUtc, rec.SourceDevice, rec.IsDelta ? rec.BaseVersion : null);
+            string notes = !string.IsNullOrWhiteSpace(rec.VersionNotes)
+                ? rec.VersionNotes!.Trim()
+                : (rec.IsActive ? "Currently active build installed on this device." : "Older release preserved on disk.");
+
+            VersionHistoryItemsStack.Children.Add(CreateVersionHistoryCard(verLabel, badges, metaLine, notes));
+        }
+
+        if (catMatch is not null && !string.IsNullOrWhiteSpace(catMatch.PortVersion)
+            && !string.Equals(catMatch.PortVersion, "Repo", StringComparison.OrdinalIgnoreCase))
+        {
+            string normCat = PortVersionService.Normalize(catMatch.PortVersion);
+            if (!shownVersions.Contains(normCat) && !shownVersions.Contains(catMatch.PortVersion))
+            {
+                shownVersions.Add(normCat);
+                bool isNewer = localHistory.Count > 0
+                    && PortVersionService.CompareVersions(catMatch.PortVersion, localHistory[0].PortVersion) > 0;
+                var badges = new List<(string Text, string Bg, string Fg)>
+                {
+                    (isNewer ? "AVAILABLE" : "LATEST", "#0E7490", "#ECFEFF")
+                };
+                string sourceLabel = string.IsNullOrWhiteSpace(catMatch.SourceKind) ? "Catalog" : catMatch.SourceKind;
+                string notes = !string.IsNullOrWhiteSpace(catMatch.PortVersionNotes)
+                    ? catMatch.PortVersionNotes!.Trim()
+                    : (isNewer ? "A newer release is available to download and install." : "Latest release listed in your catalog.");
+                VersionHistoryItemsStack.Children.Add(
+                    CreateVersionHistoryCard(PortVersionService.FormatDisplay(catMatch.PortVersion), badges, $"Source: {sourceLabel}", notes));
+            }
+        }
+
+        if (remoteReleases is { Count: > 0 })
+        {
+            foreach (GitHubCatalogService.GitHubReleaseHistoryItem rel in remoteReleases)
+            {
+                string normTag = PortVersionService.Normalize(rel.TagName);
+                if (shownVersions.Contains(normTag) || shownVersions.Contains(rel.TagName)) continue;
+                shownVersions.Add(normTag);
+
+                var badges = new List<(string Text, string Bg, string Fg)>
+                {
+                    (rel.IsPrerelease ? "PRE-RELEASE" : "GITHUB", "#312E81", "#E0E7FF")
+                };
+                string metaLine = FormatVersionMetaLine(rel.PublishedAtUtc, "GitHub", null);
+                string body = !string.IsNullOrWhiteSpace(rel.Body)
+                    ? rel.Body
+                    : (!string.IsNullOrWhiteSpace(rel.Title) ? rel.Title : "Published release.");
+                VersionHistoryItemsStack.Children.Add(
+                    CreateVersionHistoryCard(PortVersionService.FormatDisplay(rel.TagName), badges, metaLine, body));
+            }
+        }
+
+        if (loadingRemote)
+        {
+            VersionHistoryItemsStack.Children.Add(new TextBlock
+            {
+                Text = "Checking GitHub for additional release notes...",
+                FontSize = 11.5,
+                Foreground = Brush.Parse("#64748B"),
+                Margin = new Thickness(4, 2, 4, 0)
+            });
+        }
+
+        if (VersionHistoryItemsStack.Children.Count == 0)
+        {
+            VersionHistoryItemsStack.Children.Add(CreateVersionHistoryCard(
+                "No Releases Yet",
+                [("INFO", "#1E293B", "#CBD5E1")],
+                "Local & Catalog History",
+                "No installed versions or published release notes are available for this game yet. Once you install a build, Golem records its version, date, and release notes here."));
+        }
+    }
+
+    private static string FormatVersionMetaLine(string? utcRaw, string? source, string? deltaBase)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(utcRaw))
+        {
+            if (DateTimeOffset.TryParse(utcRaw, out DateTimeOffset dto))
+            {
+                parts.Add(dto.ToLocalTime().ToString("MMM d, yyyy  h:mm tt"));
+            }
+            else
+            {
+                parts.Add(utcRaw.Trim());
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(source))
+        {
+            parts.Add($"From {source.Trim()}");
+        }
+        if (!string.IsNullOrWhiteSpace(deltaBase))
+        {
+            parts.Add($"Patched from {PortVersionService.FormatDisplay(deltaBase)}");
+        }
+        return string.Join("  ·  ", parts);
+    }
+
+    private static Border CreateVersionHistoryCard(
+        string versionTitle,
+        List<(string Text, string Bg, string Fg)> badges,
+        string metaLine,
+        string notes)
+    {
+        var headerRow = new WrapPanel { Orientation = Orientation.Horizontal };
+        headerRow.Children.Add(new TextBlock
+        {
+            Text = versionTitle,
+            FontSize = 14,
+            FontWeight = FontWeight.Bold,
+            Foreground = Brush.Parse("#F8FAFC"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 2)
+        });
+        foreach (var (text, bg, fg) in badges)
+        {
+            headerRow.Children.Add(new Border
+            {
+                Background = Brush.Parse(bg),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(7, 2),
+                Margin = new Thickness(0, 0, 6, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = text,
+                    FontSize = 9.5,
+                    FontWeight = FontWeight.ExtraBold,
+                    Foreground = Brush.Parse(fg)
+                }
+            });
+        }
+
+        var bodyStack = new StackPanel { Spacing = 4 };
+        bodyStack.Children.Add(headerRow);
+        if (!string.IsNullOrWhiteSpace(metaLine))
+        {
+            bodyStack.Children.Add(new TextBlock
+            {
+                Text = metaLine,
+                FontSize = 11,
+                Foreground = Brush.Parse("#94A3B8"),
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+        bodyStack.Children.Add(new TextBlock
+        {
+            Text = notes,
+            FontSize = 12.5,
+            LineHeight = 18,
+            Foreground = Brush.Parse("#E2E8F0"),
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        return new Border
+        {
+            Background = Brush.Parse("#141926"),
+            BorderBrush = Brush.Parse("#262F45"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10),
+            Child = bodyStack
+        };
+    }
+
+    private void OnVersionHistoryCloseClicked(object? sender, RoutedEventArgs e)
+    {
+        CancelVersionHistoryFetch();
+        VersionHistoryOverlay.IsVisible = false;
+        RestoreFocusAfterModalClosed();
+    }
+
+    private void OnDetailDeleteGameClicked(object? sender, RoutedEventArgs e)
+    {
+        DetailMoreMenuOverlay.IsVisible = false;
+        if (_selectedGame is null)
+        {
+            return;
+        }
+        if (_launching)
+        {
+            SetStatus("Close the running game before deleting it.");
+            return;
+        }
+
+        _pendingDeleteGame = _selectedGame;
+        _deleteGameStep = 1;
+
+        string displayTitle = !string.IsNullOrWhiteSpace(_selectedGame.Metadata?.DisplayTitle)
+            ? _selectedGame.Metadata!.DisplayTitle!
+            : _selectedGame.GameTitle;
+
+        DeleteGameBox.BorderBrush = Brush.Parse("#EF4444");
+        DeleteGameBadgePill.Background = Brush.Parse("#B91C1C");
+        DeleteGameBadgeText.Text = "DELETE GAME";
+        DeleteGameBadgeText.Foreground = Brush.Parse("#FEF2F2");
+        DeleteGameTitleText.Text = $"Delete {displayTitle}?";
+        DeleteGameMessageText.Text = $"Are you sure you want to delete {displayTitle} from Golem? This removes the installed game files from this device. Your retail ROM/ISO in ROMs will not be touched.";
+        DeleteGameDetailText.IsVisible = false;
+        DeleteGameDetailText.Text = "";
+        DeleteStep1ButtonsPanel.IsVisible = true;
+        DeleteStep2ButtonsPanel.IsVisible = false;
+        DeleteGameOverlay.IsVisible = true;
+        FocusDefaultGamepadControl(force: true);
+    }
+
+    private void OnDeleteGameStep1ConfirmClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_pendingDeleteGame is null)
+        {
+            OnDeleteGameCancelClicked(sender, e);
+            return;
+        }
+
+        _deleteGameStep = 2;
+        string displayTitle = !string.IsNullOrWhiteSpace(_pendingDeleteGame.Metadata?.DisplayTitle)
+            ? _pendingDeleteGame.Metadata!.DisplayTitle!
+            : _pendingDeleteGame.GameTitle;
+
+        int saveCount = 0;
+        try
+        {
+            saveCount = _storage.GetSaveEntriesWithOrigin(_pendingDeleteGame.GameId).Count;
+        }
+        catch
+        {
+        }
+
+        DeleteGameBox.BorderBrush = Brush.Parse("#F59E0B");
+        DeleteGameBadgePill.Background = Brush.Parse("#B45309");
+        DeleteGameBadgeText.Text = "KEEP SAVES?";
+        DeleteGameBadgeText.Foreground = Brush.Parse("#FFFBEB");
+        DeleteGameTitleText.Text = $"Leave Your Saves for {displayTitle}?";
+        DeleteGameMessageText.Text = "Would you like to leave your save files on this device? Choose Yes to keep your saves, No to delete them too, or Cancel to stop deleting the game.";
+        DeleteGameDetailText.Text = saveCount > 0
+            ? $"{saveCount} local save file(s) currently stored for this game."
+            : "No local save files found yet (choosing Yes still preserves the saves folder).";
+        DeleteGameDetailText.IsVisible = true;
+        DeleteStep1ButtonsPanel.IsVisible = false;
+        DeleteStep2ButtonsPanel.IsVisible = true;
+        FocusDefaultGamepadControl(force: true);
+    }
+
+    private void OnDeleteGameKeepSavesYesClicked(object? sender, RoutedEventArgs e)
+        => ExecutePendingDeleteGame(keepSaves: true);
+
+    private void OnDeleteGameKeepSavesNoClicked(object? sender, RoutedEventArgs e)
+        => ExecutePendingDeleteGame(keepSaves: false);
+
+    private void OnDeleteGameCancelClicked(object? sender, RoutedEventArgs e)
+    {
+        DeleteGameOverlay.IsVisible = false;
+        _pendingDeleteGame = null;
+        _deleteGameStep = 0;
+        RestoreFocusAfterModalClosed();
+    }
+
+    private void ExecutePendingDeleteGame(bool keepSaves)
+    {
+        InstalledGameState? target = _pendingDeleteGame;
+        DeleteGameOverlay.IsVisible = false;
+        _pendingDeleteGame = null;
+        _deleteGameStep = 0;
+
+        if (target is null)
+        {
+            RestoreFocusAfterModalClosed();
+            return;
+        }
+
+        string displayTitle = !string.IsNullOrWhiteSpace(target.Metadata?.DisplayTitle)
+            ? target.Metadata!.DisplayTitle!
+            : target.GameTitle;
+
+        DeleteGameResult result = _storage.DeleteGame(target.GameId, keepSaves);
+        if (!result.Success)
+        {
+            ShowUpdateCompletePopup("Delete Failed", result.Error ?? $"Could not delete {displayTitle}.");
+            return;
+        }
+
+        _games.RemoveAll(g => string.Equals(g.GameId, target.GameId, StringComparison.OrdinalIgnoreCase));
+        _selectedGame = null;
+        _selectedCatalogItem = null;
+        _selectedGameCatalogUpdate = null;
+        RefreshLibrary();
+        SwitchPage(PageLibrary);
+        SetStatus($"Deleted {displayTitle} ({(keepSaves ? "saves kept" : "saves deleted")}).");
+    }
 
     private void OnTabLibraryClicked(object? sender, RoutedEventArgs e)
     {
@@ -4159,8 +4952,23 @@ public partial class MainWindow : Window
 
     private async void OnPlayPrimaryClicked(object? sender, RoutedEventArgs e)
     {
+        if (_launching)
+        {
+            if (_runningGameCanCancel && !_cancellingRunningGame && _selectedGame is not null
+                && string.Equals(_selectedGame.GameId, _runningGameId, StringComparison.OrdinalIgnoreCase))
+            {
+                CancelRunningGame();
+            }
+            return;
+        }
+
         if (_selectedGame is null && _selectedCatalogItem is not null)
         {
+            if (_downloading)
+            {
+                ShowDownloadBusyFeedback();
+                return;
+            }
             ShowDownloadConfirmModal(_selectedCatalogItem);
             return;
         }
@@ -4180,6 +4988,11 @@ public partial class MainWindow : Window
     private async void OnUpdateSelectedGameClicked(object? sender, RoutedEventArgs e)
     {
         if (_selectedGame is null || _checkingSelectedGameUpdate || _installingUpdate) return;
+        if (_downloading)
+        {
+            ShowDownloadBusyFeedback();
+            return;
+        }
 
         if (_selectedGameCatalogUpdate is not null)
         {
@@ -4210,6 +5023,10 @@ public partial class MainWindow : Window
         bool ok = false;
         try
         {
+            if (IsDevMode && !HasActiveDevPcConnection && ResolveBuildTarget() is null)
+            {
+                await ProbeKilnPeerOnDemandAsync(showProgressOverlay: false);
+            }
             ok = await LoadCatalogAsync(forceRefresh: true);
             if (_shuttingDown) return;
 
@@ -4285,10 +5102,43 @@ public partial class MainWindow : Window
         }
 
         _launching = true;
-        PlayPrimaryBtn.IsEnabled = false;
-        string prevPlayText = PlayPrimaryBtn.Content?.ToString() ?? "Play";
-        PlayPrimaryBtn.Content = "Running...";
+        _runningGameId = launchedGame.GameId;
+        _runningGameCanCancel = false;
+        _cancellingRunningGame = false;
+        UpdatePlayPrimaryButtonForLaunchState();
         SetStatus($"Starting {launchedGame.GameTitle}...");
+
+        try { _launchCancelGraceCts?.Cancel(); } catch { }
+        try { _launchCancelGraceCts?.Dispose(); } catch { }
+        _launchCancelGraceCts = new CancellationTokenSource();
+        CancellationToken graceCt = _launchCancelGraceCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(LaunchCancelGraceDelayMs, graceCt).ConfigureAwait(false);
+                if (graceCt.IsCancellationRequested) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_shuttingDown || !_launching || _cancellingRunningGame || graceCt.IsCancellationRequested) return;
+                    _runningGameCanCancel = true;
+                    UpdatePlayPrimaryButtonForLaunchState();
+                    if (IsActive && !_headlessRender && !_runningSelfTest)
+                    {
+                        _gamepad?.Resume();
+                        if (_activePage == PageDetail
+                            && _selectedGame is not null
+                            && string.Equals(_selectedGame.GameId, _runningGameId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            SetGamepadFocus(PlayPrimaryBtn, bringIntoView: false, activateVisual: _gamepadNavActive);
+                        }
+                    }
+                });
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
 
         string memcardDirPreLaunch = _storage.GetGameMemcardDir(launchedGame.GameId);
         bool hasLocalSaves = Directory.Exists(memcardDirPreLaunch)
@@ -4303,13 +5153,14 @@ public partial class MainWindow : Window
         bool hidForGame = false;
         bool windowRestored = false;
         nint golemXid = 0;
-        CancellationTokenSource? focusHandoffCts = null;
 
         void RestoreLauncherWindow()
         {
-            if (windowRestored || _headlessRender || _runningSelfTest) return;
+            if (windowRestored || _shuttingDown || _headlessRender || _runningSelfTest) return;
             windowRestored = true;
-            try { focusHandoffCts?.Cancel(); } catch { }
+            try { _focusHandoffCts?.Cancel(); } catch { }
+            try { _focusHandoffCts?.Dispose(); } catch { }
+            _focusHandoffCts = null;
             try
             {
                 if (hidForGame)
@@ -4359,11 +5210,13 @@ public partial class MainWindow : Window
                             WindowState = WindowState.Normal;
                         }
                         LinuxX11WindowHelper.LowerWindow(golemXid);
-                        focusHandoffCts = new CancellationTokenSource();
+                        try { _focusHandoffCts?.Cancel(); } catch { }
+                        try { _focusHandoffCts?.Dispose(); } catch { }
+                        _focusHandoffCts = new CancellationTokenSource();
                         _ = LinuxX11WindowHelper.HandOffFocusToNewGameWindowAsync(
                             golemXid,
                             preLaunchX11Windows,
-                            focusHandoffCts.Token);
+                            _focusHandoffCts.Token);
                     }
                     await Task.Delay(80);
                 }
@@ -4379,6 +5232,8 @@ public partial class MainWindow : Window
                 _storage.Settings.DeveloperMode,
                 msg => Dispatcher.UIThread.Post(() => SetStatus(msg)),
                 enableBugReporting: bugReportingEnabled);
+
+            if (_shuttingDown) return;
 
             RestoreLauncherWindow();
             SetStatus(res.Message);
@@ -4474,11 +5329,18 @@ public partial class MainWindow : Window
         }
         finally
         {
+            try { _launchCancelGraceCts?.Cancel(); } catch { }
+            try { _launchCancelGraceCts?.Dispose(); } catch { }
+            _launchCancelGraceCts = null;
             RestoreLauncherWindow();
-            try { focusHandoffCts?.Dispose(); } catch { }
+            try { _focusHandoffCts?.Cancel(); } catch { }
+            try { _focusHandoffCts?.Dispose(); } catch { }
+            _focusHandoffCts = null;
             _launching = false;
-            PlayPrimaryBtn.Content = prevPlayText;
-            PlayPrimaryBtn.IsEnabled = true;
+            _runningGameId = null;
+            _runningGameCanCancel = false;
+            _cancellingRunningGame = false;
+            UpdatePlayPrimaryButtonForLaunchState();
         }
     }
 
@@ -4949,14 +5811,79 @@ public partial class MainWindow : Window
     {
         try
         {
-            ActiveLaunchSessionRecord? rec = BugBundlePacker.ReadActiveLaunchSession(_storage);
-            if (rec is null) return;
-            BugBundlePacker.ClearActiveLaunchSession(_storage);
+            var inspected = await Task.Run(() =>
+            {
+                ActiveLaunchSessionRecord? rec = BugBundlePacker.ReadActiveLaunchSession(_storage);
+                if (rec is null) return (Rec: (ActiveLaunchSessionRecord?)null, Logs: new List<string>(), HasHardCrash: false, HasFatalLog: false, StartedUtc: DateTime.UtcNow, ActualDuration: TimeSpan.Zero);
+
+                BugBundlePacker.ClearActiveLaunchSession(_storage);
+
+                try { GameLauncherService.RestoreDisabledWindowsDxvk(rec.ExeDir); } catch { }
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(rec.GameId) && !string.IsNullOrWhiteSpace(rec.ReleaseDir) && !string.IsNullOrWhiteSpace(rec.ExeDir))
+                    {
+                        GameLauncherService.SyncModifiedSettingsBack(
+                            rec.ReleaseDir,
+                            rec.ExeDir,
+                            _storage.GetGameSettingsFile(rec.GameId),
+                            _storage,
+                            rec.GameId,
+                            rec.Platform);
+                    }
+                }
+                catch
+                {
+                }
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(rec.GameId))
+                    {
+                        _storage.ScanAndMarkLocalPlaySaves(rec.GameId);
+                    }
+                }
+                catch
+                {
+                }
+
+                DateTime startedUtc = DateTime.TryParse(rec.StartedUtc, out DateTime parsedStart)
+                    ? parsedStart.ToUniversalTime()
+                    : DateTime.UtcNow.AddMinutes(-15);
+
+                TimeSpan actualDuration;
+                if (rec.SessionDurationSeconds.HasValue)
+                {
+                    actualDuration = TimeSpan.FromSeconds(Math.Max(0, rec.SessionDurationSeconds.Value));
+                }
+                else if (!string.IsNullOrWhiteSpace(rec.HostShutdownUtc) && DateTime.TryParse(rec.HostShutdownUtc, out DateTime parsedShutdown))
+                {
+                    actualDuration = TimeSpan.FromSeconds(Math.Max(0, (parsedShutdown.ToUniversalTime() - startedUtc).TotalSeconds));
+                }
+                else
+                {
+                    actualDuration = TimeSpan.FromSeconds(Math.Max(0, (DateTime.UtcNow - startedUtc).TotalSeconds));
+                }
+
+                string protonLogDir = Path.Combine(_storage.GetProtonPrefixDir(rec.GameId), "golem_proton_logs");
+                List<string> logs = GameLauncherService.CollectSessionCrashLogs(rec.ReleaseDir, rec.ExeDir, startedUtc, protonLogDir);
+                bool hasHardCrash = BugBundlePacker.HasHardCrashArtifact(logs);
+                bool hasFatalLog = BugBundlePacker.HasFatalLogSignature(
+                    BugBundlePacker.ReadLogTailForSession(_storage, rec.GameId));
+
+                return (Rec: rec, Logs: logs, HasHardCrash: hasHardCrash, HasFatalLog: hasFatalLog, StartedUtc: startedUtc, ActualDuration: actualDuration);
+            }).ConfigureAwait(false);
+
+            if (inspected.Rec is null) return;
             if (!IsBugReportingEnabledForLaunch) return;
 
-            DateTime startedUtc = DateTime.TryParse(rec.StartedUtc, out DateTime parsed)
-                ? parsed.ToUniversalTime()
-                : DateTime.UtcNow.AddMinutes(-15);
+            if (!BugBundlePacker.ShouldAutoReportUncleanSession(inspected.Rec, inspected.HasHardCrash, inspected.HasFatalLog))
+            {
+                return;
+            }
+
+            ActiveLaunchSessionRecord rec = inspected.Rec;
+            List<string> logs = inspected.Logs;
+            TimeSpan actualDuration = inspected.ActualDuration;
 
             InstalledGameState game = _games.FirstOrDefault(g =>
                 string.Equals(g.GameId, rec.GameId, StringComparison.OrdinalIgnoreCase))
@@ -4969,11 +5896,8 @@ public partial class MainWindow : Window
                     LastLaunchMode = rec.LaunchMode
                 };
 
-            GameLauncherService.RestoreDisabledWindowsDxvk(rec.ExeDir);
-            string protonLogDir = Path.Combine(_storage.GetProtonPrefixDir(rec.GameId), "golem_proton_logs");
-            List<string> logs = GameLauncherService.CollectSessionCrashLogs(rec.ReleaseDir, rec.ExeDir, startedUtc, protonLogDir);
-            string summary = "[AUTO HANG / FORCE-QUIT REPORT] Previous session did not exit cleanly (game hung or was force-quit).";
-            string hangDiag = $"Unclean prior session recovered\nReleaseDir: {rec.ReleaseDir}\nExeDir: {rec.ExeDir}\nStartedUtc: {rec.StartedUtc}\nLaunchMode: {rec.LaunchMode}\nExtraLogsFound: {(logs.Count > 0 ? string.Join(", ", logs.Select(Path.GetFileName)) : "<none>")}";
+            string summary = "[AUTO CRASH REPORT] Previous session exited abnormally with crash evidence.";
+            string hangDiag = $"Unclean prior session recovered\nReleaseDir: {rec.ReleaseDir}\nExeDir: {rec.ExeDir}\nStartedUtc: {rec.StartedUtc}\nLaunchMode: {rec.LaunchMode}\nHostShutdownReason: {rec.HostShutdownReason ?? "<none>"}\nHostShutdownUtc: {rec.HostShutdownUtc ?? "<none>"}\nSessionDurationSec: {actualDuration.TotalSeconds:F1}\nHasHardCrashArtifact: {inspected.HasHardCrash}\nHasFatalLogSignature: {inspected.HasFatalLog}\nExtraLogsFound: {(logs.Count > 0 ? string.Join(", ", logs.Select(Path.GetFileName)) : "<none>")}";
             string crashZip = await BugBundlePacker.CreateLaunchFailureBugBundleAsync(
                 _storage,
                 game,
@@ -4984,7 +5908,7 @@ public partial class MainWindow : Window
                 launchDiagnostics: hangDiag);
 
             BugBundlePacker.EnqueuePendingBugReport(_storage, rec.GameId, rec.GameTitle, crashZip);
-            SetStatus($"Recovered crash/hang report from previous {rec.GameTitle} session.");
+            Dispatcher.UIThread.Post(() => SetStatus($"Recovered crash report from previous {rec.GameTitle} session."));
             await TryFlushPendingBugReportsAsync();
         }
         catch
@@ -5167,6 +6091,10 @@ public partial class MainWindow : Window
     {
         _loadingUi = true;
         DevModeToggle.IsChecked = _storage.Settings.DeveloperMode;
+        if (VerbosePcPortTerminalToggle is not null)
+        {
+            VerbosePcPortTerminalToggle.IsChecked = _storage.Settings.VerbosePcPortTerminal;
+        }
         ManualBuildHostBox.Text = _storage.Settings.ManualBuildHost;
         ManualBuildPortBox.Text = _storage.Settings.ManualBuildPort.ToString();
         AutoUpdateToggle.IsChecked = _storage.Settings.AutoUpdateOnLaunch;
@@ -5197,6 +6125,7 @@ public partial class MainWindow : Window
         SettingsVersionFooterText.Text = $"Golem {AppVersionInfo.FormatDisplay(_currentBuild.Version)}";
         RefreshDevSgdbKeyUi();
         RefreshPairingUi();
+        UpdatePlayChannelUi();
         UpdateDevModeUi();
     }
 
@@ -5770,8 +6699,57 @@ public partial class MainWindow : Window
         }
     }
 
+    private string ActiveReleaseChannel => GitHubCatalogService.NormalizePlayChannel(_storage.Settings.ReleaseChannel);
+
+    private void UpdatePlayChannelUi()
+    {
+        bool isStable = ActiveReleaseChannel == GitHubCatalogService.ChannelStable;
+        if (PlayChannelStableBtn is not null)
+        {
+            PlayChannelStableBtn.Classes.Set("primaryPillBtn", isStable);
+            PlayChannelStableBtn.Classes.Set("secondaryPillBtn", !isStable);
+        }
+        if (PlayChannelBetaBtn is not null)
+        {
+            PlayChannelBetaBtn.Classes.Set("primaryPillBtn", !isStable);
+            PlayChannelBetaBtn.Classes.Set("secondaryPillBtn", isStable);
+        }
+        if (PlayChannelStatusText is not null)
+        {
+            string label = isStable ? "Stable" : "Beta";
+            PlayChannelStatusText.Text = IsDevMode
+                ? $"Developer Mode is ON — all projects are visible. When Developer Mode is OFF, Golem uses the selected channel below (currently {label})."
+                : (isStable
+                    ? "Stable — showing only Finished games from GitHub."
+                    : "Beta — showing Playable and Finished games from GitHub.");
+        }
+    }
+
+    private void SetPlayChannel(string channel)
+    {
+        string normalized = GitHubCatalogService.NormalizePlayChannel(channel);
+        _storage.Settings.ReleaseChannel = normalized;
+        _storage.SaveSettings(_storage.Settings);
+        UpdatePlayChannelUi();
+        RenderDownloadsCards();
+        SetStatus(normalized == GitHubCatalogService.ChannelBeta
+            ? "Play Channel set to Beta (Playable & Finished games)."
+            : "Play Channel set to Stable (Finished games).");
+        if (!_headlessRender && !_runningSelfTest)
+        {
+            _ = LoadCatalogAsync(forceRefresh: true);
+        }
+    }
+
+    private void OnSelectStableChannelClicked(object? sender, RoutedEventArgs e)
+        => SetPlayChannel(GitHubCatalogService.ChannelStable);
+
+    private void OnSelectBetaChannelClicked(object? sender, RoutedEventArgs e)
+        => SetPlayChannel(GitHubCatalogService.ChannelBeta);
+
     private void UpdateDevModeUi()
     {
+        UpdatePlayChannelUi();
         bool on = _storage.Settings.DeveloperMode;
         if (DevModeOptionsPanel is not null)
         {
@@ -6307,6 +7285,10 @@ public partial class MainWindow : Window
 
             RefreshPairingUi();
             RefreshWiredLinkUi();
+            if (_activePage == PageDetail && _selectedGame is null && _selectedCatalogItem is not null)
+            {
+                RefreshActiveDetailHeader();
+            }
             return;
         }
 
@@ -6374,6 +7356,10 @@ public partial class MainWindow : Window
         }
 
         RefreshPairingUi();
+        if (_activePage == PageDetail && _selectedGame is null && _selectedCatalogItem is not null)
+        {
+            RefreshActiveDetailHeader();
+        }
     }
 
     private async Task ProbeManualPeerAliasAsync(string host, int port)
@@ -6631,6 +7617,17 @@ public partial class MainWindow : Window
         return results;
     }
 
+    private void OnVerbosePcPortTerminalToggled(object? sender, RoutedEventArgs e)
+    {
+        if (_loadingUi) return;
+        bool enabled = VerbosePcPortTerminalToggle?.IsChecked == true;
+        _storage.Settings.VerbosePcPortTerminal = enabled;
+        _storage.SaveSettings(_storage.Settings);
+        SetStatus(enabled
+            ? "Verbose PC Port Terminal enabled (console window will open when launching PC ports in Developer Mode)."
+            : "Verbose PC Port Terminal disabled (PC ports launch without a console window).");
+    }
+
     private void OnDevModeToggled(object? sender, RoutedEventArgs e)
     {
         if (_loadingUi) return;
@@ -6687,8 +7684,10 @@ public partial class MainWindow : Window
         }
 
         UpdateDevModeUi();
+        UpdatePlayChannelUi();
         UpdatePeersUi();
         UpdateLanStatusBadge();
+        RenderDownloadsCards();
         ResetCatalogForConnectionChange(reloadCatalog: true);
 
         SetStatus(devMode
@@ -6959,7 +7958,10 @@ public partial class MainWindow : Window
             || UpdateProgressOverlay.IsVisible
             || UpdateCompleteOverlay.IsVisible
             || LinkPinOverlay.IsVisible
-            || UsbSudoPasswordOverlay.IsVisible;
+            || UsbSudoPasswordOverlay.IsVisible
+            || DetailMoreMenuOverlay.IsVisible
+            || VersionHistoryOverlay.IsVisible
+            || DeleteGameOverlay.IsVisible;
 
     private void EnqueueOrShowPromptModal(Action showAction)
     {
@@ -7647,7 +8649,7 @@ public partial class MainWindow : Window
             if (installRes.ShouldExitForSwap)
             {
                 _shuttingDown = true;
-                Services.GameLauncherService.TerminateActiveGameIfRunning();
+                Services.GameLauncherService.TerminateActiveGameIfRunning("app_update_restart");
                 try { _gamepad?.Dispose(); } catch { }
                 try { _discovery?.Dispose(); } catch { }
                 if (_server is not null)
@@ -7999,6 +9001,9 @@ public partial class MainWindow : Window
 
     private Control? GetActiveGamepadFocusRoot()
     {
+        if (DeleteGameOverlay.IsVisible) return DeleteGameOverlay;
+        if (VersionHistoryOverlay.IsVisible) return VersionHistoryOverlay;
+        if (DetailMoreMenuOverlay.IsVisible) return DetailMoreMenuOverlay;
         if (UpdateCompleteOverlay.IsVisible) return UpdateCompleteOverlay;
         if (UpdatePromptOverlay.IsVisible) return UpdatePromptOverlay;
         if (LinkPinOverlay.IsVisible) return LinkPinOverlay;
@@ -8011,6 +9016,7 @@ public partial class MainWindow : Window
     {
         if (UpdateBanner.IsVisible) yield return UpdateBanner;
         if (UniversalBackBtn.IsVisible) yield return UniversalBackBtn;
+        if (DetailMoreMenuBtn.IsVisible) yield return DetailMoreMenuBtn;
         if (_activePage == PageDetail && DetailView.IsVisible) yield return DetailView;
         else if (_activePage == PageSettings && SettingsView.IsVisible) yield return SettingsView;
         else if (LibraryView.IsVisible) yield return LibraryView;
@@ -8089,6 +9095,10 @@ public partial class MainWindow : Window
 
     private Control? GetDefaultGamepadFocusControl()
     {
+        if (DeleteGameOverlay.IsVisible)
+            return _deleteGameStep == 2 ? DeleteStep2YesBtn : DeleteStep1CancelBtn;
+        if (VersionHistoryOverlay.IsVisible) return VersionHistoryCloseBtn;
+        if (DetailMoreMenuOverlay.IsVisible) return DetailMenuVersionHistoryBtn;
         if (UpdateCompleteOverlay.IsVisible) return UpdateCompleteOkBtn;
         if (UpdatePromptOverlay.IsVisible) return UpdatePromptInstallBtn;
         if (LinkPinOverlay.IsVisible) return CancelLinkPinBtn;
@@ -8146,43 +9156,63 @@ public partial class MainWindow : Window
     private void UpdateGamepadFocusRingPosition()
     {
         if (GamepadFocusRing is null || GamepadFocusLayer is null) return;
-        if (!_gamepadNavActive || _highlightedGamepadControl is null)
+        if (_shuttingDown || !_gamepadNavActive || _highlightedGamepadControl is null)
         {
-            GamepadFocusRing.IsVisible = false;
+            if (GamepadFocusRing.IsVisible) GamepadFocusRing.IsVisible = false;
             return;
         }
 
         Control c = _highlightedGamepadControl;
         if (!c.IsEffectivelyVisible || !c.IsEffectivelyEnabled || c.Bounds.Width < 8 || c.Bounds.Height < 8)
         {
-            GamepadFocusRing.IsVisible = false;
+            if (GamepadFocusRing.IsVisible) GamepadFocusRing.IsVisible = false;
             return;
         }
 
         Control? modalRoot = GetActiveGamepadFocusRoot();
         if (modalRoot is not null && !modalRoot.IsVisualAncestorOf(c))
         {
-            GamepadFocusRing.IsVisible = false;
+            if (GamepadFocusRing.IsVisible) GamepadFocusRing.IsVisible = false;
             return;
         }
         if (modalRoot is null && !IsControlVisibleInScrollViewport(c))
         {
-            GamepadFocusRing.IsVisible = false;
+            if (GamepadFocusRing.IsVisible) GamepadFocusRing.IsVisible = false;
             return;
         }
 
         Point? topLeft = c.TranslatePoint(new Point(0, 0), GamepadFocusLayer);
         if (topLeft is null)
         {
-            GamepadFocusRing.IsVisible = false;
+            if (GamepadFocusRing.IsVisible) GamepadFocusRing.IsVisible = false;
             return;
         }
 
-        Canvas.SetLeft(GamepadFocusRing, Math.Round(topLeft.Value.X - 3.0));
-        Canvas.SetTop(GamepadFocusRing, Math.Round(topLeft.Value.Y - 3.0));
-        GamepadFocusRing.Width = Math.Ceiling(c.Bounds.Width + 6.0);
-        GamepadFocusRing.Height = Math.Ceiling(c.Bounds.Height + 6.0);
-        GamepadFocusRing.IsVisible = true;
+        double targetLeft = Math.Round(topLeft.Value.X - 3.0);
+        double targetTop = Math.Round(topLeft.Value.Y - 3.0);
+        double targetWidth = Math.Ceiling(c.Bounds.Width + 6.0);
+        double targetHeight = Math.Ceiling(c.Bounds.Height + 6.0);
+
+        if (double.IsNaN(Canvas.GetLeft(GamepadFocusRing)) || Math.Abs(Canvas.GetLeft(GamepadFocusRing) - targetLeft) > 0.5)
+        {
+            Canvas.SetLeft(GamepadFocusRing, targetLeft);
+        }
+        if (double.IsNaN(Canvas.GetTop(GamepadFocusRing)) || Math.Abs(Canvas.GetTop(GamepadFocusRing) - targetTop) > 0.5)
+        {
+            Canvas.SetTop(GamepadFocusRing, targetTop);
+        }
+        if (double.IsNaN(GamepadFocusRing.Width) || Math.Abs(GamepadFocusRing.Width - targetWidth) > 0.5)
+        {
+            GamepadFocusRing.Width = targetWidth;
+        }
+        if (double.IsNaN(GamepadFocusRing.Height) || Math.Abs(GamepadFocusRing.Height - targetHeight) > 0.5)
+        {
+            GamepadFocusRing.Height = targetHeight;
+        }
+        if (!GamepadFocusRing.IsVisible)
+        {
+            GamepadFocusRing.IsVisible = true;
+        }
     }
 
     private void SetGamepadFocus(Control? c, bool bringIntoView = false, bool activateVisual = true)
@@ -8665,6 +9695,61 @@ public partial class MainWindow : Window
                 {
                     OnCancelDownloadClicked(this, new RoutedEventArgs());
                 }
+            }
+            return;
+        }
+
+        if (DeleteGameOverlay.IsVisible)
+        {
+            if (action is GamepadNavAction.Left or GamepadNavAction.Right or GamepadNavAction.Up or GamepadNavAction.Down)
+            {
+                MoveGamepadFocus(action);
+            }
+            else if (action == GamepadNavAction.Confirm)
+            {
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
+                {
+                    OnDeleteGameCancelClicked(this, new RoutedEventArgs());
+                }
+            }
+            else if (action == GamepadNavAction.Back)
+            {
+                OnDeleteGameCancelClicked(this, new RoutedEventArgs());
+            }
+            return;
+        }
+
+        if (VersionHistoryOverlay.IsVisible)
+        {
+            if (action is GamepadNavAction.Up or GamepadNavAction.Down && VersionHistoryScrollViewer is not null)
+            {
+                double delta = action == GamepadNavAction.Down ? 80 : -80;
+                double maxY = Math.Max(0, VersionHistoryScrollViewer.Extent.Height - VersionHistoryScrollViewer.Viewport.Height);
+                VersionHistoryScrollViewer.Offset = new Vector(0, Math.Clamp(VersionHistoryScrollViewer.Offset.Y + delta, 0, maxY));
+            }
+            else if (action is GamepadNavAction.Confirm or GamepadNavAction.Back)
+            {
+                OnVersionHistoryCloseClicked(this, new RoutedEventArgs());
+            }
+            return;
+        }
+
+        if (DetailMoreMenuOverlay.IsVisible)
+        {
+            if (action is GamepadNavAction.Up or GamepadNavAction.Down or GamepadNavAction.Left or GamepadNavAction.Right)
+            {
+                MoveGamepadFocus(action);
+            }
+            else if (action == GamepadNavAction.Confirm)
+            {
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
+                {
+                    CloseDetailMoreMenu(restoreFocusToButton: true);
+                }
+            }
+            else if (action == GamepadNavAction.Back)
+            {
+                CloseDetailMoreMenu(restoreFocusToButton: true);
             }
             return;
         }
@@ -9579,21 +10664,34 @@ public partial class MainWindow : Window
                     && string.Equals(deduped[0].Metadata?.LibretroName, "Evergrace (USA)", StringComparison.Ordinal),
                     "MergeCatalogItems must preserve GitHub cover metadata fields when merging with LAN metadata");
 
-                // Verify GitHub org catalog exclusion & parsing (strictly Golem-and-Kiln + *-golem)
+                // Verify GitHub org catalog exclusion & parsing (strictly Golem-and-Kiln game repos)
                 Assert(GitHubCatalogService.IsExcludedRepo("FarCry-Sheesh-Mod")
                     && GitHubCatalogService.IsExcludedRepo("farcry-sheesh-mod")
+                    && GitHubCatalogService.IsExcludedRepo("pc-far-cry")
+                    && GitHubCatalogService.IsExcludedRepo("far-cry")
+                    && GitHubCatalogService.IsExcludedRepo("farcry")
                     && GitHubCatalogService.IsExcludedRepo(".github")
                     && GitHubCatalogService.IsExcludedRepo("golem")
                     && GitHubCatalogService.IsExcludedRepo("kiln")
                     && GitHubCatalogService.IsExcludedRepo("KILN")
                     && GitHubCatalogService.IsExcludedRepo("random-util"),
-                    "GitHubCatalogService must exclude farcry-sheesh-mod, .github, golem, kiln, and non-golem repos");
-                Assert(!GitHubCatalogService.IsExcludedRepo("evergrace-golem")
-                    && !GitHubCatalogService.IsExcludedRepo("midgard98-golem"),
-                    "GitHubCatalogService must include -golem game repos");
-                Assert(!GitHubCatalogService.IsGolemGameRepo("evergrace-golem", "sheeshfr/evergrace-golem", "sheeshfr")
+                    "GitHubCatalogService must exclude farcry repos, .github, golem, kiln, and non-game repos");
+                Assert(!GitHubCatalogService.IsExcludedRepo("evergraceps2")
+                    && !GitHubCatalogService.IsExcludedRepo("midgard98")
+                    && !GitHubCatalogService.IsExcludedRepo("enbps2")
+                    && !GitHubCatalogService.IsExcludedRepo("evergrace-golem")
+                    && !GitHubCatalogService.IsExcludedRepo("N64-007-the-world-is-not-enough")
+                    && !GitHubCatalogService.IsExcludedRepo("PS2-evergrace")
+                    && !GitHubCatalogService.IsExcludedRepo("DC-sonic-adventure")
+                    && !GitHubCatalogService.IsExcludedRepo("PC-kabus-22"),
+                    "GitHubCatalogService must include canonical and legacy game repos");
+                Assert(!GitHubCatalogService.IsGolemGameRepo("evergraceps2", "sheeshfr/evergraceps2", "sheeshfr")
                     && !GitHubCatalogService.IsGolemGameRepo("foo-golem", "sheeshfr-utilities/foo-golem", "sheeshfr-utilities")
-                    && GitHubCatalogService.IsGolemGameRepo("evergrace-golem", "Golem-and-Kiln/evergrace-golem", "Golem-and-Kiln"),
+                    && GitHubCatalogService.IsGolemGameRepo("evergraceps2", "Golem-and-Kiln/evergraceps2", "Golem-and-Kiln")
+                    && GitHubCatalogService.IsGolemGameRepo("N64-007-the-world-is-not-enough", "Golem-and-Kiln/N64-007-the-world-is-not-enough", "Golem-and-Kiln")
+                    && GitHubCatalogService.IsGolemGameRepo("PS2-evergrace", "Golem-and-Kiln/PS2-evergrace", "Golem-and-Kiln")
+                    && GitHubCatalogService.IsGolemGameRepo("DC-sonic-adventure", "Golem-and-Kiln/DC-sonic-adventure", "Golem-and-Kiln")
+                    && GitHubCatalogService.IsGolemGameRepo("PC-kabus-22", "Golem-and-Kiln/PC-kabus-22", "Golem-and-Kiln"),
                     "GitHubCatalogService.IsGolemGameRepo must strictly require Golem-and-Kiln org");
 
                 // Verify legacy sheeshfr-mods PlaySettings auto-migration preserves zero-breakage upgrades
@@ -9622,19 +10720,20 @@ public partial class MainWindow : Window
                     + "{\"name\":\"random-util\",\"full_name\":\"Golem-and-Kiln/random-util\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"utility\"},"
                     + "{\"name\":\"other-user-golem\",\"full_name\":\"sheeshfr/other-user-golem\",\"owner\":{\"login\":\"sheeshfr\"},\"private\":false,\"archived\":false,\"description\":\"Not Golem-and-Kiln\"},"
                     + "{\"name\":\"other-org-golem\",\"full_name\":\"sheeshfr-utilities/other-org-golem\",\"owner\":{\"login\":\"sheeshfr-utilities\"},\"private\":false,\"archived\":false,\"description\":\"Not Golem-and-Kiln\"},"
-                    + "{\"name\":\"evergrace-golem\",\"full_name\":\"Golem-and-Kiln/evergrace-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Evergrace\"},"
-                    + "{\"name\":\"jfg64-golem\",\"full_name\":\"Golem-and-Kiln/jfg64-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"JFG\"},"
-                    + "{\"name\":\"twine64-golem\",\"full_name\":\"Golem-and-Kiln/twine64-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"TWINE\"},"
-                    + "{\"name\":\"armorines64-golem\",\"full_name\":\"Golem-and-Kiln/armorines64-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Armorines\"},"
-                    + "{\"name\":\"bodyharvest64-golem\",\"full_name\":\"Golem-and-Kiln/bodyharvest64-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Body Harvest\"},"
-                    + "{\"name\":\"cvlod64-golem\",\"full_name\":\"Golem-and-Kiln/cvlod64-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"CVLoD\"},"
-                    + "{\"name\":\"kabus22-golem\",\"full_name\":\"Golem-and-Kiln/kabus22-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Kabus 22\"},"
-                    + "{\"name\":\"mrfhps2-golem\",\"full_name\":\"Golem-and-Kiln/mrfhps2-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Michigan\"},"
-                    + "{\"name\":\"midgard98-golem\",\"full_name\":\"Golem-and-Kiln/midgard98-golem\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Midgard\"}"
+                    + "{\"name\":\"evergraceps2\",\"full_name\":\"Golem-and-Kiln/evergraceps2\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Evergrace\"},"
+                    + "{\"name\":\"jfg64\",\"full_name\":\"Golem-and-Kiln/jfg64\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"JFG\"},"
+                    + "{\"name\":\"twine64\",\"full_name\":\"Golem-and-Kiln/twine64\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"TWINE\"},"
+                    + "{\"name\":\"armorines64\",\"full_name\":\"Golem-and-Kiln/armorines64\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Armorines\"},"
+                    + "{\"name\":\"bodyharvest64\",\"full_name\":\"Golem-and-Kiln/bodyharvest64\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Body Harvest\"},"
+                    + "{\"name\":\"cvlod64\",\"full_name\":\"Golem-and-Kiln/cvlod64\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"CVLoD\"},"
+                    + "{\"name\":\"kabus22pc\",\"full_name\":\"Golem-and-Kiln/kabus22pc\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Kabus 22\"},"
+                    + "{\"name\":\"mrfhps2\",\"full_name\":\"Golem-and-Kiln/mrfhps2\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Michigan\"},"
+                    + "{\"name\":\"midgard98\",\"full_name\":\"Golem-and-Kiln/midgard98\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Midgard\"},"
+                    + "{\"name\":\"enbps2\",\"full_name\":\"Golem-and-Kiln/enbps2\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"description\":\"Echo Night: Beyond\"}"
                     + "]";
                 List<CatalogGameItem> parsedOrg = GitHubCatalogService.ParseOrgReposJson(sampleOrgJson);
-                Assert(parsedOrg.Count == 9 && parsedOrg.All(i => i.GitHubRepoFullName!.StartsWith("Golem-and-Kiln/", StringComparison.OrdinalIgnoreCase)),
-                    $"Expected 9 Golem-and-Kiln -golem repos after filtering, got {parsedOrg.Count}");
+                Assert(parsedOrg.Count == 10 && parsedOrg.All(i => i.GitHubRepoFullName!.StartsWith("Golem-and-Kiln/", StringComparison.OrdinalIgnoreCase)),
+                    $"Expected 10 Golem-and-Kiln game repos after filtering, got {parsedOrg.Count}");
 
                 // Verify BoxArtScraperService dimension parsing, 2:3 aspect scoring, and Lutris/IGDB matching
                 byte[] synthPng = new byte[24];
@@ -9846,7 +10945,40 @@ public partial class MainWindow : Window
                 _downloading = false;
                 ClearActiveDownloadState();
                 HideProgressOverlay();
-                Console.WriteLine("[self-test] Download confirmation prompt + single-click Pause/Resume/Cancel UI (OK)");
+
+                var kilnReachTestItem = new CatalogGameItem
+                {
+                    GameId = "n64-kiln-unreachable-test",
+                    DisplayTitle = "Offline Kiln Port",
+                    Platform = "n64",
+                    PortVersion = "0.1.0",
+                    SourceKind = "Kiln"
+                };
+                bool origDevModeForTest = _storage.Settings.DeveloperMode;
+                try
+                {
+                    _storage.Settings.DeveloperMode = false;
+                    bool unreachableOk = DownloadCatalogItemAsync(kilnReachTestItem, showCompletionPopup: true, showProgressOverlay: true)
+                        .GetAwaiter().GetResult();
+                    Assert(!unreachableOk && UpdateCompleteOverlay.IsVisible && UpdateCompleteBadgeText.Text == "KILN NOT REACHABLE",
+                        $"Unreachable Kiln download must return false and show KILN NOT REACHABLE popup, got ok={unreachableOk} vis={UpdateCompleteOverlay.IsVisible} badge={UpdateCompleteBadgeText.Text}");
+                    UpdateCompleteOkBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Assert(!UpdateCompleteOverlay.IsVisible, "Dismissing KILN NOT REACHABLE popup must hide overlay");
+                }
+                finally
+                {
+                    _storage.Settings.DeveloperMode = origDevModeForTest;
+                }
+
+                _downloading = true;
+                bool busyOk = DownloadCatalogItemAsync(kilnReachTestItem, showCompletionPopup: true, showProgressOverlay: true)
+                    .GetAwaiter().GetResult();
+                Assert(!busyOk && UpdateCompleteOverlay.IsVisible && UpdateCompleteBadgeText.Text == "DOWNLOAD BUSY",
+                    $"Busy download attempt must return false and show DOWNLOAD BUSY popup, got ok={busyOk} vis={UpdateCompleteOverlay.IsVisible} badge={UpdateCompleteBadgeText.Text}");
+                UpdateCompleteOkBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                _downloading = false;
+                ClearActiveDownloadState();
+                Console.WriteLine("[self-test] Download confirmation prompt, Pause/Resume/Cancel UI, and Kiln unreachable/busy popups (OK)");
 
                 // 9. Add Steam Shortcut button text, shortcuts.vdf binary round-trip, and first-run popup
                 Assert(Equals(RegisterLinuxAppBtn.Content, "Add Steam Shortcut"),
@@ -9943,7 +11075,9 @@ public partial class MainWindow : Window
                     PortVersion = "2.1.0",
                     SourceKind = "GitHub",
                     GitHubRepoFullName = "Golem-and-Kiln/unowned-golem",
-                    ReleaseDownloadApiUrl = "https://api.github.com/repos/Golem-and-Kiln/unowned-golem/releases/assets/1"
+                    ReleaseDownloadApiUrl = "https://api.github.com/repos/Golem-and-Kiln/unowned-golem/releases/assets/1",
+                    IsFinished = true,
+                    IsPlayable = true
                 };
                 _catalog.Insert(0, unownedCatItem);
                 SwitchPage(PageCatalog);
@@ -10062,8 +11196,8 @@ public partial class MainWindow : Window
                 Console.WriteLine("[self-test] Clean Catalog->Detail Download, Play update Yes/No, prompt queue, & stick/D-pad A/B nav (OK)");
 
                 // 11. Pure cover-art cards, Right-Stick scrolling, scroll-to-top toolbar gate, visible GamepadFocusRing & curated BuiltInGameMetadataCatalog
-                Assert(BuiltInGameMetadataCatalog.TryGet("pc-far-cry", out var fcMeta) && fcMeta?.Publisher == "Ubisoft",
-                    $"BuiltInGameMetadataCatalog far-cry publisher must be Ubisoft, got '{fcMeta?.Publisher}'");
+                Assert(!BuiltInGameMetadataCatalog.TryGet("pc-far-cry", out _),
+                    "BuiltInGameMetadataCatalog must not contain removed pc-far-cry entry");
                 Assert(BuiltInGameMetadataCatalog.TryGet("hungry-ghosts-j-en-translation", out var hgMeta) && hgMeta?.Developer == "Deep Space",
                     $"BuiltInGameMetadataCatalog hungry-ghosts developer must be Deep Space, got '{hgMeta?.Developer}'");
                 Assert(BuiltInGameMetadataCatalog.TryGet("pc-kabus-22", out var kbMeta) && kbMeta?.Developer == "Son Işık (Motion Blur)",
@@ -10665,7 +11799,7 @@ public partial class MainWindow : Window
                     $"Expected 0 when no new game window is mapped yet, got 0x{noneWhenOnlyBackground:X}");
                 Console.WriteLine("[self-test] SteamOS Gaming Mode window-switcher mapping & X11 focus handoff (OK)");
 
-                // 19. Delta live-disk validation, Far Cry native PC runtime filters, reverse-push app update & save origin naming
+                // 19. Delta live-disk validation, native PC runtime filters, reverse-push app update & save origin naming
                 Task.Run(async () =>
                 {
                     string deltaTempRoot = Path.Combine(Path.GetTempPath(), $"golem_delta_selftest_{Guid.NewGuid():N}");
@@ -10675,15 +11809,15 @@ public partial class MainWindow : Window
                         string storageRoot = Path.Combine(deltaTempRoot, "golem_data");
                         Directory.CreateDirectory(Path.Combine(pcGameRoot, "Bin32"));
                         Directory.CreateDirectory(Path.Combine(pcGameRoot, "Shaders", "Cache"));
-                        Directory.CreateDirectory(Path.Combine(pcGameRoot, "FCData"));
+                        Directory.CreateDirectory(Path.Combine(pcGameRoot, "Data"));
                         Directory.CreateDirectory(Path.Combine(pcGameRoot, "Profiles", "player", "default", "savegames"));
 
-                        string exePath = Path.Combine(pcGameRoot, "Bin32", "FarCry.exe");
+                        string exePath = Path.Combine(pcGameRoot, "Bin32", "Game.exe");
                         string dllPath = Path.Combine(pcGameRoot, "Bin32", "d3d9.dll");
                         string shaderPath = Path.Combine(pcGameRoot, "Shaders", "Cache", "test.cgbin");
                         string cfgPath = Path.Combine(pcGameRoot, "system.cfg");
-                        string pakPath = Path.Combine(pcGameRoot, "FCData", "big.pak");
-                        string savPath = Path.Combine(pcGameRoot, "Profiles", "player", "default", "savegames", "checkpoint_Training_Training_1.sav");
+                        string pakPath = Path.Combine(pcGameRoot, "Data", "big.pak");
+                        string savPath = Path.Combine(pcGameRoot, "Profiles", "player", "default", "savegames", "checkpoint_1.sav");
 
                         File.WriteAllBytes(exePath, new byte[4096]);
                         File.WriteAllBytes(dllPath, new byte[2048]);
@@ -10695,7 +11829,7 @@ public partial class MainWindow : Window
                         var testStorage = new HandheldStorageManager(storageRoot);
                         string fullZip = Path.Combine(deltaTempRoot, "full_v1.zip");
                         await ReleaseBundlePacker.PackRcBundleAsync(
-                            "Far Cry",
+                            "SelfTest Native PC",
                             "pc",
                             portDir: null,
                             romPath: null,
@@ -10713,11 +11847,11 @@ public partial class MainWindow : Window
                         }
 
                         // Simulate handheld mutations on disk (shader size change, deleted cfg, orphaned .win_dxvk_disabled)
-                        InstalledGameState? installedFc = testStorage.GetInstalledGames()
-                            .FirstOrDefault(g => string.Equals(g.GameId, "far-cry", StringComparison.OrdinalIgnoreCase));
-                        Assert(installedFc is not null, "Far Cry self-test release must appear in GetInstalledGames");
-                        string installedWinRoot = Path.Combine(installedFc!.ActiveReleaseDir, "win-x64");
-                        Assert(!File.Exists(Path.Combine(installedWinRoot, "Profiles", "player", "default", "savegames", "checkpoint_Training_Training_1.sav")),
+                        InstalledGameState? installedPc = testStorage.GetInstalledGames()
+                            .FirstOrDefault(g => string.Equals(g.GameId, "selftest-native-pc", StringComparison.OrdinalIgnoreCase));
+                        Assert(installedPc is not null, "Native PC self-test release must appear in GetInstalledGames");
+                        string installedWinRoot = Path.Combine(installedPc!.ActiveReleaseDir, "win-x64");
+                        Assert(!File.Exists(Path.Combine(installedWinRoot, "Profiles", "player", "default", "savegames", "checkpoint_1.sav")),
                             "Native PC packer must skip runtime savegames folder");
                         Assert(File.Exists(Path.Combine(installedWinRoot, "Shaders", "Cache", "test.cgbin")),
                             "Native PC packer must keep Shaders/Cache/*.cgbin files");
@@ -10728,7 +11862,7 @@ public partial class MainWindow : Window
                             Path.Combine(installedWinRoot, "Bin32", "d3d9.dll"),
                             Path.Combine(installedWinRoot, "Bin32", "d3d9.dll.win_dxvk_disabled"));
 
-                        ReleaseFileIndex? liveIdx = await testStorage.GetInstalledFileIndexAsync("far-cry").ConfigureAwait(false);
+                        ReleaseFileIndex? liveIdx = await testStorage.GetInstalledFileIndexAsync("selftest-native-pc").ConfigureAwait(false);
                         Assert(liveIdx is not null, "GetInstalledFileIndexAsync must succeed after mutations");
                         Assert(File.Exists(Path.Combine(installedWinRoot, "Bin32", "d3d9.dll")),
                             "GetInstalledFileIndexAsync must restore orphaned .win_dxvk_disabled");
@@ -10736,14 +11870,14 @@ public partial class MainWindow : Window
                             "Mutated test.cgbin must be omitted from live base index so Kiln re-sends it");
                         Assert(!liveIdx.Files.Any(f => f.Path.EndsWith("/system.cfg", StringComparison.OrdinalIgnoreCase)),
                             "Deleted system.cfg must be omitted from live base index so Kiln re-sends it");
-                        Assert(liveIdx.Files.Any(f => f.Path.EndsWith("FCData/big.pak", StringComparison.OrdinalIgnoreCase)),
+                        Assert(liveIdx.Files.Any(f => f.Path.EndsWith("Data/big.pak", StringComparison.OrdinalIgnoreCase)),
                             "Unchanged big.pak must remain in live base index for hardlink/copy delta reuse");
 
                         // Update PC build version and pack + apply delta
                         File.WriteAllBytes(exePath, Enumerable.Repeat((byte)0x22, 4096).ToArray());
                         string deltaZip = Path.Combine(deltaTempRoot, "delta_v2.zip");
                         (_, ReleaseManifest deltaPacked) = await ReleaseBundlePacker.PackRcBundleAsync(
-                            "Far Cry",
+                            "SelfTest Native PC",
                             "pc",
                             portDir: null,
                             romPath: null,
@@ -10763,47 +11897,27 @@ public partial class MainWindow : Window
                             Assert(m2.IsDelta, "Applied release must be recorded as delta");
                         }
 
-                        InstalledGameState? updatedFc = testStorage.GetInstalledGames()
-                            .FirstOrDefault(g => string.Equals(g.GameId, "far-cry", StringComparison.OrdinalIgnoreCase));
-                        Assert(updatedFc is not null && updatedFc.ActiveVersion == "v1.0.1", "Far Cry delta must upgrade active version to v1.0.1");
-                        string updatedWinRoot = Path.Combine(updatedFc!.ActiveReleaseDir, "win-x64");
+                        InstalledGameState? updatedPc = testStorage.GetInstalledGames()
+                            .FirstOrDefault(g => string.Equals(g.GameId, "selftest-native-pc", StringComparison.OrdinalIgnoreCase));
+                        Assert(updatedPc is not null && updatedPc.ActiveVersion == "v1.0.1", "Native PC delta must upgrade active version to v1.0.1");
+                        string updatedWinRoot = Path.Combine(updatedPc!.ActiveReleaseDir, "win-x64");
                         Assert(new FileInfo(Path.Combine(updatedWinRoot, "Shaders", "Cache", "test.cgbin")).Length == 1024,
                             "Delta must restore exact test.cgbin length");
                         Assert(File.Exists(Path.Combine(updatedWinRoot, "system.cfg")),
                             "Delta must restore deleted system.cfg");
 
                         // Save origin naming + legacy normalization
-                        string fcMemcard = testStorage.GetGameMemcardDir("far-cry");
-                        Directory.CreateDirectory(fcMemcard);
-                        File.WriteAllBytes(Path.Combine(fcMemcard, "slot1.sav"), [1, 2, 3, 4]);
-                        testStorage.ScanAndMarkLocalPlaySaves("far-cry");
-                        List<SaveFileViewItem> saveItems = testStorage.GetSaveEntriesWithOrigin("far-cry");
+                        string pcMemcard = testStorage.GetGameMemcardDir("selftest-native-pc");
+                        Directory.CreateDirectory(pcMemcard);
+                        File.WriteAllBytes(Path.Combine(pcMemcard, "slot1.sav"), [1, 2, 3, 4]);
+                        testStorage.ScanAndMarkLocalPlaySaves("selftest-native-pc");
+                        List<SaveFileViewItem> saveItems = testStorage.GetSaveEntriesWithOrigin("selftest-native-pc");
                         Assert(saveItems.Count == 1 && saveItems[0].Origin == "Golem",
                             $"Expected save origin 'Golem', got '{(saveItems.Count > 0 ? saveItems[0].Origin : "<empty>")}'");
-                        testStorage.MarkAllCurrentSavesOrigin("far-cry", "Golem Build");
-                        saveItems = testStorage.GetSaveEntriesWithOrigin("far-cry");
+                        testStorage.MarkAllCurrentSavesOrigin("selftest-native-pc", "Golem Build");
+                        saveItems = testStorage.GetSaveEntriesWithOrigin("selftest-native-pc");
                         Assert(saveItems.Count == 1 && saveItems[0].Origin == "Kiln",
                             $"Expected legacy 'Golem Build' save origin normalized to 'Kiln', got '{saveItems[0].Origin}'");
-                        // CryEngine Proton display config patching (borderless-windowed by default across Desktop Wayland and Gamescope)
-                        string protonCfgTest = Path.Combine(deltaTempRoot, "proton_test_system.cfg");
-                        File.WriteAllText(protonCfgTest, "r_Driver = \"Direct3D9\"\nr_Fullscreen = \"1\"\nr_VSync = \"0\"\nr_Width = \"2560\"\nr_Height = \"1440\"\n");
-                        Assert(GameLauncherService.PatchCryEngineSystemCfgForProton(protonCfgTest, (1920, 1200)),
-                            "PatchCryEngineSystemCfgForProton default must update CryEngine config to borderless-windowed");
-                        string desktopPatched = File.ReadAllText(protonCfgTest);
-                        Assert(desktopPatched.Contains("r_Fullscreen = \"0\"", StringComparison.Ordinal)
-                            && desktopPatched.Contains("r_VSync = \"1\"", StringComparison.Ordinal)
-                            && desktopPatched.Contains("r_Width = \"1920\"", StringComparison.Ordinal)
-                            && desktopPatched.Contains("r_Height = \"1200\"", StringComparison.Ordinal),
-                            "Default Proton CryEngine config must set r_Fullscreen=0, r_VSync=1, and target resolution");
-
-                        Assert(GameLauncherService.PatchCryEngineSystemCfgForProton(protonCfgTest, (1920, 1200), useFullscreen: true),
-                            "PatchCryEngineSystemCfgForProton with explicit useFullscreen:true must set fullscreen");
-                        string gamescopePatched = File.ReadAllText(protonCfgTest);
-                        Assert(gamescopePatched.Contains("r_Fullscreen = \"1\"", StringComparison.Ordinal)
-                            && gamescopePatched.Contains("r_VSync = \"1\"", StringComparison.Ordinal)
-                            && gamescopePatched.Contains("r_Width = \"1920\"", StringComparison.Ordinal)
-                            && gamescopePatched.Contains("r_Height = \"1200\"", StringComparison.Ordinal),
-                            "Explicit useFullscreen:true CryEngine config must set r_Fullscreen=1, r_VSync=1, and target resolution");
                     }
                     finally
                     {
@@ -10838,7 +11952,487 @@ public partial class MainWindow : Window
                             $"Expected LAN reverse-push app update candidate, got Available={revUpd.UpdateAvailable}, Source={revUpd.Source}, Reverse={revUpd.UseReversePush}, Msg={revUpd.Message}");
                     }
                 }).GetAwaiter().GetResult();
-                Console.WriteLine("[self-test] Delta live-disk validation, Far Cry filters, reverse app update & save origin naming (OK)");
+                Console.WriteLine("[self-test] Delta live-disk validation, native PC filters, reverse app update & save origin naming (OK)");
+
+                // 20. Detail three-dots menu, Version History popup, and 2-step Delete Game flow (Cancel / Keep Saves / Delete Saves)
+                string delTestKeepId = "selftest_delete_keep";
+                string delTestWipeId = "selftest_delete_wipe";
+                void SeedSyntheticGameForDelete(string id, string title, string version, string notes, string saveName)
+                {
+                    string verDir = Path.Combine(_storage.ReleasesDir, id, version);
+                    Directory.CreateDirectory(verDir);
+                    var manifest = new ReleaseManifest
+                    {
+                        GameId = id,
+                        GameTitle = title,
+                        Platform = "n64",
+                        Version = version,
+                        PortVersion = version.TrimStart('v', 'V'),
+                        VersionNotes = notes,
+                        CreatedAtUtc = "2026-12-18T12:00:00Z",
+                        SourceDevice = "SelfTest"
+                    };
+                    File.WriteAllText(Path.Combine(verDir, "manifest.json"), System.Text.Json.JsonSerializer.Serialize(manifest, GolemSyncDefaults.JsonOptions));
+                    File.WriteAllText(Path.Combine(_storage.ReleasesDir, id, "active.json"),
+                        System.Text.Json.JsonSerializer.Serialize(new ActiveReleasePointer { GameId = id, ActiveVersion = version }, GolemSyncDefaults.JsonOptions));
+                    string memDir = _storage.GetGameMemcardDir(id);
+                    Directory.CreateDirectory(memDir);
+                    File.WriteAllBytes(Path.Combine(memDir, saveName), [1, 2, 3, 4]);
+                    _storage.ScanAndMarkLocalPlaySaves(id);
+                    _storage.SaveControls(_storage.LoadOrCreateControls(id, "n64", title));
+                    _storage.SaveGameMetadata(id, new GameMetadataPayload { DisplayTitle = title, PlatformLabel = "N64" });
+                }
+
+                try
+                {
+                    SwitchPage(PageLibrary);
+                    UpdateLayout();
+                    Assert(!DetailMoreMenuBtn.IsVisible, "DetailMoreMenuBtn must be hidden on Library view");
+
+                    SwitchPage(PageCatalog);
+                    UpdateLayout();
+                    Assert(!DetailMoreMenuBtn.IsVisible, "DetailMoreMenuBtn must be hidden on Catalog view");
+
+                    SwitchPage(PageSettings);
+                    UpdateLayout();
+                    Assert(!DetailMoreMenuBtn.IsVisible, "DetailMoreMenuBtn must be hidden on Settings view");
+
+                    // Uninstalled Catalog game: three-dots visible, Delete disabled, Version History works
+                    var uninstItem = new CatalogGameItem
+                    {
+                        GameId = "selftest_uninstalled_vh",
+                        GameKey = "uninstalled-vh",
+                        Title = "Uninstalled History Test",
+                        DisplayTitle = "Uninstalled History Test",
+                        Platform = "n64",
+                        PortVersion = "1.2.3",
+                        PortVersionNotes = "Initial catalog release.",
+                        SourceKind = "LAN"
+                    };
+                    OpenCatalogGameDetail(uninstItem);
+                    UpdateLayout();
+                    Assert(DetailMoreMenuBtn.IsVisible, "DetailMoreMenuBtn must be visible on uninstalled Catalog Detail view");
+                    Point morePos = DetailMoreMenuBtn.TranslatePoint(new Point(0, 0), this)
+                        ?? throw new InvalidOperationException("No DetailMoreMenuBtn transform");
+                    Assert(morePos.X > width * 0.7 && morePos.Y < 80,
+                        $"DetailMoreMenuBtn must sit in top-right corner, got ({morePos.X:F1}, {morePos.Y:F1}) on {width}x{height}");
+
+                    DetailMoreMenuBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(DetailMoreMenuOverlay.IsVisible && DetailMenuVersionHistoryBtn.IsEnabled && !DetailMenuDeleteGameBtn.IsEnabled,
+                        "Uninstalled Catalog game menu must enable Version History and disable Delete Game");
+
+                    DetailMenuVersionHistoryBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(VersionHistoryOverlay.IsVisible && !DetailMoreMenuOverlay.IsVisible && VersionHistoryItemsStack.Children.Count > 0,
+                        "Version History modal must open with populated catalog entry");
+                    VersionHistoryCloseBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(!VersionHistoryOverlay.IsVisible, "Version History Close button must close modal");
+
+                    // Seed two installed games with saves and test full 2-step delete flow
+                    SeedSyntheticGameForDelete(delTestKeepId, "Delete Keep Test", "v1.0.0", "Base installed release.", "keep_slot.sav");
+                    SeedSyntheticGameForDelete(delTestWipeId, "Delete Wipe Test", "v1.0.0", "Base installed release.", "wipe_slot.sav");
+                    _games = _storage.GetInstalledGames();
+                    RefreshLibrary();
+
+                    InstalledGameState keepGame = _games.First(g => g.GameId == delTestKeepId);
+                    OpenGameDetail(keepGame);
+                    UpdateLayout();
+                    Assert(DetailMoreMenuBtn.IsVisible, "DetailMoreMenuBtn must be visible on installed Game Detail view");
+
+                    // Version history for installed game
+                    DetailMoreMenuBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(DetailMoreMenuOverlay.IsVisible && DetailMenuDeleteGameBtn.IsEnabled,
+                        "Installed game menu must enable Delete Game");
+                    DetailMenuVersionHistoryBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(VersionHistoryOverlay.IsVisible && VersionHistoryItemsStack.Children.Count > 0,
+                        "Installed game Version History must show installed release card");
+                    VersionHistoryCloseBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+
+                    // Step 1 Cancel -> nothing deleted
+                    DetailMoreMenuBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DetailMenuDeleteGameBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(DeleteGameOverlay.IsVisible && DeleteStep1ButtonsPanel.IsVisible && !DeleteStep2ButtonsPanel.IsVisible,
+                        "Delete Game must open at Step 1 confirmation");
+                    DeleteStep1CancelBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(!DeleteGameOverlay.IsVisible && Directory.Exists(Path.Combine(_storage.ReleasesDir, delTestKeepId)),
+                        "Step 1 Cancel must close modal and leave game installed");
+
+                    // Step 1 Confirm -> Step 2 Cancel -> STILL nothing deleted
+                    DetailMoreMenuBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DetailMenuDeleteGameBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DeleteStep1ConfirmBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(DeleteGameOverlay.IsVisible && !DeleteStep1ButtonsPanel.IsVisible && DeleteStep2ButtonsPanel.IsVisible
+                        && DeleteStep2YesBtn.IsVisible && DeleteStep2NoBtn.IsVisible && DeleteStep2CancelBtn.IsVisible,
+                        "Step 2 must show Yes, No, and Cancel buttons");
+                    Assert(Directory.Exists(Path.Combine(_storage.ReleasesDir, delTestKeepId)),
+                        "Advancing to Step 2 must not delete the game yet");
+                    DeleteStep2CancelBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(!DeleteGameOverlay.IsVisible
+                        && Directory.Exists(Path.Combine(_storage.ReleasesDir, delTestKeepId))
+                        && File.Exists(Path.Combine(_storage.SavesDir, delTestKeepId, "keep_slot.sav")),
+                        "Step 2 Cancel must abort deletion and keep both game and saves");
+
+                    // Step 1 Confirm -> Step 2 Yes (Keep Saves) -> game removed, saves & origin preserved
+                    DetailMoreMenuBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DetailMenuDeleteGameBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DeleteStep1ConfirmBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DeleteStep2YesBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(!DeleteGameOverlay.IsVisible && _activePage == PageLibrary,
+                        "Deleting with Keep Saves must close modal and return to Library");
+                    Assert(!Directory.Exists(Path.Combine(_storage.ReleasesDir, delTestKeepId))
+                        && !_games.Any(g => g.GameId == delTestKeepId),
+                        "Deleting with Keep Saves must remove game release and Library entry");
+                    Assert(File.Exists(Path.Combine(_storage.SavesDir, delTestKeepId, "keep_slot.sav"))
+                        && File.Exists(Path.Combine(_storage.SettingsDir, delTestKeepId, "save_origin.json")),
+                        "Deleting with Keep Saves must preserve save file and save_origin.json");
+
+                    // Step 1 Confirm -> Step 2 No (Delete Saves) -> both game and saves removed
+                    InstalledGameState wipeGame = _games.First(g => g.GameId == delTestWipeId);
+                    OpenGameDetail(wipeGame);
+                    UpdateLayout();
+                    DetailMoreMenuBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DetailMenuDeleteGameBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DeleteStep1ConfirmBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    DeleteStep2NoBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    UpdateLayout();
+                    Assert(!Directory.Exists(Path.Combine(_storage.ReleasesDir, delTestWipeId))
+                        && !Directory.Exists(Path.Combine(_storage.SavesDir, delTestWipeId))
+                        && !Directory.Exists(Path.Combine(_storage.SettingsDir, delTestWipeId))
+                        && !_games.Any(g => g.GameId == delTestWipeId),
+                        "Deleting with No must remove game release, saves, settings, and Library entry");
+                }
+                finally
+                {
+                    CloseDetailOverlays();
+                    try { _storage.DeleteGame(delTestKeepId, keepSaves: false); } catch { }
+                    try { _storage.DeleteGame(delTestWipeId, keepSaves: false); } catch { }
+                    _games = _storage.GetInstalledGames();
+                    RefreshLibrary();
+                    SwitchPage(PageLibrary);
+                }
+                Console.WriteLine("[self-test] Three-dots menu, Version History popup, and 2-step Delete Game (Cancel / Keep Saves / Delete Saves) (OK)");
+
+                // 21. Startup gamepad stale-event guard & false auto-launch failure report suppression
+                Assert(!IsGamepadActionStale(1000, 1100), "Fresh gamepad action (100ms old) must not be dropped");
+                Assert(IsGamepadActionStale(1000, 1400), "Stale queued gamepad action (400ms old) must be dropped");
+
+                string wineNoiseLog = string.Join("\n", [
+                    "[stderr] ATTENTION: default value of option vk_xwayland_wait_ready overridden by environment.",
+                    "[stderr] 0168:err:ole:marshal_object Failed to create an IRpcStubBuffer",
+                    "[stderr] 00b0:err:hid:set_report_from_event TODO: Process Report (21, 0)",
+                    "[stderr] 014c:err:openxr:get_vulkan_extensions Error getting openxr_vulkan_instance_extensions"
+                ]);
+                Assert(!BugBundlePacker.HasFatalLogSignature(wineNoiseLog),
+                    "Harmless Wine/DXVK/Gamescope chatter must not count as a fatal crash signature");
+                Assert(BugBundlePacker.HasFatalLogSignature("wine: Unhandled page fault on read access"),
+                    "Unhandled page fault must count as a fatal crash signature");
+                Assert(BugBundlePacker.HasFatalLogSignature("Received signal SIGSEGV in main thread"),
+                    "SIGSEGV must count as a fatal crash signature");
+                Assert(BugBundlePacker.HasFatalLogSignature("[FATAL] Launch exception: boom"),
+                    "[FATAL] must count as a fatal crash signature");
+
+                var gracefulRec = new ActiveLaunchSessionRecord { HostShutdownReason = "sigterm" };
+                var steamKillRec = new ActiveLaunchSessionRecord { HostShutdownReason = null };
+                Assert(!BugBundlePacker.ShouldAutoReportUncleanSession(gracefulRec, hasHardCrashArtifact: false, hasFatalLogSignature: false),
+                    "Graceful exit without crash artifacts must not auto-report");
+                Assert(!BugBundlePacker.ShouldAutoReportUncleanSession(steamKillRec, hasHardCrashArtifact: false, hasFatalLogSignature: false),
+                    "Steam Gaming Mode SIGKILL without crash evidence must not auto-report");
+                Assert(BugBundlePacker.ShouldAutoReportUncleanSession(steamKillRec, hasHardCrashArtifact: true, hasFatalLogSignature: false),
+                    "Unclean session with hard crash artifact must auto-report");
+                Assert(BugBundlePacker.ShouldAutoReportUncleanSession(gracefulRec, hasHardCrashArtifact: false, hasFatalLogSignature: true),
+                    "Unclean session with fatal log signature must auto-report");
+
+                Assert(GameLauncherService.IsNormalUserTerminationExit(143, TimeSpan.FromSeconds(30), false, false, false),
+                    "SIGTERM after 30s with no crash must be treated as normal exit");
+                Assert(GameLauncherService.IsNormalUserTerminationExit(137, TimeSpan.FromSeconds(30), false, false, false),
+                    "SIGKILL after 30s with no crash must be treated as normal exit");
+                Assert(!GameLauncherService.IsNormalUserTerminationExit(137, TimeSpan.FromSeconds(2), false, false, false),
+                    "SIGKILL after 2s must still be reported as early launch failure");
+                Assert(!GameLauncherService.IsNormalUserTerminationExit(139, TimeSpan.FromSeconds(60), false, false, false),
+                    "SIGSEGV (139) must always be reported as failure");
+                Assert(!GameLauncherService.IsNormalUserTerminationExit(143, TimeSpan.FromSeconds(60), false, true, false),
+                    "SIGTERM with hard crash artifact must be reported as failure");
+                Assert(!GameLauncherService.IsNormalUserTerminationExit(143, TimeSpan.FromSeconds(60), false, false, true),
+                    "SIGTERM with fatal log signature must be reported as failure");
+                Assert(GameLauncherService.IsNormalUserTerminationExit(137, TimeSpan.FromSeconds(2), true, false, false),
+                    "Host-initiated termination without crash evidence must be treated as clean");
+                Console.WriteLine("[self-test] Gamepad stale-event guard & false auto-crash report suppression (OK)");
+
+                // 22. Settings round-trip sync (modified exeDir/userdata/settings.json wins over untouched releaseDir copy)
+                string stTempRoot = Path.Combine(Path.GetTempPath(), $"golem-settings-sync-{Guid.NewGuid():N}");
+                try
+                {
+                    string relDir = Path.Combine(stTempRoot, "release");
+                    string exeDir = Path.Combine(relDir, "win-x64");
+                    string sacredSettings = Path.Combine(stTempRoot, "sacred", "settings.json");
+                    Directory.CreateDirectory(Path.Combine(relDir, "userdata"));
+                    Directory.CreateDirectory(Path.Combine(exeDir, "userdata"));
+                    Directory.CreateDirectory(Path.GetDirectoryName(sacredSettings)!);
+
+                    string initialJson = "{\"controls\":{\"invert_look_y\":false}}";
+                    string modifiedJson = "{\"controls\":{\"invert_look_y\":true}}";
+                    File.WriteAllText(sacredSettings, initialJson);
+                    File.WriteAllText(Path.Combine(relDir, "userdata", "settings.json"), initialJson);
+                    File.WriteAllText(Path.Combine(exeDir, "userdata", "settings.json"), modifiedJson);
+                    File.SetLastWriteTimeUtc(sacredSettings, DateTime.UtcNow.AddSeconds(-10));
+                    File.SetLastWriteTimeUtc(Path.Combine(relDir, "userdata", "settings.json"), DateTime.UtcNow.AddSeconds(-10));
+                    File.SetLastWriteTimeUtc(Path.Combine(exeDir, "userdata", "settings.json"), DateTime.UtcNow);
+
+                    bool synced = GameLauncherService.SyncModifiedSettingsBack(relDir, exeDir, sacredSettings);
+                    Assert(synced, "SyncModifiedSettingsBack must detect modified exeDir/userdata/settings.json");
+                    Assert(File.ReadAllText(sacredSettings).Contains("\"invert_look_y\":true"),
+                        "Sacred settings.json must receive modified invert_look_y=true");
+                    Assert(File.ReadAllText(Path.Combine(relDir, "userdata", "settings.json")).Contains("\"invert_look_y\":true"),
+                        "Sibling release/userdata/settings.json must stay mirrored to prevent clobbering");
+                    Assert(!GameLauncherService.SyncModifiedSettingsBack(relDir, exeDir, sacredSettings),
+                        "Second SyncModifiedSettingsBack with identical bytes must return false");
+                }
+                finally
+                {
+                    try { Directory.Delete(stTempRoot, recursive: true); } catch { }
+                }
+                Console.WriteLine("[self-test] Settings persistence sync across release/exe userdata copies (OK)");
+
+                // 23. Play -> Launching... (5s) -> Cancel -> Closing... launch button state machine
+                Assert(LaunchCancelGraceDelayMs == 5000, "Launch cancel grace period must be 5000 ms");
+                InstalledGameState? savedSelForLaunchTest = _selectedGame;
+                bool savedLaunching = _launching;
+                string? savedRunningId = _runningGameId;
+                bool savedCanCancel = _runningGameCanCancel;
+                bool savedCancelling = _cancellingRunningGame;
+                try
+                {
+                    var sampleGame = new InstalledGameState { GameId = "launch-btn-test", GameTitle = "Launch Test" };
+                    _selectedGame = sampleGame;
+                    _launching = false;
+                    _runningGameId = null;
+                    _runningGameCanCancel = false;
+                    _cancellingRunningGame = false;
+                    UpdatePlayPrimaryButtonForLaunchState();
+                    Assert(Equals(PlayPrimaryBtn.Content, "Play") && PlayPrimaryBtn.IsEnabled, "Idle state must show enabled Play");
+
+                    _launching = true;
+                    _runningGameId = sampleGame.GameId;
+                    _runningGameCanCancel = false;
+                    _cancellingRunningGame = false;
+                    UpdatePlayPrimaryButtonForLaunchState();
+                    Assert(Equals(PlayPrimaryBtn.Content, "Launching...") && !PlayPrimaryBtn.IsEnabled,
+                        "Grace period state must show disabled Launching...");
+
+                    _runningGameCanCancel = true;
+                    UpdatePlayPrimaryButtonForLaunchState();
+                    Assert(Equals(PlayPrimaryBtn.Content, "Cancel") && PlayPrimaryBtn.IsEnabled,
+                        "Post-grace running state must show enabled Cancel");
+
+                    _cancellingRunningGame = true;
+                    UpdatePlayPrimaryButtonForLaunchState();
+                    Assert(Equals(PlayPrimaryBtn.Content, "Closing...") && !PlayPrimaryBtn.IsEnabled,
+                        "Cancelling state must show disabled Closing...");
+
+                    _cancellingRunningGame = false;
+                    _selectedGame = new InstalledGameState { GameId = "other-game", GameTitle = "Other Game" };
+                    UpdatePlayPrimaryButtonForLaunchState();
+                    Assert(Equals(PlayPrimaryBtn.Content, "Game Running") && !PlayPrimaryBtn.IsEnabled,
+                        "Viewing a different game while one runs must show disabled Game Running");
+
+                    _selectedGame = sampleGame;
+                    _launching = false;
+                    _runningGameId = null;
+                    _runningGameCanCancel = false;
+                    UpdatePlayPrimaryButtonForLaunchState();
+                    Assert(Equals(PlayPrimaryBtn.Content, "Play") && PlayPrimaryBtn.IsEnabled,
+                        "After exit, button must return to enabled Play");
+                }
+                finally
+                {
+                    _selectedGame = savedSelForLaunchTest;
+                    _launching = savedLaunching;
+                    _runningGameId = savedRunningId;
+                    _runningGameCanCancel = savedCanCancel;
+                    _cancellingRunningGame = savedCancelling;
+                    if (_selectedGame is not null) UpdatePlayPrimaryButtonForLaunchState();
+                }
+                Console.WriteLine("[self-test] Play -> Launching... (5s) -> Cancel -> Closing... state machine (OK)");
+
+                // 24. Verbose PC Port Terminal setting default, truth table, and Developer Mode toggle UI
+                Assert(new PlaySettings().VerbosePcPortTerminal == false,
+                    "PlaySettings.VerbosePcPortTerminal must default to false");
+                Assert(!GameLauncherService.ShouldShowVerboseTerminal(false, false), "Verbose terminal must be false when dev=false, setting=false");
+                Assert(!GameLauncherService.ShouldShowVerboseTerminal(false, true), "Verbose terminal must be false when dev=false, setting=true");
+                Assert(!GameLauncherService.ShouldShowVerboseTerminal(true, false), "Verbose terminal must be false when dev=true, setting=false");
+                Assert(GameLauncherService.ShouldShowVerboseTerminal(true, true), "Verbose terminal must be true when dev=true, setting=true");
+                Assert(VerbosePcPortTerminalToggle is not null, "VerbosePcPortTerminalToggle must exist in Settings UI");
+                bool savedVerboseTerminal = _storage.Settings.VerbosePcPortTerminal;
+                try
+                {
+                    _loadingUi = true;
+                    _storage.Settings.VerbosePcPortTerminal = false;
+                    VerbosePcPortTerminalToggle!.IsChecked = false;
+                    _loadingUi = false;
+                    Assert(VerbosePcPortTerminalToggle.IsChecked == false, "VerbosePcPortTerminalToggle must start unchecked");
+
+                    VerbosePcPortTerminalToggle.IsChecked = true;
+                    Assert(_storage.Settings.VerbosePcPortTerminal, "Toggling VerbosePcPortTerminalToggle ON must update setting");
+                    VerbosePcPortTerminalToggle.IsChecked = false;
+                    Assert(!_storage.Settings.VerbosePcPortTerminal, "Toggling VerbosePcPortTerminalToggle OFF must update setting");
+                }
+                finally
+                {
+                    _loadingUi = true;
+                    VerbosePcPortTerminalToggle!.IsChecked = savedVerboseTerminal;
+                    _loadingUi = false;
+                    _storage.Settings.VerbosePcPortTerminal = savedVerboseTerminal;
+                    _storage.SaveSettings(_storage.Settings);
+                }
+                Console.WriteLine("[self-test] Verbose PC Port Terminal setting & Developer Mode toggle (OK)");
+
+                // 25. SteamOS shutdown & orphaned Proton process termination guards
+                byte[] sampleEnv = System.Text.Encoding.UTF8.GetBytes("PATH=/usr/bin\0GOLEM_LAUNCH_TOKEN=abc123def\0HOME=/home/deck\0");
+                Assert(GameLauncherService.ContainsLaunchTokenInProcEnviron(sampleEnv, "abc123def"),
+                    "ContainsLaunchTokenInProcEnviron must match exact token");
+                Assert(!GameLauncherService.ContainsLaunchTokenInProcEnviron(sampleEnv, "xyz999"),
+                    "ContainsLaunchTokenInProcEnviron must reject non-matching token");
+                Assert(!GameLauncherService.ContainsLaunchTokenInProcEnviron(sampleEnv, "abc123"),
+                    "ContainsLaunchTokenInProcEnviron must reject partial prefix token");
+                Assert(!GameLauncherService.ContainsLaunchTokenInProcEnviron(ReadOnlySpan<byte>.Empty, "abc123def"),
+                    "ContainsLaunchTokenInProcEnviron must reject empty environ");
+                Assert(!GameLauncherService.ContainsLaunchTokenInProcEnviron(sampleEnv, ""),
+                    "ContainsLaunchTokenInProcEnviron must reject empty token");
+
+                Assert(!GameLauncherService.ShouldRetrySilentEarlyFailure(
+                        isCancellationRequested: false,
+                        isHostTerminating: true,
+                        exitCode: 143,
+                        elapsed: TimeSpan.FromSeconds(2),
+                        hasMeaningfulOutput: false),
+                    "ShouldRetrySilentEarlyFailure must never retry during host termination");
+                Assert(GameLauncherService.ShouldRetrySilentEarlyFailure(
+                        isCancellationRequested: false,
+                        isHostTerminating: false,
+                        exitCode: 1,
+                        elapsed: TimeSpan.FromSeconds(2),
+                        hasMeaningfulOutput: false),
+                    "ShouldRetrySilentEarlyFailure must allow retry for normal early silent failure");
+
+                Assert(!GameLauncherService.ShouldResumeGamepadAfterLaunch(true, "sigterm"),
+                    "Gamepad must not resume during sigterm shutdown");
+                Assert(!GameLauncherService.ShouldResumeGamepadAfterLaunch(true, "window_closed"),
+                    "Gamepad must not resume during window_closed shutdown");
+                Assert(GameLauncherService.ShouldResumeGamepadAfterLaunch(true, "user_cancel"),
+                    "Gamepad must resume after user_cancel");
+                Assert(GameLauncherService.ShouldResumeGamepadAfterLaunch(false, null),
+                    "Gamepad must resume after normal game exit");
+
+                int sigFlag = 0;
+                Assert(!Program.ShouldImmediateExitOnSignal(ref sigFlag),
+                    "First termination signal must enter graceful shutdown path");
+                Assert(Program.ShouldImmediateExitOnSignal(ref sigFlag),
+                    "Second termination signal must trigger immediate exit");
+
+                bool savedShuttingDown = _shuttingDown;
+                try
+                {
+                    _shuttingDown = true;
+                    UpdateGamepadFocusRingPosition();
+                    Assert(!GamepadFocusRing.IsVisible,
+                        "UpdateGamepadFocusRingPosition must keep focus ring hidden during shutdown");
+                }
+                finally
+                {
+                    _shuttingDown = savedShuttingDown;
+                }
+                Console.WriteLine("[self-test] SteamOS shutdown & orphaned Proton process termination guards (OK)");
+
+                // 26. Stable vs Beta Play Channels (zero extra per-repo API calls via GitHub topics)
+                Assert(string.Equals(new PlaySettings().ReleaseChannel, GitHubCatalogService.ChannelStable, StringComparison.Ordinal),
+                    "PlaySettings.ReleaseChannel must default to stable");
+                const string channelSampleJson = "["
+                    + "{\"name\":\"N64-fin-game\",\"full_name\":\"Golem-and-Kiln/N64-fin-game\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"topics\":[\"golem-finished\"],\"description\":\"Finished\"},"
+                    + "{\"name\":\"N64-play-game\",\"full_name\":\"Golem-and-Kiln/N64-play-game\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"topics\":[\"golem-playable\"],\"description\":\"Playable\"},"
+                    + "{\"name\":\"N64-wip-game\",\"full_name\":\"Golem-and-Kiln/N64-wip-game\",\"owner\":{\"login\":\"Golem-and-Kiln\"},\"private\":false,\"archived\":false,\"topics\":[],\"description\":\"WIP\"}"
+                    + "]";
+                List<CatalogGameItem> chParsed = GitHubCatalogService.ParseOrgReposJson(channelSampleJson);
+                Assert(chParsed.Count == 3, $"Expected 3 parsed channel sample repos, got {chParsed.Count}");
+                CatalogGameItem chFin = chParsed.First(i => i.GitHubRepoFullName!.EndsWith("N64-fin-game", StringComparison.OrdinalIgnoreCase));
+                CatalogGameItem chPlay = chParsed.First(i => i.GitHubRepoFullName!.EndsWith("N64-play-game", StringComparison.OrdinalIgnoreCase));
+                CatalogGameItem chWip = chParsed.First(i => i.GitHubRepoFullName!.EndsWith("N64-wip-game", StringComparison.OrdinalIgnoreCase));
+                Assert(chFin.IsFinished && chFin.IsPlayable, "golem-finished topic must set IsFinished and IsPlayable");
+                Assert(!chPlay.IsFinished && chPlay.IsPlayable, "golem-playable topic must set IsPlayable only");
+                Assert(!chWip.IsFinished && !chWip.IsPlayable, "No status topic must leave IsFinished and IsPlayable false");
+
+                Assert(GitHubCatalogService.MatchesPlayChannel(chFin, "stable", developerMode: false), "Finished matches stable");
+                Assert(!GitHubCatalogService.MatchesPlayChannel(chPlay, "stable", developerMode: false), "Playable must not match stable");
+                Assert(!GitHubCatalogService.MatchesPlayChannel(chWip, "stable", developerMode: false), "WIP must not match stable");
+                Assert(GitHubCatalogService.MatchesPlayChannel(chFin, "beta", developerMode: false), "Finished matches beta");
+                Assert(GitHubCatalogService.MatchesPlayChannel(chPlay, "beta", developerMode: false), "Playable matches beta");
+                Assert(!GitHubCatalogService.MatchesPlayChannel(chWip, "beta", developerMode: false), "WIP must not match beta");
+                Assert(GitHubCatalogService.MatchesPlayChannel(chWip, "stable", developerMode: true), "Dev mode must bypass channel filter");
+                var chLanItem = new CatalogGameItem { GameId = "n64-lan-wip", SourceKind = "LAN", IsFinished = false, IsPlayable = false };
+                Assert(GitHubCatalogService.MatchesPlayChannel(chLanItem, "stable", developerMode: false), "Non-GitHub LAN item must bypass channel filter");
+
+                string savedReleaseChannel = _storage.Settings.ReleaseChannel;
+                bool savedDevForChannel = _storage.Settings.DeveloperMode;
+                List<CatalogGameItem> savedCatalogForChannel = _catalog.ToList();
+                string? savedErrForChannel = _catalogStatusError;
+                try
+                {
+                    _loadingUi = true;
+                    _storage.Settings.DeveloperMode = false;
+                    DevModeToggle.IsChecked = false;
+                    _loadingUi = false;
+                    _catalogStatusError = null;
+                    SwitchPage(PageCatalog);
+
+                    // Empty Stable state when only Playable/WIP repos exist
+                    _catalog = [chPlay, chWip];
+                    _storage.Settings.ReleaseChannel = GitHubCatalogService.ChannelStable;
+                    UpdatePlayChannelUi();
+                    RenderDownloadsCards();
+                    Assert(DownloadsEmptyState.IsVisible
+                        && Equals(DownloadsEmptyTitleText.Text, "No Finished games in Stable yet")
+                        && SwitchToBetaCatalogBtn.IsVisible,
+                        "Stable with only Playable/WIP repos must show empty state with Switch to Beta button");
+
+                    // Switching to Beta shows Playable (hides WIP)
+                    OnSelectBetaChannelClicked(this, new RoutedEventArgs());
+                    Assert(!DownloadsEmptyState.IsVisible
+                        && !SwitchToBetaCatalogBtn.IsVisible
+                        && DownloadsCardsWrap.Children.Count == 1,
+                        $"Beta must render 1 Playable card (got {DownloadsCardsWrap.Children.Count})");
+
+                    // Full list on Stable shows only Finished; Beta shows Finished + Playable
+                    _catalog = [chFin, chPlay, chWip];
+                    OnSelectStableChannelClicked(this, new RoutedEventArgs());
+                    Assert(DownloadsCardsWrap.Children.Count == 1,
+                        $"Stable must render only Finished card (got {DownloadsCardsWrap.Children.Count})");
+                    OnSelectBetaChannelClicked(this, new RoutedEventArgs());
+                    Assert(DownloadsCardsWrap.Children.Count == 2,
+                        $"Beta must render Finished + Playable cards (got {DownloadsCardsWrap.Children.Count})");
+                }
+                finally
+                {
+                    _loadingUi = true;
+                    _storage.Settings.DeveloperMode = savedDevForChannel;
+                    DevModeToggle.IsChecked = savedDevForChannel;
+                    _loadingUi = false;
+                    _storage.Settings.ReleaseChannel = savedReleaseChannel;
+                    _storage.SaveSettings(_storage.Settings);
+                    _catalog = savedCatalogForChannel;
+                    _catalogStatusError = savedErrForChannel;
+                    UpdatePlayChannelUi();
+                    RenderDownloadsCards();
+                }
+                Console.WriteLine("[self-test] Stable vs Beta Play Channels (GitHub topics + UI filtering) (OK)");
             }
             finally
             {
@@ -10866,13 +12460,34 @@ public partial class MainWindow : Window
         }
     }
 
-    private static Bitmap? TryLoadBitmap(string? path)
+    private static Bitmap? TryLoadBitmap(string? path, int maxDecodeWidth = 0)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
         try
         {
-            using var fs = File.OpenRead(path);
-            return new Bitmap(fs);
+            string fullPath = Path.GetFullPath(path);
+            DateTime writeUtc = File.GetLastWriteTimeUtc(fullPath);
+            string cacheKey = $"{fullPath}|{maxDecodeWidth}";
+
+            lock (_bitmapCacheLock)
+            {
+                if (_bitmapCache.TryGetValue(cacheKey, out var cached) && cached.LastWriteUtc == writeUtc)
+                {
+                    return cached.Bitmap;
+                }
+            }
+
+            Bitmap bmp;
+            using (var fs = File.OpenRead(fullPath))
+            {
+                bmp = maxDecodeWidth > 0 ? Bitmap.DecodeToWidth(fs, maxDecodeWidth) : new Bitmap(fs);
+            }
+
+            lock (_bitmapCacheLock)
+            {
+                _bitmapCache[cacheKey] = (writeUtc, bmp);
+            }
+            return bmp;
         }
         catch
         {

@@ -87,6 +87,25 @@
         <PathIcon Width="16" Height="16" Data="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" />
       </Button>
 
+      <!-- Top-Right Three-Dots Menu Button on Game Detail View -->
+      <Button x:Name="DetailMoreMenuBtn"
+              Classes="secondaryActionBtn"
+              Width="36"
+              Height="36"
+              Padding="0"
+              CornerRadius="8"
+              Background="#CC141824"
+              BorderBrush="#334155"
+              HorizontalAlignment="Right"
+              VerticalAlignment="Top"
+              Margin="0,14,18,0"
+              ZIndex="50"
+              IsVisible="False"
+              ToolTip.Tip="More Options"
+              Click="OnDetailMoreMenuClicked">
+        <PathIcon Width="16" Height="16" Data="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
+      </Button>
+
       <!-- VIEW 0/3: LIBRARY & CATALOG BROWSE VIEWS (Scrollable Toolbar at Top + Centered Responsive Grid) -->
       <Grid x:Name="LibraryView" IsVisible="True">
         <ScrollViewer x:Name="BrowseScrollViewer"
@@ -306,6 +325,15 @@
                             Content="Retry Catalog"
                             IsVisible="False"
                             Click="OnRefreshClicked" />
+                    <Button x:Name="SwitchToBetaCatalogBtn"
+                            Classes="primaryActionBtn"
+                            Content="Switch to Beta"
+                            MinWidth="136"
+                            Padding="22,10"
+                            FontSize="14"
+                            FontWeight="Bold"
+                            IsVisible="False"
+                            Click="OnSelectBetaChannelClicked" />
                     <Button x:Name="OpenDevModeCatalogBtn"
                             Classes="secondaryActionBtn"
                             Content="Developer Settings"
@@ -782,6 +810,38 @@
                                   OffContent="NO"
                                   VerticalAlignment="Center"
                                   IsCheckedChanged="OnAutoUpdateToggled" />
+                  </Grid>
+
+                  <Border Height="1" Background="#222634" />
+
+                  <!-- Row 1b: Play Channel (Stable vs Beta for non-Developer Mode) -->
+                  <Grid ColumnDefinitions="*,Auto" Margin="0,14">
+                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,16,0" VerticalAlignment="Center">
+                      <TextBlock Text="Play Channel"
+                                 FontSize="13.5"
+                                 FontWeight="SemiBold"
+                                 Foreground="#F4F4F5" />
+                      <TextBlock x:Name="PlayChannelStatusText"
+                                 Text="Stable includes Finished games from GitHub. Beta also lets you play in-progress Playable games."
+                                 FontSize="11.5"
+                                 Foreground="#94A3B8"
+                                 LineHeight="17"
+                                 TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                      <Button x:Name="PlayChannelStableBtn"
+                              Classes="primaryPillBtn"
+                              MinHeight="32"
+                              Padding="14,5"
+                              Content="Stable"
+                              Click="OnSelectStableChannelClicked" />
+                      <Button x:Name="PlayChannelBetaBtn"
+                              Classes="secondaryPillBtn"
+                              MinHeight="32"
+                              Padding="14,5"
+                              Content="Beta"
+                              Click="OnSelectBetaChannelClicked" />
+                    </StackPanel>
                   </Grid>
 
                   <Border Height="1" Background="#222634" />
@@ -1325,6 +1385,28 @@
                         </StackPanel>
                       </Grid>
                     </StackPanel>
+
+                    <Border Height="1" Background="#222634" Margin="0,12,0,12" />
+
+                    <Grid ColumnDefinitions="*,Auto">
+                      <StackPanel Grid.Column="0" Spacing="3" Margin="0,0,14,0">
+                        <TextBlock Text="Verbose PC Port Terminal"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="#F4F4F5" />
+                        <TextBlock Text="Show a live terminal console window with stdout/stderr when launching PC ports (off by default)."
+                                   FontSize="11.5"
+                                   Foreground="#94A3B8"
+                                   LineHeight="17"
+                                   TextWrapping="Wrap" />
+                      </StackPanel>
+                      <ToggleSwitch x:Name="VerbosePcPortTerminalToggle"
+                                    Grid.Column="1"
+                                    OnContent="ON"
+                                    OffContent="OFF"
+                                    VerticalAlignment="Center"
+                                    IsCheckedChanged="OnVerbosePcPortTerminalToggled" />
+                    </Grid>
                   </StackPanel>
                 </StackPanel>
               </Border>
@@ -1670,6 +1752,194 @@
                     Padding="20,8"
                     Content="Enable USB Link"
                     Click="OnConfirmUsbSudoClicked" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+
+    <!-- MODAL 6: DETAIL THREE-DOTS DROPDOWN MENU -->
+    <Border x:Name="DetailMoreMenuOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Background="#33000000"
+            IsVisible="False"
+            ZIndex="98"
+            PointerPressed="OnDetailMoreMenuBackdropPressed">
+      <Border HorizontalAlignment="Right"
+              VerticalAlignment="Top"
+              Margin="0,56,18,0"
+              Width="216"
+              Background="#141824"
+              BorderBrush="#334155"
+              BorderThickness="1.5"
+              CornerRadius="10"
+              Padding="6"
+              BoxShadow="0 12 32 0 #B0000000">
+        <StackPanel Spacing="4">
+          <Button x:Name="DetailMenuVersionHistoryBtn"
+                  Classes="settingsTocBtn"
+                  Padding="10,9"
+                  Click="OnDetailVersionHistoryClicked">
+            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+              <PathIcon Width="14"
+                        Height="14"
+                        Foreground="#60A5FA"
+                        Data="M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42C8.27 19.99 10.51 21 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z" />
+              <TextBlock Text="Version History" Foreground="#F1F5F9" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+          <Border Height="1" Background="#222634" Margin="4,2" />
+          <Button x:Name="DetailMenuDeleteGameBtn"
+                  Classes="settingsTocBtn"
+                  Padding="10,9"
+                  Click="OnDetailDeleteGameClicked">
+            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+              <PathIcon Width="14"
+                        Height="14"
+                        Foreground="#F87171"
+                        Data="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
+              <TextBlock Text="Delete Game" Foreground="#FCA5A5" VerticalAlignment="Center" />
+            </StackPanel>
+          </Button>
+        </StackPanel>
+      </Border>
+    </Border>
+
+    <!-- MODAL 7: VERSION HISTORY POPUP -->
+    <Border x:Name="VersionHistoryOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Background="#B8000000"
+            IsVisible="False"
+            ZIndex="105">
+      <Border Background="#141824"
+              BorderBrush="#3B82F6"
+              BorderThickness="1.5"
+              CornerRadius="12"
+              Padding="26,22"
+              Width="560"
+              ClipToBounds="True"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Grid.Column="0" Background="#1D4ED8" CornerRadius="5" Padding="9,3" Margin="0,2,10,0" VerticalAlignment="Top">
+              <TextBlock Text="VERSION HISTORY" FontSize="10.5" FontWeight="ExtraBold" Foreground="#EFF6FF" />
+            </Border>
+            <TextBlock x:Name="VersionHistoryTitleText"
+                       Grid.Column="1"
+                       Text="Version History"
+                       FontSize="18"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       TextWrapping="Wrap" />
+          </Grid>
+          <TextBlock x:Name="VersionHistorySubtitleText"
+                     Text="Golem tracks each release installed on this device along with available catalog and GitHub release notes."
+                     FontSize="13"
+                     LineHeight="19"
+                     Foreground="#CBD5E1"
+                     TextWrapping="Wrap" />
+          <Border Background="#0E1018" BorderBrush="#262C3E" BorderThickness="1" CornerRadius="8" Padding="12" MaxHeight="300">
+            <ScrollViewer x:Name="VersionHistoryScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="VersionHistoryItemsStack" Spacing="10" />
+            </ScrollViewer>
+          </Border>
+          <Button x:Name="VersionHistoryCloseBtn"
+                  Classes="primaryActionBtn"
+                  MinWidth="120"
+                  Padding="20,8"
+                  HorizontalAlignment="Right"
+                  Content="Close"
+                  Click="OnVersionHistoryCloseClicked" />
+        </StackPanel>
+      </Border>
+    </Border>
+
+    <!-- MODAL 8: 2-STEP DELETE GAME CONFIRMATION -->
+    <Border x:Name="DeleteGameOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Background="#B8000000"
+            IsVisible="False"
+            ZIndex="106">
+      <Border x:Name="DeleteGameBox"
+              Background="#141824"
+              BorderBrush="#EF4444"
+              BorderThickness="1.5"
+              CornerRadius="12"
+              Padding="26,22"
+              Width="520"
+              ClipToBounds="True"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border x:Name="DeleteGameBadgePill" Grid.Column="0" Background="#B91C1C" CornerRadius="5" Padding="9,3" Margin="0,2,10,0" VerticalAlignment="Top">
+              <TextBlock x:Name="DeleteGameBadgeText" Text="DELETE GAME" FontSize="10.5" FontWeight="ExtraBold" Foreground="#FEF2F2" />
+            </Border>
+            <TextBlock x:Name="DeleteGameTitleText"
+                       Grid.Column="1"
+                       Text="Delete Game?"
+                       FontSize="18"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       TextWrapping="Wrap" />
+          </Grid>
+          <TextBlock x:Name="DeleteGameMessageText"
+                     Text="Are you sure you want to delete this game from Golem?"
+                     FontSize="13"
+                     LineHeight="19"
+                     Foreground="#E2E8F0"
+                     TextWrapping="Wrap" />
+          <TextBlock x:Name="DeleteGameDetailText"
+                     Text=""
+                     FontSize="12"
+                     LineHeight="18"
+                     Foreground="#94A3B8"
+                     TextWrapping="Wrap"
+                     IsVisible="False" />
+          <StackPanel x:Name="DeleteStep1ButtonsPanel"
+                      Orientation="Horizontal"
+                      Spacing="10"
+                      HorizontalAlignment="Right">
+            <Button x:Name="DeleteStep1CancelBtn"
+                    Classes="secondaryActionBtn"
+                    Padding="18,8"
+                    Content="Cancel"
+                    Click="OnDeleteGameCancelClicked" />
+            <Button x:Name="DeleteStep1ConfirmBtn"
+                    Classes="primaryActionBtn"
+                    Background="#B91C1C"
+                    BorderBrush="#EF4444"
+                    Padding="20,8"
+                    Content="Delete"
+                    Click="OnDeleteGameStep1ConfirmClicked" />
+          </StackPanel>
+          <StackPanel x:Name="DeleteStep2ButtonsPanel"
+                      Orientation="Horizontal"
+                      Spacing="10"
+                      HorizontalAlignment="Right"
+                      IsVisible="False">
+            <Button x:Name="DeleteStep2CancelBtn"
+                    Classes="secondaryActionBtn"
+                    Padding="16,8"
+                    Content="Cancel"
+                    Click="OnDeleteGameCancelClicked" />
+            <Button x:Name="DeleteStep2NoBtn"
+                    Classes="primaryActionBtn"
+                    Background="#B91C1C"
+                    BorderBrush="#EF4444"
+                    Padding="16,8"
+                    Content="No (Delete Saves)"
+                    Click="OnDeleteGameKeepSavesNoClicked" />
+            <Button x:Name="DeleteStep2YesBtn"
+                    Classes="primaryActionBtn"
+                    Background="#1D4ED8"
+                    BorderBrush="#3B82F6"
+                    Padding="16,8"
+                    Content="Yes (Keep Saves)"
+                    Click="OnDeleteGameKeepSavesYesClicked" />
           </StackPanel>
         </StackPanel>
       </Border>

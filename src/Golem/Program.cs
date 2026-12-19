@@ -26,6 +26,38 @@ public static class Program
     public static string[]? PendingLinuxExecArgs { get; set; }
     public static Action? RequestShutdownCallback { get; set; }
 
+    [DllImport("libc", EntryPoint = "_exit")]
+    private static extern void PosixImmediateExit(int status);
+
+    public static void ForceExitProcess(int exitCode)
+    {
+        ReleaseSingleInstanceLock();
+        if (OperatingSystem.IsLinux())
+        {
+            try { PosixImmediateExit(exitCode); } catch { }
+        }
+        Environment.Exit(exitCode);
+    }
+
+    public static void StartHardExitFailsafe(int delayMs, int exitCode = 0)
+    {
+        int clampedDelay = Math.Max(200, delayMs);
+        var failsafe = new Thread(() =>
+        {
+            Thread.Sleep(clampedDelay);
+            ForceExitProcess(exitCode);
+        })
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.Highest,
+            Name = "GolemHardExitFailsafe"
+        };
+        failsafe.Start();
+    }
+
+    internal static bool ShouldImmediateExitOnSignal(ref int terminationRequestedFlag)
+        => Interlocked.Exchange(ref terminationRequestedFlag, 1) != 0;
+
     private static IDisposable? _singleInstanceLock;
     private static int _terminationRequested;
     private static int _linuxRestartExecuted;
@@ -151,42 +183,42 @@ public static class Program
         {
             ExecutePendingLinuxRestartNow();
         }
+        StartHardExitFailsafe(delayMs: 1000, exitCode: exitCode);
         Environment.Exit(exitCode);
         return exitCode;
     }
 
     private static void OnTerminationSignal(PosixSignalContext ctx)
     {
-        ctx.Cancel = true;
-        if (Interlocked.Exchange(ref _terminationRequested, 1) != 0)
+        if (ShouldImmediateExitOnSignal(ref _terminationRequested))
         {
+            ForceExitProcess(0);
             return;
         }
 
+        ctx.Cancel = true;
         PendingLinuxExecPath = null;
-        GameLauncherService.TerminateActiveGameIfRunning();
+        string shutdownReason = ctx.Signal == PosixSignal.SIGINT ? "sigint" : "sigterm";
 
-        var watchdog = new Thread(() =>
+        StartHardExitFailsafe(delayMs: 1800, exitCode: 0);
+
+        var cleanupThread = new Thread(() =>
         {
-            Thread.Sleep(1200);
-            ReleaseSingleInstanceLock();
-            Environment.Exit(0);
+            try
+            {
+                GameLauncherService.TerminateActiveGameIfRunning(shutdownReason);
+                RequestShutdownCallback?.Invoke();
+            }
+            catch
+            {
+                ForceExitProcess(0);
+            }
         })
         {
             IsBackground = true,
-            Name = "GolemSigExitWatchdog"
+            Name = "GolemSigCleanup"
         };
-        watchdog.Start();
-
-        try
-        {
-            RequestShutdownCallback?.Invoke();
-        }
-        catch
-        {
-            ReleaseSingleInstanceLock();
-            Environment.Exit(0);
-        }
+        cleanupThread.Start();
     }
 
     private static void TryEnsureExecutable(string path)

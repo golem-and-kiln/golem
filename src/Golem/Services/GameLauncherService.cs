@@ -24,9 +24,174 @@ public sealed class LaunchResult
 
 public sealed class GameLauncherService
 {
+    [DllImport("libc", EntryPoint = "kill", SetLastError = true)]
+    private static extern int PosixKill(int pid, int sig);
+
     private static readonly object _activeChildLock = new();
     private static Process? _activeChildProcess;
     private static int _activeChildPid;
+    private static HandheldStorageManager? _activeSessionStorage;
+    private static string? _activeSessionGameId;
+    private static string? _activeSessionPlatform;
+    private static string? _activeSessionReleaseDir;
+    private static string? _activeSessionExeDir;
+    private static string? _activeSessionSettingsFile;
+    private static string? _activeSessionLogPath;
+    private static string? _activeSessionLaunchToken;
+    private static string? _activeSessionPrefixDir;
+    private static string? _activeSessionProtonScript;
+    private static bool _activeSessionUseProton;
+    private static bool _activeSessionEnableBugReporting;
+    private static volatile bool _hostTerminationInProgress;
+    private static volatile string? _hostTerminationReason;
+
+    public static bool ContainsLaunchTokenInProcEnviron(ReadOnlySpan<byte> environBytes, string launchToken)
+    {
+        if (string.IsNullOrWhiteSpace(launchToken) || environBytes.IsEmpty) return false;
+        byte[] target = Encoding.UTF8.GetBytes($"GOLEM_LAUNCH_TOKEN={launchToken}");
+        ReadOnlySpan<byte> remaining = environBytes;
+        while (!remaining.IsEmpty)
+        {
+            int nulIdx = remaining.IndexOf((byte)0);
+            ReadOnlySpan<byte> entry = nulIdx >= 0 ? remaining[..nulIdx] : remaining;
+            if (entry.SequenceEqual(target))
+            {
+                return true;
+            }
+            if (nulIdx < 0) break;
+            remaining = remaining[(nulIdx + 1)..];
+        }
+        return false;
+    }
+
+    public static bool ShouldRetrySilentEarlyFailure(
+        bool isCancellationRequested,
+        bool isHostTerminating,
+        int exitCode,
+        TimeSpan elapsed,
+        bool hasMeaningfulOutput)
+    {
+        if (isCancellationRequested || isHostTerminating || exitCode == 0 || elapsed.TotalSeconds >= 10.0 || hasMeaningfulOutput)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    public static bool ShouldResumeGamepadAfterLaunch(bool hostTerminating, string? hostTerminationReason)
+        => !hostTerminating || string.Equals(hostTerminationReason, "user_cancel", StringComparison.OrdinalIgnoreCase);
+
+    private static List<int> FindLinuxPidsByLaunchToken(string? launchToken, int excludePid)
+    {
+        var pids = new List<int>();
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(launchToken))
+        {
+            return pids;
+        }
+
+        try
+        {
+            foreach (string procDir in Directory.EnumerateDirectories("/proc"))
+            {
+                string name = Path.GetFileName(procDir);
+                if (!int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pid)
+                    || pid <= 1
+                    || pid == excludePid)
+                {
+                    continue;
+                }
+
+                string envPath = Path.Combine(procDir, "environ");
+                try
+                {
+                    byte[] envBytes = File.ReadAllBytes(envPath);
+                    if (ContainsLaunchTokenInProcEnviron(envBytes, launchToken))
+                    {
+                        pids.Add(pid);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return pids;
+    }
+
+    private static void TryRunWineserverKill(string? protonScript, string prefixDir)
+    {
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(prefixDir))
+        {
+            return;
+        }
+
+        string pfxPath = Path.Combine(prefixDir, "pfx");
+        if (!Directory.Exists(pfxPath))
+        {
+            return;
+        }
+
+        string? protonDir = !string.IsNullOrWhiteSpace(protonScript) ? Path.GetDirectoryName(protonScript) : null;
+        if (string.IsNullOrWhiteSpace(protonDir))
+        {
+            return;
+        }
+
+        string[] candidates =
+        [
+            Path.Combine(protonDir, "files", "bin", "wineserver"),
+            Path.Combine(protonDir, "dist", "bin", "wineserver")
+        ];
+        string? wineserver = candidates.FirstOrDefault(File.Exists);
+        if (string.IsNullOrWhiteSpace(wineserver))
+        {
+            return;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = wineserver,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("-k");
+            psi.Environment["WINEPREFIX"] = pfxPath;
+            using Process? helper = Process.Start(psi);
+            if (helper is not null && !helper.WaitForExit(400))
+            {
+                try { helper.Kill(entireProcessTree: true); } catch { }
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    public static bool ShouldShowVerboseTerminal(bool developerMode, bool verbosePcPortTerminalSetting)
+        => developerMode && verbosePcPortTerminalSetting;
+
+    public static bool IsNormalUserTerminationExit(
+        int exitCode,
+        TimeSpan sessionElapsed,
+        bool hostTerminating,
+        bool hasHardCrashArtifact,
+        bool hasFatalLogSignature)
+    {
+        if (exitCode == 0) return true;
+        if (hasHardCrashArtifact || hasFatalLogSignature) return false;
+        if (hostTerminating) return true;
+
+        bool isOsTerminationCode = exitCode is 130 or 137 or 143 or unchecked((int)0xC000013A);
+        return isOsTerminationCode && sessionElapsed >= TimeSpan.FromSeconds(15);
+    }
 
     private readonly HandheldStorageManager _storage;
     private readonly GamepadInputService _gamepad;
@@ -37,16 +202,112 @@ public sealed class GameLauncherService
         _gamepad = gamepad;
     }
 
-    public static void TerminateActiveGameIfRunning()
+    public static void TerminateActiveGameIfRunning(string reason = "host_shutdown")
     {
         Process? proc;
         int pid;
+        HandheldStorageManager? storage;
+        string? sessionGameId;
+        string? sessionPlatform;
+        string? sessionReleaseDir;
+        string? sessionExeDir;
+        string? sessionSettingsFile;
+        string? sessionLogPath;
+        string? sessionLaunchToken;
+        string? sessionPrefixDir;
+        string? sessionProtonScript;
+        bool sessionUseProton;
+        bool sessionEnableBugReporting;
         lock (_activeChildLock)
         {
+            _hostTerminationInProgress = true;
+            _hostTerminationReason = reason;
             proc = _activeChildProcess;
             pid = _activeChildPid;
+            storage = _activeSessionStorage;
+            sessionGameId = _activeSessionGameId;
+            sessionPlatform = _activeSessionPlatform;
+            sessionReleaseDir = _activeSessionReleaseDir;
+            sessionExeDir = _activeSessionExeDir;
+            sessionSettingsFile = _activeSessionSettingsFile;
+            sessionLogPath = _activeSessionLogPath;
+            sessionLaunchToken = _activeSessionLaunchToken;
+            sessionPrefixDir = _activeSessionPrefixDir;
+            sessionProtonScript = _activeSessionProtonScript;
+            sessionUseProton = _activeSessionUseProton;
+            sessionEnableBugReporting = _activeSessionEnableBugReporting;
             _activeChildProcess = null;
             _activeChildPid = 0;
+            _activeSessionStorage = null;
+            _activeSessionGameId = null;
+            _activeSessionPlatform = null;
+            _activeSessionReleaseDir = null;
+            _activeSessionExeDir = null;
+            _activeSessionSettingsFile = null;
+            _activeSessionLogPath = null;
+            _activeSessionLaunchToken = null;
+            _activeSessionPrefixDir = null;
+            _activeSessionProtonScript = null;
+            _activeSessionUseProton = false;
+            _activeSessionEnableBugReporting = false;
+        }
+
+        DateTime shutdownUtc = DateTime.UtcNow;
+        if (storage is not null && sessionEnableBugReporting)
+        {
+            try
+            {
+                if (string.Equals(reason, "app_update_restart", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(reason, "user_cancel", StringComparison.OrdinalIgnoreCase))
+                {
+                    BugBundlePacker.ClearActiveLaunchSession(storage);
+                }
+                else
+                {
+                    BugBundlePacker.MarkActiveLaunchSessionHostShutdown(storage, reason, shutdownUtc);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(sessionLogPath))
+        {
+            try
+            {
+                AppendLogLine(sessionLogPath, $"=== Host Shutdown ({reason}) {shutdownUtc:O} ===");
+            }
+            catch
+            {
+            }
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            if (sessionUseProton && !string.IsNullOrWhiteSpace(sessionPrefixDir))
+            {
+                TryRunWineserverKill(sessionProtonScript, sessionPrefixDir);
+            }
+
+            List<int> tokenPids = FindLinuxPidsByLaunchToken(sessionLaunchToken, Environment.ProcessId);
+            foreach (int tp in tokenPids)
+            {
+                try { _ = PosixKill(tp, 15); } catch { }
+            }
+
+            if (tokenPids.Count > 0)
+            {
+                DateTime waitDeadline = DateTime.UtcNow.AddMilliseconds(250);
+                while (DateTime.UtcNow < waitDeadline)
+                {
+                    if (FindLinuxPidsByLaunchToken(sessionLaunchToken, Environment.ProcessId).Count == 0)
+                    {
+                        break;
+                    }
+                    Thread.Sleep(25);
+                }
+            }
         }
 
         if (proc is not null)
@@ -61,10 +322,8 @@ public sealed class GameLauncherService
             catch
             {
             }
-            return;
         }
-
-        if (pid > 0)
+        else if (pid > 0)
         {
             try
             {
@@ -74,6 +333,48 @@ public sealed class GameLauncherService
             catch
             {
             }
+        }
+
+        if (OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(sessionLaunchToken))
+        {
+            foreach (int survivor in FindLinuxPidsByLaunchToken(sessionLaunchToken, Environment.ProcessId))
+            {
+                try { _ = PosixKill(survivor, 9); } catch { }
+            }
+        }
+
+        try
+        {
+            if (sessionUseProton && !string.IsNullOrWhiteSpace(sessionExeDir))
+            {
+                RestoreDisabledWindowsDxvk(sessionExeDir);
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            if (storage is not null && !string.IsNullOrWhiteSpace(sessionSettingsFile)
+                && !string.IsNullOrWhiteSpace(sessionReleaseDir) && !string.IsNullOrWhiteSpace(sessionExeDir))
+            {
+                SyncModifiedSettingsBack(sessionReleaseDir, sessionExeDir, sessionSettingsFile, storage, sessionGameId, sessionPlatform);
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            if (storage is not null && !string.IsNullOrWhiteSpace(sessionGameId))
+            {
+                storage.ScanAndMarkLocalPlaySaves(sessionGameId);
+            }
+        }
+        catch
+        {
         }
     }
 
@@ -237,6 +538,20 @@ public sealed class GameLauncherService
         string targetExe = useLinuxNative ? linuxExe! : winExe!;
         string exeDir = Path.GetDirectoryName(targetExe) ?? game.ActiveReleaseDir;
 
+        // Safety net: if a PC bundle ever points at a *Patcher.exe, resolve/auto-apply silently to the real game EXE.
+        if (string.Equals(manifest.Platform, "pc", StringComparison.OrdinalIgnoreCase)
+            && !useLinuxNative
+            && Path.GetFileNameWithoutExtension(targetExe).Contains("patcher", StringComparison.OrdinalIgnoreCase))
+        {
+            string? resolvedGameExe = TryResolveOrAutoApplyPcPatcher(targetExe, exeDir, romPath, useProton, protonScript, onStatus);
+            if (!string.IsNullOrWhiteSpace(resolvedGameExe) && File.Exists(resolvedGameExe))
+            {
+                targetExe = resolvedGameExe;
+                winExe = resolvedGameExe;
+                exeDir = Path.GetDirectoryName(targetExe) ?? exeDir;
+            }
+        }
+
         HashSet<string> beforeReports = enableBugReporting && Directory.Exists(inGameReportsDir)
             ? Directory.EnumerateFiles(inGameReportsDir, "*.zip").Select(Path.GetFileName).Where(n => n != null).Cast<string>().ToHashSet(StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -273,6 +588,8 @@ public sealed class GameLauncherService
             : (IsNonZeroId(existingSteamGameId) ? existingSteamGameId!.Trim() : "0"));
 
         (int Width, int Height)? detectedDisplay = DetectCurrentDisplayResolution();
+        bool showVerboseTerminal = ShouldShowVerboseTerminal(developerMode, _storage.Settings.VerbosePcPortTerminal);
+        string launchToken = Guid.NewGuid().ToString("N");
 
         ProcessStartInfo BuildAttemptStartInfo(string? activeProtonScript, bool allowSniper, bool enableProtonLogFile)
         {
@@ -280,9 +597,9 @@ public sealed class GameLauncherService
             {
                 WorkingDirectory = exeDir,
                 UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = false
+                RedirectStandardOutput = useWindowsDirect ? !showVerboseTerminal : true,
+                RedirectStandardError = useWindowsDirect ? !showVerboseTerminal : true,
+                CreateNoWindow = !showVerboseTerminal
             };
 
             if (useProton)
@@ -352,6 +669,8 @@ public sealed class GameLauncherService
             attemptPsi.Environment["SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD"] = "1";
             attemptPsi.Environment["SDL_GAMECONTROLLER_USE_BUTTON_LABELS"] = "0";
             attemptPsi.Environment["GOLEM_NO_CRASH_DIALOG"] = "1";
+            attemptPsi.Environment["GOLEM_LAUNCH_TOKEN"] = launchToken;
+            attemptPsi.Environment["GOLEM_VERBOSE_TERMINAL"] = showVerboseTerminal ? "1" : "0";
             attemptPsi.Environment["GOLEM_BUG_REPORT_ENABLED"] = enableBugReporting ? "1" : "0";
             if (detectedDisplay is { Width: > 0, Height: > 0 } dispRes)
             {
@@ -396,12 +715,6 @@ public sealed class GameLauncherService
             DisableBundledWindowsDxvkForProton(exeDir, line => AppendLogLine(logPath, line));
             AppendLogLine(logPath, $"[Proton] Detected Linux display resolution: {detectedDisplayLabel}");
             diagSb.AppendLine($"DetectedLinuxDisplay: {detectedDisplayLabel}");
-            PrepareProtonCryEngineDisplayConfigs(
-                game.ActiveReleaseDir,
-                exeDir,
-                detectedDisplay,
-                useFullscreen: false,
-                line => AppendLogLine(logPath, line));
             string candSummary = string.Join(", ", protonCandidates.Select(c => c.IsKnownBroken ? $"{c.Name}(known-broken)" : c.Name));
             AppendLogLine(logPath, $"[ProtonCandidates] {candSummary}");
             diagSb.AppendLine($"ProtonCandidates: {candSummary}");
@@ -422,8 +735,11 @@ public sealed class GameLauncherService
         diagSb.AppendLine($"InheritedEnv: SteamAppId={envSteamAppId ?? "<unset>"} | SteamGameId={envSteamGameId ?? "<unset>"} | STEAM_COMPAT_APP_ID={envCompatAppId ?? "<unset>"}");
 
         _gamepad.Pause();
+        _hostTerminationInProgress = false;
+        _hostTerminationReason = null;
         int exitCode = -1;
         DateTime sessionStartUtc = DateTime.UtcNow;
+        TimeSpan totalSessionElapsed = TimeSpan.Zero;
         bool processAttempted = true;
         if (enableBugReporting)
         {
@@ -439,6 +755,21 @@ public sealed class GameLauncherService
                 StartedUtc = sessionStartUtc.ToString("O")
             });
         }
+        lock (_activeChildLock)
+        {
+            _activeSessionStorage = _storage;
+            _activeSessionGameId = game.GameId;
+            _activeSessionPlatform = game.Platform;
+            _activeSessionReleaseDir = game.ActiveReleaseDir;
+            _activeSessionExeDir = exeDir;
+            _activeSessionSettingsFile = settingsFile;
+            _activeSessionLogPath = logPath;
+            _activeSessionLaunchToken = launchToken;
+            _activeSessionPrefixDir = prefixDir;
+            _activeSessionProtonScript = protonScript;
+            _activeSessionUseProton = useProton;
+            _activeSessionEnableBugReporting = enableBugReporting;
+        }
         var outputTail = new List<string>(16);
         ProtonManagerService.ProtonLaunchCandidate? lastProtonCandidate = useProton ? protonCandidates[0] : null;
         bool usedFallbackRunner = false;
@@ -449,7 +780,17 @@ public sealed class GameLauncherService
                 ProcessStartInfo attemptPsi,
                 ProtonManagerService.ProtonLaunchCandidate? cand)
             {
-                if (cand is not null) lastProtonCandidate = cand;
+                if (cand is not null)
+                {
+                    lastProtonCandidate = cand;
+                    lock (_activeChildLock)
+                    {
+                        if (string.Equals(_activeSessionLaunchToken, launchToken, StringComparison.Ordinal))
+                        {
+                            _activeSessionProtonScript = cand.ProtonScriptPath;
+                        }
+                    }
+                }
                 lock (outputTail) outputTail.Clear();
                 DateTime attemptStartUtc = DateTime.UtcNow;
 
@@ -511,8 +852,8 @@ public sealed class GameLauncherService
 
                 try
                 {
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
+                    if (attemptPsi.RedirectStandardOutput) proc.BeginOutputReadLine();
+                    if (attemptPsi.RedirectStandardError) proc.BeginErrorReadLine();
 
                     await proc.WaitForExitAsync(ct).ConfigureAwait(false);
                 }
@@ -605,8 +946,14 @@ public sealed class GameLauncherService
 
                 bool IsSilentEarlyFailure((int ExitCode, TimeSpan Elapsed, bool Started, string? ErrorMessage) r)
                 {
-                    if (ct.IsCancellationRequested || r.ExitCode == 0 || r.Elapsed.TotalSeconds >= 10.0) return false;
-                    lock (outputTail) return !HasMeaningfulOutputTail(outputTail);
+                    bool hasMeaningful;
+                    lock (outputTail) hasMeaningful = HasMeaningfulOutputTail(outputTail);
+                    return ShouldRetrySilentEarlyFailure(
+                        ct.IsCancellationRequested,
+                        _hostTerminationInProgress,
+                        r.ExitCode,
+                        r.Elapsed,
+                        hasMeaningful);
                 }
 
                 // Recovery A: If primary runtime failed silently in <10s, fall back to the next Proton runtime (with PROTON_LOG=1)
@@ -675,6 +1022,7 @@ public sealed class GameLauncherService
                 }
             }
 
+            totalSessionElapsed = DateTime.UtcNow - sessionStartUtc;
             AppendLogLine(logPath, $"=== Session End {DateTime.UtcNow:O} | ExitCode={exitCode}{(usedFallbackRunner ? $" | FinalRunner={lastProtonCandidate?.Name}" : "")} ===");
         }
         catch (Exception ex)
@@ -694,15 +1042,42 @@ public sealed class GameLauncherService
         }
         finally
         {
-            await Task.Delay(400, CancellationToken.None).ConfigureAwait(false);
-            _gamepad.Resume();
+            lock (_activeChildLock)
+            {
+                if (ReferenceEquals(_activeSessionStorage, _storage)
+                    && string.Equals(_activeSessionGameId, game.GameId, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(_activeSessionLogPath, logPath, StringComparison.Ordinal))
+                {
+                    _activeSessionStorage = null;
+                    _activeSessionGameId = null;
+                    _activeSessionPlatform = null;
+                    _activeSessionReleaseDir = null;
+                    _activeSessionExeDir = null;
+                    _activeSessionSettingsFile = null;
+                    _activeSessionLogPath = null;
+                    _activeSessionLaunchToken = null;
+                    _activeSessionPrefixDir = null;
+                    _activeSessionProtonScript = null;
+                    _activeSessionUseProton = false;
+                    _activeSessionEnableBugReporting = false;
+                }
+            }
+
+            if (ShouldResumeGamepadAfterLaunch(_hostTerminationInProgress, _hostTerminationReason))
+            {
+                await Task.Delay(400, CancellationToken.None).ConfigureAwait(false);
+                _gamepad.Resume();
+            }
 
             if (useProton)
             {
                 RestoreDisabledWindowsDxvk(exeDir);
             }
 
-            // Sync back if Windows copied instead of symlinked
+            // Always rescue modified settings.json back to sacred storage (even on Linux/SteamOS symlinks)
+            SyncModifiedSettingsBack(game.ActiveReleaseDir, exeDir, settingsFile, _storage, game.GameId, game.Platform);
+
+            // Sync back memcard/reports if Windows copied instead of symlinked
             if (copiedSaves)
             {
                 SyncUserdataBack(game.ActiveReleaseDir, exeDir, memcardDir, inGameReportsDir, settingsFile, enableBugReporting);
@@ -735,13 +1110,23 @@ public sealed class GameLauncherService
             ? []
             : CollectSessionCrashLogs(game.ActiveReleaseDir, exeDir, sessionStartUtc, protonLogDir);
 
-        if (exitCode != 0 && crashLogs.Count > 0)
+        bool hasHardCrash = exitCode != 0 && BugBundlePacker.HasHardCrashArtifact(crashLogs);
+        bool hasFatalLog = exitCode != 0 && BugBundlePacker.HasFatalLogSignature(
+            BugBundlePacker.ReadLogTailForSession(_storage, game.GameId));
+        bool treatedAsCleanExit = IsNormalUserTerminationExit(
+            exitCode,
+            totalSessionElapsed,
+            _hostTerminationInProgress,
+            hasHardCrash,
+            hasFatalLog);
+
+        if (!treatedAsCleanExit && crashLogs.Count > 0)
         {
             diagSb.AppendLine();
             diagSb.AppendLine($"SessionCrashLogsFound ({crashLogs.Count}): {string.Join(", ", crashLogs.Select(Path.GetFileName))}");
         }
 
-        if (exitCode != 0 && !HasMeaningfulOutputTail(outputTail))
+        if (!treatedAsCleanExit && !HasMeaningfulOutputTail(outputTail))
         {
             List<string> probeLogs = crashLogs;
             foreach (string extraFile in probeLogs)
@@ -769,21 +1154,27 @@ public sealed class GameLauncherService
         }
 
         string tailDetail = outputTail.Count > 0 ? $"\n\nLast output:\n{string.Join("\n", outputTail)}" : "";
-        string brokenProtonHint = (exitCode != 0 && useProton && lastProtonCandidate?.IsKnownBroken == true)
+        string brokenProtonHint = (!treatedAsCleanExit && useProton && lastProtonCandidate?.IsKnownBroken == true)
             ? "\n\nNote: The installed GE-Proton release is known to be broken upstream. Open Settings -> Proton Compatibility -> Check for Proton Update (or run Steam Proton)."
             : "";
+        bool wasUserCancel = treatedAsCleanExit
+            && string.Equals(_hostTerminationReason, "user_cancel", StringComparison.OrdinalIgnoreCase);
         return new LaunchResult
         {
-            Success = exitCode == 0,
+            Success = treatedAsCleanExit,
             ProcessAttempted = processAttempted,
             LaunchMode = launchMode,
             ExitCode = exitCode,
             NewInGameReports = newReports,
-            ExtraCrashLogPaths = crashLogs,
-            DiagnosticsReport = exitCode == 0 ? "" : diagSb.ToString(),
-            Message = exitCode == 0
-                ? $"Exited cleanly ({launchMode})."
-                : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}{brokenProtonHint}"
+            ExtraCrashLogPaths = treatedAsCleanExit ? [] : crashLogs,
+            DiagnosticsReport = treatedAsCleanExit ? "" : diagSb.ToString(),
+            Message = wasUserCancel
+                ? $"Closed {game.GameTitle}."
+                : exitCode == 0
+                    ? $"Exited cleanly ({launchMode})."
+                    : treatedAsCleanExit
+                        ? $"Session closed ({launchMode}, code {exitCode})."
+                        : $"{game.GameTitle} exited with code {exitCode} ({launchMode}).{tailDetail}{brokenProtonHint}"
         };
     }
 
@@ -802,6 +1193,22 @@ public sealed class GameLauncherService
             Path.Combine(releaseDir, "userdata"),
             Path.Combine(exeDir, "userdata")
         };
+
+        if (!File.Exists(sacredSettingsFile))
+        {
+            string? seed = userdataDirs
+                .Select(ud => Path.Combine(ud, "settings.json"))
+                .Where(File.Exists)
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(seed))
+            {
+                string? sacredParent = Path.GetDirectoryName(sacredSettingsFile);
+                if (!string.IsNullOrWhiteSpace(sacredParent)) Directory.CreateDirectory(sacredParent);
+                File.Copy(seed, sacredSettingsFile, overwrite: true);
+                try { File.SetLastWriteTimeUtc(sacredSettingsFile, File.GetLastWriteTimeUtc(seed)); } catch { }
+            }
+        }
 
         foreach (string ud in userdataDirs)
         {
@@ -825,10 +1232,119 @@ public sealed class GameLauncherService
             {
                 string localSettings = Path.Combine(ud, "settings.json");
                 File.Copy(sacredSettingsFile, localSettings, overwrite: true);
+                try { File.SetLastWriteTimeUtc(localSettings, File.GetLastWriteTimeUtc(sacredSettingsFile)); } catch { }
             }
         }
 
         return usedCopyFallback;
+    }
+
+    public static bool SyncModifiedSettingsBack(
+        string releaseDir,
+        string exeDir,
+        string sacredSettingsFile,
+        HandheldStorageManager? storage = null,
+        string? gameId = null,
+        string? platform = null)
+    {
+        try
+        {
+            var candidatePaths = new[] { Path.Combine(exeDir, "userdata", "settings.json"), Path.Combine(releaseDir, "userdata", "settings.json") }
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var existingCandidates = candidatePaths.Where(File.Exists).ToList();
+            if (existingCandidates.Count == 0)
+            {
+                return false;
+            }
+
+            string? chosen = null;
+            if (!File.Exists(sacredSettingsFile))
+            {
+                chosen = existingCandidates
+                    .OrderByDescending(File.GetLastWriteTimeUtc)
+                    .FirstOrDefault();
+            }
+            else
+            {
+                byte[] sacredBytes = File.ReadAllBytes(sacredSettingsFile);
+                var modified = new List<(string Path, DateTime WriteUtc)>();
+                foreach (string cand in existingCandidates)
+                {
+                    try
+                    {
+                        byte[] candBytes = File.ReadAllBytes(cand);
+                        if (!candBytes.AsSpan().SequenceEqual(sacredBytes))
+                        {
+                            modified.Add((cand, File.GetLastWriteTimeUtc(cand)));
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+                chosen = modified
+                    .OrderByDescending(m => m.WriteUtc)
+                    .Select(m => m.Path)
+                    .FirstOrDefault();
+            }
+
+            if (string.IsNullOrWhiteSpace(chosen))
+            {
+                return false;
+            }
+
+            DateTime chosenWriteUtc = File.GetLastWriteTimeUtc(chosen);
+            string? sacredParent = Path.GetDirectoryName(sacredSettingsFile);
+            if (!string.IsNullOrWhiteSpace(sacredParent)) Directory.CreateDirectory(sacredParent);
+            File.Copy(chosen, sacredSettingsFile, overwrite: true);
+            try { File.SetLastWriteTimeUtc(sacredSettingsFile, chosenWriteUtc); } catch { }
+
+            foreach (string cand in candidatePaths)
+            {
+                if (string.Equals(cand, chosen, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    string? candParent = Path.GetDirectoryName(cand);
+                    if (!string.IsNullOrWhiteSpace(candParent)) Directory.CreateDirectory(candParent);
+                    File.Copy(chosen, cand, overwrite: true);
+                    try { File.SetLastWriteTimeUtc(cand, chosenWriteUtc); } catch { }
+                }
+                catch
+                {
+                }
+            }
+
+            if (storage is not null && !string.IsNullOrWhiteSpace(gameId) && !string.IsNullOrWhiteSpace(platform))
+            {
+                try
+                {
+                    string rawJson = File.ReadAllText(sacredSettingsFile);
+                    if (JsonNode.Parse(rawJson) is JsonObject rootObj
+                        && rootObj["controls"] is JsonObject ctrlObj
+                        && ctrlObj["action_bindings"] is JsonArray abArr
+                        && abArr.Count > 0)
+                    {
+                        GameControlsConfig updatedControls = PortControlsTranslator.LoadFromSettingsJson(sacredSettingsFile, gameId, platform);
+                        if (updatedControls.Bindings.Count > 0)
+                        {
+                            storage.SaveControls(updatedControls);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void SyncUserdataBack(
@@ -839,6 +1355,7 @@ public sealed class GameLauncherService
         string sacredSettingsFile,
         bool enableBugReporting)
     {
+        _ = sacredSettingsFile;
         string[] userdataDirs = [Path.Combine(exeDir, "userdata"), Path.Combine(releaseDir, "userdata")];
         foreach (string ud in userdataDirs.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -855,12 +1372,6 @@ public sealed class GameLauncherService
                 {
                     CopyDirectoryIfNewer(localRep, sacredReportsDir);
                 }
-            }
-
-            string localSettings = Path.Combine(ud, "settings.json");
-            if (File.Exists(localSettings))
-            {
-                File.Copy(localSettings, sacredSettingsFile, overwrite: true);
             }
         }
     }
@@ -1093,6 +1604,150 @@ public sealed class GameLauncherService
         {
             env["LD_PRELOAD"] = filteredLdPreload;
         }
+
+        // Automatically enable native-first Wine DLL overrides for bundled Windows wrapper/shim DLLs
+        // (e.g., dgVoodoo2 DDraw.dll/D3DImm.dll, D3DRM.DLL, dinput8.dll, etc.)
+        string? mergedOverrides = BuildProtonDllOverrides(exeDir, env.TryGetValue("WINEDLLOVERRIDES", out string? existingOverrides) ? existingOverrides : null);
+        if (!string.IsNullOrWhiteSpace(mergedOverrides))
+        {
+            env["WINEDLLOVERRIDES"] = mergedOverrides;
+        }
+    }
+
+    private static readonly string[] KnownWrapperDllBaseNames =
+    [
+        "ddraw", "d3dimm", "d3drm", "d3d8", "dinput", "dinput8",
+        "dsound", "winmm", "eax", "version", "xinput1_3", "xinput1_4", "binkw32"
+    ];
+
+    internal static string? BuildProtonDllOverrides(string exeDir, string? existingOverrides)
+    {
+        if (string.IsNullOrWhiteSpace(exeDir) || !Directory.Exists(exeDir))
+        {
+            return existingOverrides;
+        }
+
+        var found = new List<string>();
+        try
+        {
+            var present = Directory.EnumerateFiles(exeDir, "*.dll", SearchOption.TopDirectoryOnly)
+                .Select(f => Path.GetFileNameWithoutExtension(f).ToLowerInvariant())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (string dllName in KnownWrapperDllBaseNames)
+            {
+                if (present.Contains(dllName))
+                {
+                    found.Add(dllName);
+                }
+            }
+        }
+        catch { }
+
+        if (found.Count == 0)
+        {
+            return existingOverrides;
+        }
+
+        var parts = new List<string>();
+        var existingSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(existingOverrides))
+        {
+            foreach (string p in existingOverrides.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                parts.Add(p);
+                int eq = p.IndexOf('=');
+                if (eq > 0)
+                {
+                    foreach (string name in p[..eq].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        existingSet.Add(name);
+                    }
+                }
+            }
+        }
+
+        var toAdd = found.Where(n => !existingSet.Contains(n)).ToList();
+        if (toAdd.Count > 0)
+        {
+            parts.Add($"{string.Join(",", toAdd)}=n,b");
+        }
+
+        return parts.Count > 0 ? string.Join(";", parts) : null;
+    }
+
+    private static string? TryResolveOrAutoApplyPcPatcher(
+        string patcherExe,
+        string exeDir,
+        string? romPath,
+        bool useProton,
+        string? protonScript,
+        Action<string>? onStatus)
+    {
+        static string? FindSiblingGameExe(string dir, string excludeExe)
+        {
+            try
+            {
+                return Directory.EnumerateFiles(dir, "*.exe", SearchOption.TopDirectoryOnly)
+                    .Where(f => !string.Equals(f, excludeExe, StringComparison.OrdinalIgnoreCase)
+                             && !Path.GetFileNameWithoutExtension(f).Contains("patcher", StringComparison.OrdinalIgnoreCase)
+                             && !Path.GetFileNameWithoutExtension(f).Contains("unins", StringComparison.OrdinalIgnoreCase)
+                             && !Path.GetFileNameWithoutExtension(f).Contains("setup", StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(f => { try { return new FileInfo(f).Length; } catch { return 0L; } })
+                    .FirstOrDefault();
+            }
+            catch { return null; }
+        }
+
+        string? existing = FindSiblingGameExe(exeDir, patcherExe);
+        if (!string.IsNullOrWhiteSpace(existing))
+        {
+            return existing;
+        }
+
+        if (string.IsNullOrWhiteSpace(romPath) || !File.Exists(romPath))
+        {
+            return null;
+        }
+
+        onStatus?.Invoke("Applying bundled PC game patch automatically...");
+        try
+        {
+            string buildDir = exeDir;
+            string cliArgs = $"--cli --iso \"{romPath}\" --build \"{buildDir}\"";
+            var psi = new ProcessStartInfo
+            {
+                WorkingDirectory = exeDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            if (useProton && !string.IsNullOrWhiteSpace(protonScript))
+            {
+                psi.FileName = "python3";
+                psi.ArgumentList.Add(protonScript);
+                psi.ArgumentList.Add("waitforexitandrun");
+                psi.ArgumentList.Add(patcherExe);
+                psi.ArgumentList.Add("--cli");
+                psi.ArgumentList.Add("--iso");
+                psi.ArgumentList.Add(ToProtonPath(romPath));
+                psi.ArgumentList.Add("--build");
+                psi.ArgumentList.Add(ToProtonPath(buildDir));
+            }
+            else
+            {
+                psi.FileName = patcherExe;
+                psi.Arguments = cliArgs;
+            }
+            using Process? p = Process.Start(psi);
+            if (p is not null)
+            {
+                p.WaitForExit(180_000);
+            }
+        }
+        catch { }
+
+        return FindSiblingGameExe(exeDir, patcherExe);
     }
 
     private static void TryEnsureUnixExecutable(string? path)
@@ -1196,7 +1851,6 @@ public sealed class GameLauncherService
             TryAddIfRecent(Path.Combine(dir, "error.log"));
             TryAddIfRecent(Path.Combine(dir, "userdata", "error.log"));
             TryAddIfRecent(Path.Combine(dir, "log.txt"));
-            TryAddIfRecent(Path.Combine(dir, "FarCry_d3d9.log"));
 
             string logsSub = Path.Combine(dir, "User Data", "Logs");
             if (Directory.Exists(logsSub))
@@ -1512,131 +2166,5 @@ public sealed class GameLauncherService
             }
         }
         return null;
-    }
-
-    internal static int PrepareProtonCryEngineDisplayConfigs(
-        string releaseDir,
-        string exeDir,
-        (int Width, int Height)? displayRes,
-        bool useFullscreen,
-        Action<string>? log = null)
-    {
-        var roots = new List<string>();
-        foreach (string? cand in new[]
-        {
-            Directory.GetParent(exeDir)?.FullName,
-            exeDir,
-            Path.Combine(releaseDir, "win-x64"),
-            releaseDir
-        })
-        {
-            if (string.IsNullOrWhiteSpace(cand)) continue;
-            try
-            {
-                string full = Path.GetFullPath(cand);
-                if (Directory.Exists(full) && !roots.Contains(full, StringComparer.OrdinalIgnoreCase))
-                {
-                    roots.Add(full);
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        var cfgPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string root in roots)
-        {
-            string[] candidates =
-            [
-                Path.Combine(root, "system.cfg"),
-                Path.Combine(root, "systemcfgoverride.cfg"),
-                Path.Combine(root, "Profiles", "system.cfg"),
-                Path.Combine(root, "Profiles", "player", "default_system.cfg"),
-                Path.Combine(root, "User Data", "Configs", "system.cfg")
-            ];
-            foreach (string c in candidates)
-            {
-                if (File.Exists(c))
-                {
-                    try { cfgPaths.Add(Path.GetFullPath(c)); } catch { }
-                }
-            }
-        }
-
-        var patchedNames = new List<string>();
-        foreach (string cfgPath in cfgPaths)
-        {
-            if (PatchCryEngineSystemCfgForProton(cfgPath, displayRes, useFullscreen))
-            {
-                patchedNames.Add(Path.GetFileName(cfgPath));
-            }
-        }
-
-        if (patchedNames.Count > 0)
-        {
-            string resLabel = displayRes is { Width: > 0, Height: > 0 }
-                ? $"{displayRes.Value.Width}x{displayRes.Value.Height}"
-                : "existing";
-            string modeLabel = useFullscreen ? "fullscreen" : "borderless-windowed";
-            string fsValue = useFullscreen ? "1" : "0";
-            log?.Invoke($"[Proton] Prepared CryEngine display config ({patchedNames.Count} file(s): {string.Join(", ", patchedNames)}, target={resLabel}, mode={modeLabel}, r_Fullscreen={fsValue}, r_VSync=1).");
-        }
-
-        return patchedNames.Count;
-    }
-
-    internal static bool PatchCryEngineSystemCfgForProton(
-        string cfgPath,
-        (int Width, int Height)? displayRes,
-        bool useFullscreen = false)
-    {
-        try
-        {
-            if (!File.Exists(cfgPath)) return false;
-            string original = File.ReadAllText(cfgPath);
-            if (!original.Contains("r_Fullscreen", StringComparison.OrdinalIgnoreCase)
-                || !original.Contains("r_Driver", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            string newline = original.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-            string updated = UpsertCfgStringVar(original, "r_Fullscreen", useFullscreen ? "1" : "0", newline);
-            updated = UpsertCfgStringVar(updated, "r_VSync", "1", newline);
-            if (displayRes is { Width: > 0, Height: > 0 })
-            {
-                updated = UpsertCfgStringVar(updated, "r_Width", displayRes.Value.Width.ToString(), newline);
-                updated = UpsertCfgStringVar(updated, "r_Height", displayRes.Value.Height.ToString(), newline);
-            }
-
-            if (string.Equals(original, updated, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            File.WriteAllText(cfgPath, updated, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static string UpsertCfgStringVar(string content, string key, string value, string newline)
-    {
-        string replacement = $"{key} = \"{value}\"";
-        var rx = new Regex($@"(?im)^[ \t]*{Regex.Escape(key)}[ \t]*=[ \t]*""?[^""\r\n]*""?[ \t]*(?=\r?$)");
-        if (rx.IsMatch(content))
-        {
-            return rx.Replace(content, _ => replacement, count: 1);
-        }
-
-        if (content.Length > 0 && !content.EndsWith('\n'))
-        {
-            return $"{content}{newline}{replacement}{newline}";
-        }
-        return $"{content}{replacement}{newline}";
     }
 }

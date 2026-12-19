@@ -50,7 +50,7 @@ $ManifestPath = Join-Path $ExportsDir "golem-manifest.json"
 $BridgeManifestPath = Join-Path $ExportsDir "golem-play-manifest.json"
 $CurlInstallerPath = Join-Path $ExportsDir "install-steamdeck.sh"
 
-foreach ($candRoot in @("R:\.application\Antigravity\Data\.dotnet", "R:\.application\Antigravity\Data\AppData\Local\Microsoft\dotnet")) {
+foreach ($candRoot in @("R:\applications\Antigravity\Data\.dotnet", "R:\.application\Antigravity\Data\.dotnet", "R:\.application\Antigravity\Data\AppData\Local\Microsoft\dotnet")) {
     if (Test-Path -LiteralPath (Join-Path $candRoot "dotnet.exe")) {
         $env:DOTNET_ROOT = $candRoot
         break
