@@ -4785,6 +4785,7 @@ public partial class MainWindow : Window
         DeleteGameResult result = _storage.DeleteGame(target.GameId, keepSaves);
         if (!result.Success)
         {
+            RefreshLibrary();
             ShowUpdateCompletePopup("Delete Failed", result.Error ?? $"Could not delete {displayTitle}.");
             return;
         }
@@ -12121,6 +12122,47 @@ public partial class MainWindow : Window
                     SwitchPage(PageLibrary);
                 }
                 Console.WriteLine("[self-test] Three-dots menu, Version History popup, and 2-step Delete Game (Cancel / Keep Saves / Delete Saves) (OK)");
+
+                // Symlink-safe DeleteGame regression check (Proton dosdevices/z: -> /)
+                string symTestId = $"selftest-symlink-del-{Guid.NewGuid():N}";
+                string extSentinelDir = Path.Combine(Path.GetTempPath(), $"golem_ext_sentinel_{Guid.NewGuid():N}");
+                string extSentinelFile = Path.Combine(extSentinelDir, "sentinel.txt");
+                try
+                {
+                    Directory.CreateDirectory(extSentinelDir);
+                    File.WriteAllText(extSentinelFile, "do-not-touch");
+                    string symRelDir = Path.Combine(_storage.ReleasesDir, symTestId);
+                    string symPfxDos = Path.Combine(_storage.ProtonPrefixDir, symTestId, "pfx", "dosdevices");
+                    Directory.CreateDirectory(symRelDir);
+                    File.WriteAllText(Path.Combine(symRelDir, "manifest.json"), "{}");
+                    Directory.CreateDirectory(symPfxDos);
+                    string roFile = Path.Combine(symPfxDos, "readonly_marker.txt");
+                    File.WriteAllText(roFile, "ro");
+                    try { File.SetAttributes(roFile, File.GetAttributes(roFile) | FileAttributes.ReadOnly); } catch { }
+
+                    string zLink = Path.Combine(symPfxDos, OperatingSystem.IsWindows() ? "z_drive_link" : "z:");
+                    try
+                    {
+                        Directory.CreateSymbolicLink(zLink, extSentinelDir);
+                    }
+                    catch
+                    {
+                        // Windows without Developer Mode symlink privilege skips creating the link, still tests read-only cleanup.
+                    }
+
+                    DeleteGameResult symDel = _storage.DeleteGame(symTestId, keepSaves: false);
+                    Assert(symDel.Success, $"DeleteGame with Proton prefix/symlink must succeed (got: {symDel.Error})");
+                    Assert(!Directory.Exists(symRelDir), "DeleteGame must remove release directory");
+                    Assert(!Directory.Exists(Path.Combine(_storage.ProtonPrefixDir, symTestId)), "DeleteGame must remove proton prefix directory");
+                    Assert(File.Exists(extSentinelFile), "DeleteGame must NEVER follow or delete files through Proton symlinks");
+                }
+                finally
+                {
+                    try { File.SetAttributes(extSentinelFile, FileAttributes.Normal); } catch { }
+                    try { if (Directory.Exists(extSentinelDir)) Directory.Delete(extSentinelDir, recursive: true); } catch { }
+                    try { _storage.DeleteGame(symTestId, keepSaves: false); } catch { }
+                }
+                Console.WriteLine("[self-test] Symlink-safe DeleteGame (Proton dosdevices/z: & read-only guard) (OK)");
 
                 // 21. Startup gamepad stale-event guard & false auto-launch failure report suppression
                 Assert(!IsGamepadActionStale(1000, 1100), "Fresh gamepad action (100ms old) must not be dropped");
