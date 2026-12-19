@@ -22,7 +22,14 @@ Instead of ripping copyrighted retail box art into GitHub repos, every game repo
 
 ---
 
-## 2. Release & Verification Workflow
+## 2. README "Author's Note" & Mod Spice Scale (1–5)
+
+- Finished/authored game repos replace `> [!IMPORTANT]` with a custom GitHub-purple (`#8957E5`) `.github/badges/authors-note.svg` header, a tight voice-faithful bulleted note blending casual intent with technical port changes, and a `.github/badges/spice-scale.svg` **Mod Spice Scale (`1` = Mostly QoL → `5` = Total Conversion)**.
+- The Spice Scale uses a gently upward-arched green→red 5-notch track flanked by cartoony spicy peppers (green jalapeño left, flaming red chili right) with a unique **Miniatures Art Style** character head or iconic item medallion on the active notch — generated via `..\Kiln\tools\generate_spice_scale.py` (see full rules in [`../AGENTS.md`](../AGENTS.md)).
+
+---
+
+## 3. Release & Verification Workflow
 
 - Bump `<GolemPlayVersion>` in `src/Golem/Golem.csproj` before each release.
 - Build & run self-test:
