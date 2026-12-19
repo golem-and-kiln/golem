@@ -18,7 +18,7 @@ Instead of ripping copyrighted retail box art into GitHub repos, every game repo
   - `BoxArtScraperService.TryFetchCoverAsync` always fetches `explicitCoverUrl` first (`SourceLabel = "Catalog Manifest"`) before SteamGridDB / IGDB / Libretro / Wikipedia.
   - `HandheldStorageManager.SaveArtwork(..., sourceUrl: ...)` persists the source URL in `{kind}_source.txt` (never `{kind}.*`, so `GetArtworkPath` only returns image files).
   - `AutoScrapeMissingCatalogCoversAsync` automatically re-fetches and overwrites any stale cached cover whenever `item.Metadata.CoverUrl` is present and differs from `GetArtworkSourceUrl(gameId, "cover")`.
-- **README header:** Replace the game's `<h1>` title text with `<p><img src=".github/cover.jpg" alt="<Title>" width="280" /></p>`, keep the 2×2 progress/status badges underneath, and link with **`Play it on Golem`**.
+- **README header:** Once `.github/cover.jpg` exists, use a centered 2-column `<table>` with `<img src=".github/cover.jpg" alt="<Title>" width="240" />` on the left and the 2×2 progress/status badges, `Vibe coded by SheeshFr`, Golem logo, and **`Play it on Golem`** on the right.
 
 ---
 
