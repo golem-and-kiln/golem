@@ -22,10 +22,10 @@ Instead of ripping copyrighted retail box art into GitHub repos, every game repo
 
 ---
 
-## 2. README "Author's Note" & Mod Spice Scale (1–5)
+## 2. README Mod Spice Scale (`scale head`) & Author Quote Block
 
-- Finished/authored game repos replace `> [!IMPORTANT]` with a custom GitHub-purple (`#8957E5`) `.github/badges/authors-note.svg` header, a tight voice-faithful bulleted note blending casual intent with technical port changes, and a `.github/badges/spice-scale.svg` **Mod Spice Scale (`1` = Mostly QoL → `5` = Total Conversion)**.
-- The Spice Scale uses a gently upward-arched green→red 5-notch track flanked by cartoony spicy peppers (green jalapeño left, flaming red chili right) with a unique **Miniatures Art Style** character head or iconic item medallion on the active notch — generated via `..\Kiln\tools\generate_spice_scale.py` (see full rules in [`../AGENTS.md`](../AGENTS.md)).
+- Finished/authored game repos replace `> [!IMPORTANT]` with `.github/badges/spice-scale.svg` up top and a Markdown quote block (`>`) directly underneath (no `Author's Note` badge/header). Every author quote block ends with `> -[SheeshFr](https://github.com/sheeshfr)`.
+- The Spice Scale shows only the centered rating header (`Mostly QoL`, `Light Mods`, `Moderate Mods`, `Heavy Mods`, `Total Conversion` — no `"Mod Spice Scale"`, no `"X/5"`, no capsule) above a gently upward-arched green→red 5-notch track flanked by cartoony peppers, with the game's raw transparent Miniatures Art Style **`scale head`** floating directly above the active notch dot (no circle). Generated via `..\Kiln\tools\generate_spice_scale.py --level <1..5> --head <img_path> --out .github/badges/spice-scale.svg` (see [`../AGENTS.md`](../AGENTS.md)).
 
 ---
 
