@@ -64,6 +64,81 @@ public sealed class GameLauncherService
         return false;
     }
 
+    private static bool SafeHasExited(Process proc)
+    {
+        try
+        {
+            return proc.HasExited;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return true;
+        }
+    }
+
+    public static bool IsActiveGameProcessRunning()
+    {
+        lock (_activeChildLock)
+        {
+            return _activeChildProcess is { } p && !SafeHasExited(p);
+        }
+    }
+
+    public static bool IsTargetExeInProcCmdline(string? rawCmdline, string? targetExeFileName)
+    {
+        if (string.IsNullOrWhiteSpace(rawCmdline) || string.IsNullOrWhiteSpace(targetExeFileName))
+        {
+            return false;
+        }
+
+        int nulIdx = rawCmdline.IndexOf('\0');
+        string argv0 = (nulIdx >= 0 ? rawCmdline[..nulIdx] : rawCmdline).Trim().Trim('"');
+        if (argv0.Length < targetExeFileName.Length)
+        {
+            return false;
+        }
+
+        if (!argv0.EndsWith(targetExeFileName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (argv0.Length == targetExeFileName.Length)
+        {
+            return true;
+        }
+
+        char prev = argv0[argv0.Length - targetExeFileName.Length - 1];
+        return prev is '/' or '\\';
+    }
+
+    private static List<int> FindLinuxPidsMatchingTargetExe(string? launchToken, string targetExeFileName, int excludePid)
+    {
+        var matches = new List<int>();
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(launchToken) || string.IsNullOrWhiteSpace(targetExeFileName))
+        {
+            return matches;
+        }
+
+        foreach (int pid in FindLinuxPidsByLaunchToken(launchToken, excludePid))
+        {
+            string cmdlinePath = Path.Combine("/proc", pid.ToString(CultureInfo.InvariantCulture), "cmdline");
+            try
+            {
+                string rawCmdline = File.ReadAllText(cmdlinePath, Encoding.UTF8);
+                if (IsTargetExeInProcCmdline(rawCmdline, targetExeFileName))
+                {
+                    matches.Add(pid);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return matches;
+    }
+
     public static bool ShouldRetrySilentEarlyFailure(
         bool isCancellationRequested,
         bool isHostTerminating,
@@ -850,15 +925,92 @@ public sealed class GameLauncherService
                     try { _activeChildPid = proc.Id; } catch { _activeChildPid = 0; }
                 }
 
+                CancellationTokenSource? watchdogCts = null;
                 try
                 {
                     if (attemptPsi.RedirectStandardOutput) proc.BeginOutputReadLine();
                     if (attemptPsi.RedirectStandardError) proc.BeginErrorReadLine();
 
+                    if (useProton && OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(winExe))
+                    {
+                        string targetExeName = Path.GetFileName(winExe);
+                        watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        CancellationToken wdCt = watchdogCts.Token;
+                        string? wdProtonScript = cand?.ProtonScriptPath;
+                        string? wdPrefixDir = prefixDir;
+                        _ = Task.Run(async () =>
+                        {
+                            bool sawTargetExe = false;
+                            int missingStreak = 0;
+                            while (!wdCt.IsCancellationRequested && !SafeHasExited(proc))
+                            {
+                                try
+                                {
+                                    await Task.Delay(1000, wdCt).ConfigureAwait(false);
+                                }
+                                catch (OperationCanceledException)
+                                {
+                                    break;
+                                }
+
+                                if (wdCt.IsCancellationRequested || SafeHasExited(proc)) break;
+
+                                if (FindLinuxPidsMatchingTargetExe(launchToken, targetExeName, Environment.ProcessId).Count > 0)
+                                {
+                                    sawTargetExe = true;
+                                    missingStreak = 0;
+                                    continue;
+                                }
+
+                                if (sawTargetExe)
+                                {
+                                    missingStreak++;
+                                    if (missingStreak >= 4 && !_hostTerminationInProgress)
+                                    {
+                                        AppendLogLine(logPath, $"[ProtonWatchdog] Target executable '{targetExeName}' exited while Proton wrapper lingered; cleaning up Wine prefix.");
+                                        if (!string.IsNullOrWhiteSpace(wdPrefixDir))
+                                        {
+                                            TryRunWineserverKill(wdProtonScript, wdPrefixDir);
+                                        }
+                                        List<int> tokenPids = FindLinuxPidsByLaunchToken(launchToken, Environment.ProcessId);
+                                        foreach (int tp in tokenPids)
+                                        {
+                                            try { _ = PosixKill(tp, 15); } catch { }
+                                        }
+                                        if (tokenPids.Count > 0)
+                                        {
+                                            try { await Task.Delay(250, wdCt).ConfigureAwait(false); } catch (OperationCanceledException) { }
+                                            foreach (int survivor in FindLinuxPidsByLaunchToken(launchToken, Environment.ProcessId))
+                                            {
+                                                try { _ = PosixKill(survivor, 9); } catch { }
+                                            }
+                                        }
+                                        try
+                                        {
+                                            if (!SafeHasExited(proc))
+                                            {
+                                                proc.Kill(entireProcessTree: true);
+                                            }
+                                        }
+                                        catch
+                                        {
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }, wdCt);
+                    }
+
                     await proc.WaitForExitAsync(ct).ConfigureAwait(false);
                 }
                 finally
                 {
+                    if (watchdogCts is not null)
+                    {
+                        try { watchdogCts.Cancel(); } catch { }
+                        try { watchdogCts.Dispose(); } catch { }
+                    }
                     lock (_activeChildLock)
                     {
                         if (ReferenceEquals(_activeChildProcess, proc))

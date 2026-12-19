@@ -416,6 +416,10 @@ public partial class MainWindow : Window
             if (!_headlessRender && !_shuttingDown)
             {
                 _ = ReappraiseRomsAsync();
+                if (_launching && _runningGameCanCancel && !GameLauncherService.IsActiveGameProcessRunning())
+                {
+                    ClearActiveGameLaunchUiState();
+                }
                 if (_launching && _runningGameCanCancel && !_cancellingRunningGame)
                 {
                     _gamepad?.Resume();
@@ -1357,7 +1361,9 @@ public partial class MainWindow : Window
 
         var posterPanel = new Panel();
 
-        Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath, maxDecodeWidth: 360);
+        CatalogGameItem? catUpdate = FindCatalogMatch(game);
+        string? resolvedCoverPath = ResolveArtworkPathForGame(game.GameId, "cover", game.Platform, catUpdate?.GameId);
+        Bitmap? coverBmp = TryLoadBitmap(resolvedCoverPath, maxDecodeWidth: 360);
         if (coverBmp is not null)
         {
             posterPanel.Children.Add(BuildCenteredCoverLayer(coverBmp));
@@ -1378,7 +1384,6 @@ public partial class MainWindow : Window
             });
         }
 
-        CatalogGameItem? catUpdate = FindCatalogMatch(game);
         bool hasUpdateBadge = catUpdate is not null && IsGameUpdateAvailable(game, catUpdate);
         if (hasUpdateBadge || game.PendingConflictCount > 0)
         {
@@ -1485,14 +1490,14 @@ public partial class MainWindow : Window
         PlayPrimaryBtn.Content = canDownloadFromBuild ? "Download" : "No Release Yet";
         PlayPrimaryBtn.IsEnabled = canDownloadFromBuild;
 
-        string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
+        string? coverPath = ResolveArtworkPathForGame(item.GameId, "cover", item.Platform);
         Bitmap? coverBmp = TryLoadBitmap(coverPath, maxDecodeWidth: 480);
         DetailCoverImage.Source = coverBmp;
         DetailCoverImage.IsVisible = coverBmp is not null;
         DetailCoverFallbackText.IsVisible = coverBmp is null;
         DetailCoverFallbackText.Text = item.DisplayTitle;
 
-        string? heroPath = _storage.GetArtworkPath(item.GameId, "hero") ?? coverPath;
+        string? heroPath = ResolveArtworkPathForGame(item.GameId, "hero", item.Platform) ?? coverPath;
         Bitmap? heroBmp = TryLoadBitmap(heroPath, maxDecodeWidth: 1280);
         DetailHeroBgImage.Source = heroBmp;
         DetailHeroBgImage.IsVisible = heroBmp is not null;
@@ -1569,6 +1574,18 @@ public partial class MainWindow : Window
                 PlayPrimaryBtn.ClearValue(Button.ForegroundProperty);
                 PlayPrimaryBtn.Content = canDownloadFromBuild ? "Download" : "No Release Yet";
                 PlayPrimaryBtn.IsEnabled = canDownloadFromBuild;
+
+                string? catCoverPath = ResolveArtworkPathForGame(_selectedCatalogItem.GameId, "cover", _selectedCatalogItem.Platform);
+                Bitmap? catCoverBmp = TryLoadBitmap(catCoverPath, maxDecodeWidth: 480);
+                DetailCoverImage.Source = catCoverBmp;
+                DetailCoverImage.IsVisible = catCoverBmp is not null;
+                DetailCoverFallbackText.IsVisible = catCoverBmp is null;
+                DetailCoverFallbackText.Text = _selectedCatalogItem.DisplayTitle;
+
+                string? catHeroPath = ResolveArtworkPathForGame(_selectedCatalogItem.GameId, "hero", _selectedCatalogItem.Platform) ?? catCoverPath;
+                Bitmap? catHeroBmp = TryLoadBitmap(catHeroPath, maxDecodeWidth: 1280);
+                DetailHeroBgImage.Source = catHeroBmp;
+                DetailHeroBgImage.IsVisible = catHeroBmp is not null;
             }
             return;
         }
@@ -1620,13 +1637,15 @@ public partial class MainWindow : Window
             }
         }
 
-        Bitmap? coverBmp = TryLoadBitmap(game.CoverImagePath, maxDecodeWidth: 480);
+        string? resolvedCoverPath = ResolveArtworkPathForGame(game.GameId, "cover", game.Platform, catMatch?.GameId);
+        Bitmap? coverBmp = TryLoadBitmap(resolvedCoverPath, maxDecodeWidth: 480);
         DetailCoverImage.Source = coverBmp;
         DetailCoverImage.IsVisible = coverBmp is not null;
         DetailCoverFallbackText.IsVisible = coverBmp is null;
         DetailCoverFallbackText.Text = displayTitle;
 
-        Bitmap? heroBmp = TryLoadBitmap(game.HeroImagePath, maxDecodeWidth: 1280) ?? coverBmp;
+        string? resolvedHeroPath = ResolveArtworkPathForGame(game.GameId, "hero", game.Platform, catMatch?.GameId);
+        Bitmap? heroBmp = TryLoadBitmap(resolvedHeroPath, maxDecodeWidth: 1280) ?? coverBmp;
         DetailHeroBgImage.Source = heroBmp;
         DetailHeroBgImage.IsVisible = heroBmp is not null;
 
@@ -1684,6 +1703,18 @@ public partial class MainWindow : Window
             PlayPrimaryBtn.Content = "Launching...";
             PlayPrimaryBtn.IsEnabled = false;
         }
+    }
+
+    private void ClearActiveGameLaunchUiState()
+    {
+        try { _launchCancelGraceCts?.Cancel(); } catch { }
+        try { _launchCancelGraceCts?.Dispose(); } catch { }
+        _launchCancelGraceCts = null;
+        _launching = false;
+        _runningGameId = null;
+        _runningGameCanCancel = false;
+        _cancellingRunningGame = false;
+        UpdatePlayPrimaryButtonForLaunchState();
     }
 
     private void CancelRunningGame()
@@ -2672,6 +2703,51 @@ public partial class MainWindow : Window
         return $"{plat}:{rawSlug}";
     }
 
+    private string? ResolveArtworkPathForGame(string? gameId, string kind, string? platform = null, string? alternateGameId = null)
+    {
+        var candidates = new List<string>(4);
+        void AddCandidate(string? id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return;
+            string trimmed = id.Trim();
+            if (!candidates.Any(c => string.Equals(c, trimmed, StringComparison.OrdinalIgnoreCase)))
+            {
+                candidates.Add(trimmed);
+            }
+        }
+
+        AddCandidate(gameId);
+        AddCandidate(alternateGameId);
+        if (!string.IsNullOrWhiteSpace(gameId))
+        {
+            string stripped = StripPlatformPrefix(gameId);
+            AddCandidate(stripped);
+            if (!string.IsNullOrWhiteSpace(platform))
+            {
+                AddCandidate($"{platform.Trim().ToLowerInvariant()}-{stripped}");
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(alternateGameId))
+        {
+            string altStripped = StripPlatformPrefix(alternateGameId);
+            AddCandidate(altStripped);
+            if (!string.IsNullOrWhiteSpace(platform))
+            {
+                AddCandidate($"{platform.Trim().ToLowerInvariant()}-{altStripped}");
+            }
+        }
+
+        foreach (string candidate in candidates)
+        {
+            string? path = _storage.GetArtworkPath(candidate, kind);
+            if (!string.IsNullOrWhiteSpace(path) && File.Exists(path))
+            {
+                return path;
+            }
+        }
+        return null;
+    }
+
     private CatalogGameItem? FindCatalogMatch(InstalledGameState game)
     {
         CatalogGameItem? exact = _catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
@@ -2703,7 +2779,8 @@ public partial class MainWindow : Window
             LibretroName = !string.IsNullOrWhiteSpace(primary.LibretroName) ? primary.LibretroName : fallback.LibretroName,
             WikipediaSlug = !string.IsNullOrWhiteSpace(primary.WikipediaSlug) ? primary.WikipediaSlug : fallback.WikipediaSlug,
             SteamGridDbGameId = primary.SteamGridDbGameId is int pId && pId > 0 ? pId : fallback.SteamGridDbGameId,
-            CoverUrl = !string.IsNullOrWhiteSpace(primary.CoverUrl) ? primary.CoverUrl : fallback.CoverUrl
+            CoverUrl = !string.IsNullOrWhiteSpace(primary.CoverUrl) ? primary.CoverUrl : fallback.CoverUrl,
+            HeroUrl = !string.IsNullOrWhiteSpace(primary.HeroUrl) ? primary.HeroUrl : fallback.HeroUrl
         };
     }
 
@@ -3207,7 +3284,7 @@ public partial class MainWindow : Window
             installedById.TryGetValue(item.GameId, out InstalledGameState? installedGame);
             bool installed = installedGame is not null;
             bool updateAvail = installedGame is not null && IsGameUpdateAvailable(game: installedGame, item);
-            string? coverPath = _storage.GetArtworkPath(item.GameId, "cover");
+            string? coverPath = ResolveArtworkPathForGame(item.GameId, "cover", item.Platform, installedGame?.GameId);
             Bitmap? coverBmp = TryLoadBitmap(coverPath, maxDecodeWidth: 360);
 
             var cardBtn = new Button
@@ -4084,7 +4161,7 @@ public partial class MainWindow : Window
         (string Host, int Port)? target = ResolveBuildTarget();
         if (target is null || _games.Count == 0) return;
 
-        bool needsAny = _games.Any(g => g.CoverImagePath is null || g.Metadata is null);
+        bool needsAny = _games.Any(g => g.CoverImagePath is null || g.HeroImagePath is null || g.Metadata is null);
         if (!needsAny) return;
 
         _syncingCatalog = true;
@@ -4094,7 +4171,8 @@ public partial class MainWindow : Window
             bool updated = false;
             foreach (InstalledGameState g in _games)
             {
-                CatalogGameItem? match = cat.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase));
+                CatalogGameItem? match = cat.FirstOrDefault(c => string.Equals(c.GameId, g.GameId, StringComparison.OrdinalIgnoreCase))
+                    ?? cat.FirstOrDefault(c => string.Equals(CanonicalCatalogKey(c), CanonicalInstalledKey(g), StringComparison.OrdinalIgnoreCase));
                 if (match is null) continue;
 
                 if (g.Metadata is null && match.Metadata is not null)
@@ -4104,7 +4182,7 @@ public partial class MainWindow : Window
                 }
                 if (g.CoverImagePath is null && match.HasCoverArt)
                 {
-                    var art = await _client.DownloadArtworkAsync(target.Value.Host, target.Value.Port, g.GameId, "cover");
+                    var art = await _client.DownloadArtworkAsync(target.Value.Host, target.Value.Port, match.GameId, "cover");
                     if (art is not null)
                     {
                         _storage.SaveArtwork(g.GameId, "cover", art.Value.Ext, art.Value.Bytes);
@@ -4113,7 +4191,7 @@ public partial class MainWindow : Window
                 }
                 if (g.HeroImagePath is null && match.HasHeroArt)
                 {
-                    var hero = await _client.DownloadArtworkAsync(target.Value.Host, target.Value.Port, g.GameId, "hero");
+                    var hero = await _client.DownloadArtworkAsync(target.Value.Host, target.Value.Port, match.GameId, "hero");
                     if (hero is not null)
                     {
                         _storage.SaveArtwork(g.GameId, "hero", hero.Value.Ext, hero.Value.Bytes);
@@ -4123,7 +4201,11 @@ public partial class MainWindow : Window
             }
             if (updated)
             {
-                Dispatcher.UIThread.Post(RefreshLibrary);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    RefreshLibrary();
+                    RefreshActiveDetailHeader();
+                });
             }
         }
         catch
@@ -5265,6 +5347,7 @@ public partial class MainWindow : Window
 
             if (_shuttingDown) return;
 
+            ClearActiveGameLaunchUiState();
             RestoreLauncherWindow();
             SetStatus(res.Message);
             RefreshLibrary();
@@ -5342,6 +5425,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            ClearActiveGameLaunchUiState();
             RestoreLauncherWindow();
             SetStatus($"Launch error: {ex.Message}");
             string autoReportStatus = bugReportingEnabled
@@ -5359,18 +5443,11 @@ public partial class MainWindow : Window
         }
         finally
         {
-            try { _launchCancelGraceCts?.Cancel(); } catch { }
-            try { _launchCancelGraceCts?.Dispose(); } catch { }
-            _launchCancelGraceCts = null;
             RestoreLauncherWindow();
             try { _focusHandoffCts?.Cancel(); } catch { }
             try { _focusHandoffCts?.Dispose(); } catch { }
             _focusHandoffCts = null;
-            _launching = false;
-            _runningGameId = null;
-            _runningGameCanCancel = false;
-            _cancellingRunningGame = false;
-            UpdatePlayPrimaryButtonForLaunchState();
+            ClearActiveGameLaunchUiState();
         }
     }
 
@@ -6913,21 +6990,40 @@ public partial class MainWindow : Window
     {
         if (_headlessRender || _shuttingDown || items.Count == 0) return;
 
-        var targets = new List<(CatalogGameItem Item, (bool Exists, bool IsNearTwoByThree, double Score) Existing, bool NeedsExplicitCover)>();
+        var targets = new List<(CatalogGameItem Item, InstalledGameState? InstalledMatch, (bool Exists, bool IsNearTwoByThree, double Score) Existing, bool NeedsCover, bool NeedsExplicitHero)>();
         foreach (CatalogGameItem item in items)
         {
-            string? existingPath = _storage.GetArtworkPath(item.GameId, "cover");
+            InstalledGameState? installedMatch = _games.FirstOrDefault(g =>
+                string.Equals(CanonicalInstalledKey(g), CanonicalCatalogKey(item), StringComparison.OrdinalIgnoreCase));
+            string? installedAltId = installedMatch is not null && !string.Equals(installedMatch.GameId, item.GameId, StringComparison.OrdinalIgnoreCase)
+                ? installedMatch.GameId
+                : null;
+
+            string? existingPath = ResolveArtworkPathForGame(item.GameId, "cover", item.Platform, installedAltId);
             var info = InspectCachedCover(existingPath);
             string? explicitCoverUrl = item.Metadata?.CoverUrl?.Trim();
             bool needsExplicitCover = !string.IsNullOrWhiteSpace(explicitCoverUrl)
-                && !string.Equals(_storage.GetArtworkSourceUrl(item.GameId, "cover"), explicitCoverUrl, StringComparison.OrdinalIgnoreCase);
-            if (overwriteExisting || !info.Exists || needsExplicitCover)
+                && (!string.Equals(_storage.GetArtworkSourceUrl(item.GameId, "cover"), explicitCoverUrl, StringComparison.OrdinalIgnoreCase)
+                    || (installedAltId is not null && !string.Equals(_storage.GetArtworkSourceUrl(installedAltId, "cover"), explicitCoverUrl, StringComparison.OrdinalIgnoreCase)));
+            bool needsCover = overwriteExisting || !info.Exists || needsExplicitCover;
+            if (!needsCover && !info.IsNearTwoByThree && _attemptedCoverUpgradeIds.TryAdd(item.GameId, 0))
             {
-                targets.Add((item, info, needsExplicitCover));
+                needsCover = true;
             }
-            else if (!info.IsNearTwoByThree && _attemptedCoverUpgradeIds.TryAdd(item.GameId, 0))
+
+            string? explicitHeroUrl = item.Metadata?.HeroUrl?.Trim();
+            string? existingHeroPath = _storage.GetArtworkPath(item.GameId, "hero");
+            bool needsExplicitHero = !string.IsNullOrWhiteSpace(explicitHeroUrl)
+                && (string.IsNullOrWhiteSpace(existingHeroPath)
+                    || !File.Exists(existingHeroPath)
+                    || !string.Equals(_storage.GetArtworkSourceUrl(item.GameId, "hero"), explicitHeroUrl, StringComparison.OrdinalIgnoreCase)
+                    || (installedAltId is not null
+                        && (string.IsNullOrWhiteSpace(_storage.GetArtworkPath(installedAltId, "hero"))
+                            || !string.Equals(_storage.GetArtworkSourceUrl(installedAltId, "hero"), explicitHeroUrl, StringComparison.OrdinalIgnoreCase))));
+
+            if (needsCover || needsExplicitHero)
             {
-                targets.Add((item, info, false));
+                targets.Add((item, installedMatch, info, needsCover, needsExplicitHero));
             }
         }
         if (targets.Count == 0) return;
@@ -6944,40 +7040,77 @@ public partial class MainWindow : Window
                 {
                     if (_shuttingDown) return;
                     CatalogGameItem item = target.Item;
-                    string? explicitCoverUrl = item.Metadata?.CoverUrl?.Trim();
-                    var fetched = await BoxArtScraperService.TryFetchCoverAsync(
-                        item.Platform,
-                        item.DisplayTitle,
-                        rawTitle: item.Title,
-                        libretroSystem: item.Metadata?.LibretroSystem,
-                        libretroName: item.Metadata?.LibretroName,
-                        wikipediaSlug: item.Metadata?.WikipediaSlug,
-                        steamGridDbGameId: item.Metadata?.SteamGridDbGameId,
-                        steamGridDbApiKey: sgdbKey,
-                        releaseYear: item.Metadata?.ReleaseYear,
-                        explicitCoverUrl: explicitCoverUrl,
-                        ct: ct).ConfigureAwait(false);
-                    if (fetched is null) return;
 
-                    bool fromCatalogManifest = string.Equals(fetched.Value.SourceLabel, "Catalog Manifest", StringComparison.OrdinalIgnoreCase);
-                    if (!overwriteExisting && target.Existing.Exists && !fromCatalogManifest)
+                    if (target.NeedsCover)
                     {
-                        double newScore = BoxArtScraperService.TryReadImageDimensions(fetched.Value.Bytes, out int nw, out int nh)
-                            ? BoxArtScraperService.ScoreCoverCandidate(nw, nh)
-                            : 0.0;
-                        if (newScore <= target.Existing.Score + 5.0)
+                        string? explicitCoverUrl = item.Metadata?.CoverUrl?.Trim();
+                        var fetched = await BoxArtScraperService.TryFetchCoverAsync(
+                            item.Platform,
+                            item.DisplayTitle,
+                            rawTitle: item.Title,
+                            libretroSystem: item.Metadata?.LibretroSystem,
+                            libretroName: item.Metadata?.LibretroName,
+                            wikipediaSlug: item.Metadata?.WikipediaSlug,
+                            steamGridDbGameId: item.Metadata?.SteamGridDbGameId,
+                            steamGridDbApiKey: sgdbKey,
+                            releaseYear: item.Metadata?.ReleaseYear,
+                            explicitCoverUrl: explicitCoverUrl,
+                            ct: ct).ConfigureAwait(false);
+                        if (fetched is not null)
                         {
-                            return;
+                            bool fromCatalogManifest = string.Equals(fetched.Value.SourceLabel, "Catalog Manifest", StringComparison.OrdinalIgnoreCase);
+                            bool skipExisting = !overwriteExisting && target.Existing.Exists && !fromCatalogManifest &&
+                                (BoxArtScraperService.TryReadImageDimensions(fetched.Value.Bytes, out int nw, out int nh)
+                                    ? BoxArtScraperService.ScoreCoverCandidate(nw, nh)
+                                    : 0.0) <= target.Existing.Score + 5.0;
+                            if (!skipExisting)
+                            {
+                                _storage.SaveArtwork(
+                                    item.GameId,
+                                    "cover",
+                                    fetched.Value.Extension,
+                                    fetched.Value.Bytes,
+                                    sourceUrl: fromCatalogManifest ? explicitCoverUrl : null);
+                                if (target.InstalledMatch is not null
+                                    && !string.Equals(target.InstalledMatch.GameId, item.GameId, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    _storage.SaveArtwork(
+                                        target.InstalledMatch.GameId,
+                                        "cover",
+                                        fetched.Value.Extension,
+                                        fetched.Value.Bytes,
+                                        sourceUrl: fromCatalogManifest ? explicitCoverUrl : null);
+                                }
+                                Interlocked.Increment(ref downloaded);
+                            }
                         }
                     }
 
-                    _storage.SaveArtwork(
-                        item.GameId,
-                        "cover",
-                        fetched.Value.Extension,
-                        fetched.Value.Bytes,
-                        sourceUrl: fromCatalogManifest ? explicitCoverUrl : null);
-                    Interlocked.Increment(ref downloaded);
+                    if (target.NeedsExplicitHero)
+                    {
+                        string? explicitHeroUrl = item.Metadata?.HeroUrl?.Trim();
+                        var heroFetched = await BoxArtScraperService.TryFetchExplicitArtworkAsync(explicitHeroUrl, ct).ConfigureAwait(false);
+                        if (heroFetched is not null)
+                        {
+                            _storage.SaveArtwork(
+                                item.GameId,
+                                "hero",
+                                heroFetched.Value.Extension,
+                                heroFetched.Value.Bytes,
+                                sourceUrl: explicitHeroUrl);
+                            if (target.InstalledMatch is not null
+                                && !string.Equals(target.InstalledMatch.GameId, item.GameId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                _storage.SaveArtwork(
+                                    target.InstalledMatch.GameId,
+                                    "hero",
+                                    heroFetched.Value.Extension,
+                                    heroFetched.Value.Bytes,
+                                    sourceUrl: explicitHeroUrl);
+                            }
+                            Interlocked.Increment(ref downloaded);
+                        }
+                    }
                 }).ConfigureAwait(false);
 
             if (downloaded > 0 && !_shuttingDown)
@@ -6986,7 +7119,8 @@ public partial class MainWindow : Window
                 {
                     RefreshLibrary();
                     RenderDownloadsCards();
-                    SetStatus($"Auto-scraped covers for {downloaded} game(s).");
+                    RefreshActiveDetailHeader();
+                    SetStatus($"Auto-synced artwork for {downloaded} item(s).");
                 });
             }
         }
@@ -10967,7 +11101,8 @@ public partial class MainWindow : Window
                             DisplayTitle = "Evergrace",
                             LibretroName = "Evergrace (USA)",
                             SteamGridDbGameId = 99999,
-                            CoverUrl = "https://example.invalid/evergrace-2x3.jpg"
+                            CoverUrl = "https://example.invalid/evergrace-2x3.jpg",
+                            HeroUrl = "https://example.invalid/evergrace-hero.jpg"
                         }
                     }
                 };
@@ -10994,6 +11129,7 @@ public partial class MainWindow : Window
                     $"MergeCatalogItems must deduplicate GitHub + LAN entries for same game into 1 item (got {deduped.Count})");
                 Assert(string.Equals(deduped[0].Metadata?.Summary, "LAN summary", StringComparison.Ordinal)
                     && string.Equals(deduped[0].Metadata?.CoverUrl, "https://example.invalid/evergrace-2x3.jpg", StringComparison.Ordinal)
+                    && string.Equals(deduped[0].Metadata?.HeroUrl, "https://example.invalid/evergrace-hero.jpg", StringComparison.Ordinal)
                     && deduped[0].Metadata?.SteamGridDbGameId == 99999
                     && string.Equals(deduped[0].Metadata?.LibretroName, "Evergrace (USA)", StringComparison.Ordinal),
                     "MergeCatalogItems must preserve GitHub cover metadata fields when merging with LAN metadata");
@@ -11115,17 +11251,37 @@ public partial class MainWindow : Window
                 // Verify cover_source.txt sidecar round-trips cleanly without interfering with GetArtworkPath
                 const string coverTestId = "__selftest_cover_source__";
                 const string coverTestUrl = "https://raw.githubusercontent.com/Golem-and-Kiln/example/main/.github/cover.jpg";
+                const string heroTestUrl = "https://raw.githubusercontent.com/Golem-and-Kiln/example/main/.github/hero.jpg";
                 string savedCoverPath = _storage.SaveArtwork(coverTestId, "cover", ".jpg", [0xFF, 0xD8, 0xFF, 0xE0], sourceUrl: coverTestUrl);
+                string savedHeroPath = _storage.SaveArtwork(coverTestId, "hero", ".jpg", [0xFF, 0xD8, 0xFF, 0xE0], sourceUrl: heroTestUrl);
                 try
                 {
                     Assert(string.Equals(_storage.GetArtworkSourceUrl(coverTestId, "cover"), coverTestUrl, StringComparison.Ordinal)
-                        && string.Equals(_storage.GetArtworkPath(coverTestId, "cover"), savedCoverPath, StringComparison.OrdinalIgnoreCase),
-                        "SaveArtwork sourceUrl sidecar must round-trip cleanly and not shadow GetArtworkPath");
+                        && string.Equals(_storage.GetArtworkPath(coverTestId, "cover"), savedCoverPath, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(_storage.GetArtworkSourceUrl(coverTestId, "hero"), heroTestUrl, StringComparison.Ordinal)
+                        && string.Equals(_storage.GetArtworkPath(coverTestId, "hero"), savedHeroPath, StringComparison.OrdinalIgnoreCase),
+                        "SaveArtwork sourceUrl sidecar must round-trip cleanly for cover and hero without shadowing GetArtworkPath");
                 }
                 finally
                 {
                     string testArtDir = Path.Combine(_storage.ArtworkDir, coverTestId);
                     if (Directory.Exists(testArtDir)) Directory.Delete(testArtDir, recursive: true);
+                }
+
+                // Verify cross-GameId artwork resolution (prefixed vs unprefixed slugs)
+                const string crossPrefixedId = "n64-__selftest_cross_art__";
+                const string crossBareId = "__selftest_cross_art__";
+                string crossHeroPath = _storage.SaveArtwork(crossPrefixedId, "hero", ".jpg", [0xFF, 0xD8, 0xFF, 0xE0]);
+                try
+                {
+                    Assert(string.Equals(ResolveArtworkPathForGame(crossBareId, "hero", "n64", crossPrefixedId), crossHeroPath, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(ResolveArtworkPathForGame(crossBareId, "hero", "n64"), crossHeroPath, StringComparison.OrdinalIgnoreCase),
+                        "ResolveArtworkPathForGame must resolve prefixed hero artwork for unprefixed GameId");
+                }
+                finally
+                {
+                    string crossArtDir = Path.Combine(_storage.ArtworkDir, crossPrefixedId);
+                    if (Directory.Exists(crossArtDir)) Directory.Delete(crossArtDir, recursive: true);
                 }
 
                 // Read-only ROM appraisal self-test: drop a random-named byte-swapped .v64 (NO7E) and a PS2 ISO directly in ROMs/
@@ -12637,12 +12793,26 @@ public partial class MainWindow : Window
                         "Viewing a different game while one runs must show disabled Game Running");
 
                     _selectedGame = sampleGame;
-                    _launching = false;
-                    _runningGameId = null;
-                    _runningGameCanCancel = false;
+                    _runningGameCanCancel = true;
+                    _cancellingRunningGame = false;
                     UpdatePlayPrimaryButtonForLaunchState();
+                    Assert(Equals(PlayPrimaryBtn.Content, "Cancel") && PlayPrimaryBtn.IsEnabled,
+                        "Post-grace running state must show enabled Cancel");
+
+                    Assert(GameLauncherService.IsTargetExeInProcCmdline("Z:\\home\\deck\\CvlPort.exe\0--rom\0foo.v64", "CvlPort.exe"),
+                        "Wine game argv[0] cmdline must match target exe");
+                    Assert(!GameLauncherService.IsTargetExeInProcCmdline("python3\0/home/deck/proton\0waitforexitandrun\0/home/deck/CvlPort.exe", "CvlPort.exe"),
+                        "Proton python3 wrapper cmdline must NOT match target exe");
+                    Assert(!GameLauncherService.IsTargetExeInProcCmdline("C:\\windows\\system32\\steam.exe\0/home/deck/CvlPort.exe", "CvlPort.exe"),
+                        "Wine steam.exe wrapper cmdline must NOT match target exe");
+                    Assert(!GameLauncherService.IsActiveGameProcessRunning(),
+                        "IsActiveGameProcessRunning must be false when no game process is active");
+
+                    ClearActiveGameLaunchUiState();
+                    Assert(!_launching && _runningGameId is null && !_runningGameCanCancel && !_cancellingRunningGame,
+                        "ClearActiveGameLaunchUiState must reset all launch flags");
                     Assert(Equals(PlayPrimaryBtn.Content, "Play") && PlayPrimaryBtn.IsEnabled,
-                        "After exit, button must return to enabled Play");
+                        "ClearActiveGameLaunchUiState must restore enabled Play button");
                 }
                 finally
                 {

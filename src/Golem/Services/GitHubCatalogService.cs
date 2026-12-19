@@ -380,6 +380,7 @@ public sealed class GitHubCatalogService : IDisposable
         if (!string.IsNullOrWhiteSpace(manifest.WikipediaSlug)) item.Metadata.WikipediaSlug = manifest.WikipediaSlug.Trim();
         if (manifest.SteamGridDbGameId is int sgdbId && sgdbId > 0) item.Metadata.SteamGridDbGameId = sgdbId;
         if (!string.IsNullOrWhiteSpace(manifest.CoverUrl)) item.Metadata.CoverUrl = manifest.CoverUrl.Trim();
+        if (!string.IsNullOrWhiteSpace(manifest.HeroUrl)) item.Metadata.HeroUrl = manifest.HeroUrl.Trim();
         if (manifest.IsFinished == true)
         {
             item.IsFinished = true;
