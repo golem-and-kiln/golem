@@ -87,25 +87,6 @@
         <PathIcon Width="16" Height="16" Data="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" />
       </Button>
 
-      <!-- Top-Right Three-Dots Menu Button on Game Detail View -->
-      <Button x:Name="DetailMoreMenuBtn"
-              Classes="secondaryActionBtn"
-              Width="36"
-              Height="36"
-              Padding="0"
-              CornerRadius="8"
-              Background="#CC141824"
-              BorderBrush="#334155"
-              HorizontalAlignment="Right"
-              VerticalAlignment="Top"
-              Margin="0,14,18,0"
-              ZIndex="50"
-              IsVisible="False"
-              ToolTip.Tip="More Options"
-              Click="OnDetailMoreMenuClicked">
-        <PathIcon Width="16" Height="16" Data="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
-      </Button>
-
       <!-- VIEW 0/3: LIBRARY & CATALOG BROWSE VIEWS (Scrollable Toolbar at Top + Centered Responsive Grid) -->
       <Grid x:Name="LibraryView" IsVisible="True">
         <ScrollViewer x:Name="BrowseScrollViewer"
@@ -462,6 +443,25 @@
                 </Grid>
               </Grid>
             </StackPanel>
+
+            <!-- Top-Right Three-Dots Menu Button (locked to Hero Banner so it scrolls with it) -->
+            <Button x:Name="DetailMoreMenuBtn"
+                    Classes="secondaryActionBtn"
+                    Width="36"
+                    Height="36"
+                    Padding="0"
+                    CornerRadius="8"
+                    Background="#CC141824"
+                    BorderBrush="#334155"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Top"
+                    Margin="0,14,18,0"
+                    ZIndex="50"
+                    IsVisible="False"
+                    ToolTip.Tip="More Options"
+                    Click="OnDetailMoreMenuClicked">
+              <PathIcon Width="16" Height="16" Data="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
+            </Button>
           </Panel>
 
           <StackPanel MaxWidth="1040" HorizontalAlignment="Stretch" Margin="24,4,24,0" Spacing="28">
@@ -489,13 +489,9 @@
                 <TextBlock x:Name="InfoGenreText" Text="—" FontSize="13.5" Foreground="#F8FAFC" TextWrapping="Wrap" />
               </StackPanel>
 
-              <StackPanel Grid.Row="2" Grid.Column="0" Spacing="3" Margin="0,0,16,0">
+              <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Spacing="3" Margin="0">
                 <TextBlock Text="PLATFORM" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
                 <TextBlock x:Name="InfoPlatformRomText" Text="—" FontSize="13" Foreground="#CBD5E1" TextWrapping="Wrap" />
-              </StackPanel>
-              <StackPanel Grid.Row="2" Grid.Column="1" Spacing="3">
-                <TextBlock Text="BUNDLED MODS (A → Z)" FontSize="10.5" FontWeight="Bold" Foreground="#64748B" />
-                <TextBlock x:Name="InfoModsText" Text="None" FontSize="13" Foreground="#CBD5E1" TextWrapping="Wrap" />
               </StackPanel>
             </Grid>
 
@@ -2130,10 +2126,10 @@
               IsVisible="False"
               IsHitTestVisible="False"
               BorderBrush="#38BDF8"
-              BorderThickness="3.5"
-              CornerRadius="11"
+              BorderThickness="3"
+              CornerRadius="8"
               Background="#1838BDF8"
-              BoxShadow="0 0 18 3 #CC38BDF8" />
+              BoxShadow="0 0 14 0 #CC38BDF8" />
     </Canvas>
     </Grid>
   </LayoutTransformControl>

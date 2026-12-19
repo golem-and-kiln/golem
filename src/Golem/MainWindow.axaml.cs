@@ -1513,7 +1513,6 @@ public partial class MainWindow : Window
         InfoPlatformRomText.Text = !string.IsNullOrWhiteSpace(meta?.PlatformLabel)
             ? meta.PlatformLabel!
             : (string.IsNullOrWhiteSpace(item.Platform) ? "PC" : item.Platform.ToUpperInvariant());
-        InfoModsText.Text = "Available after download";
         InfoSummaryText.Text = !string.IsNullOrWhiteSpace(meta?.Summary)
             ? meta.Summary
             : "Click Download to install the latest release of this Golem PC port.";
@@ -1758,10 +1757,6 @@ public partial class MainWindow : Window
         InfoPlatformRomText.Text = platLabel;
 
         RenderDetailYouBring(_selectedGame);
-
-        InfoModsText.Text = _selectedGame.ModCount > 0
-            ? $"{_selectedGame.ModCount} mod(s): {string.Join(", ", _selectedGame.ModFolders)}"
-            : "None";
 
         InfoSummaryText.Text = !string.IsNullOrWhiteSpace(meta?.Summary)
             ? meta.Summary
@@ -9431,7 +9426,6 @@ public partial class MainWindow : Window
     {
         if (UpdateBanner.IsVisible) yield return UpdateBanner;
         if (UniversalBackBtn.IsVisible) yield return UniversalBackBtn;
-        if (DetailMoreMenuBtn.IsVisible) yield return DetailMoreMenuBtn;
         if (_activePage == PageDetail && DetailView.IsVisible) yield return DetailView;
         else if (_activePage == PageSettings && SettingsView.IsVisible) yield return SettingsView;
         else if (LibraryView.IsVisible) yield return LibraryView;
@@ -9605,10 +9599,17 @@ public partial class MainWindow : Window
             return;
         }
 
-        double targetLeft = Math.Round(topLeft.Value.X - 3.0);
-        double targetTop = Math.Round(topLeft.Value.Y - 3.0);
-        double targetWidth = Math.Ceiling(c.Bounds.Width + 6.0);
-        double targetHeight = Math.Ceiling(c.Bounds.Height + 6.0);
+        double targetLeft = Math.Round(topLeft.Value.X);
+        double targetTop = Math.Round(topLeft.Value.Y);
+        double targetWidth = Math.Round(c.Bounds.Width);
+        double targetHeight = Math.Round(c.Bounds.Height);
+        CornerRadius targetRadius = c is Avalonia.Controls.Primitives.TemplatedControl tc && tc.CornerRadius != default
+            ? tc.CornerRadius
+            : new CornerRadius(8);
+        if (GamepadFocusRing.CornerRadius != targetRadius)
+        {
+            GamepadFocusRing.CornerRadius = targetRadius;
+        }
 
         if (double.IsNaN(Canvas.GetLeft(GamepadFocusRing)) || Math.Abs(Canvas.GetLeft(GamepadFocusRing) - targetLeft) > 0.5)
         {
@@ -11754,6 +11755,10 @@ public partial class MainWindow : Window
                 UpdateGamepadFocusRingPosition();
                 Assert(_gamepadNavActive && GamepadFocusRing.IsVisible && GamepadFocusRing.Width > 20 && GamepadFocusRing.Height > 20,
                     $"GamepadFocusRing must be visible and sized over focused control (vis={GamepadFocusRing.IsVisible}, w={GamepadFocusRing.Width}, h={GamepadFocusRing.Height})");
+                Assert(_highlightedGamepadControl is not null
+                    && Math.Abs(GamepadFocusRing.Width - _highlightedGamepadControl.Bounds.Width) <= 1.0
+                    && Math.Abs(GamepadFocusRing.Height - _highlightedGamepadControl.Bounds.Height) <= 1.0,
+                    $"GamepadFocusRing must match focused control bounds 1:1 (ring={GamepadFocusRing.Width}x{GamepadFocusRing.Height}, ctrl={_highlightedGamepadControl?.Bounds.Width}x{_highlightedGamepadControl?.Bounds.Height})");
                 ClearGamepadVisualHighlight();
 
                 // L1 (PrevTab) and R1 (NextTab) both toggle cleanly between Library and Catalog (no Settings jump, no Detail yank)
@@ -12518,6 +12523,7 @@ public partial class MainWindow : Window
                     OpenCatalogGameDetail(uninstItem);
                     UpdateLayout();
                     Assert(DetailMoreMenuBtn.IsVisible, "DetailMoreMenuBtn must be visible on uninstalled Catalog Detail view");
+                    Assert(DetailView.IsVisualAncestorOf(DetailMoreMenuBtn), "DetailMoreMenuBtn must live inside DetailView hero banner so it scrolls with the banner");
                     Point morePos = DetailMoreMenuBtn.TranslatePoint(new Point(0, 0), this)
                         ?? throw new InvalidOperationException("No DetailMoreMenuBtn transform");
                     Assert(morePos.X > width * 0.7 && morePos.Y < 80,
