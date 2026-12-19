@@ -6913,18 +6913,21 @@ public partial class MainWindow : Window
     {
         if (_headlessRender || _shuttingDown || items.Count == 0) return;
 
-        var targets = new List<(CatalogGameItem Item, (bool Exists, bool IsNearTwoByThree, double Score) Existing)>();
+        var targets = new List<(CatalogGameItem Item, (bool Exists, bool IsNearTwoByThree, double Score) Existing, bool NeedsExplicitCover)>();
         foreach (CatalogGameItem item in items)
         {
             string? existingPath = _storage.GetArtworkPath(item.GameId, "cover");
             var info = InspectCachedCover(existingPath);
-            if (overwriteExisting || !info.Exists)
+            string? explicitCoverUrl = item.Metadata?.CoverUrl?.Trim();
+            bool needsExplicitCover = !string.IsNullOrWhiteSpace(explicitCoverUrl)
+                && !string.Equals(_storage.GetArtworkSourceUrl(item.GameId, "cover"), explicitCoverUrl, StringComparison.OrdinalIgnoreCase);
+            if (overwriteExisting || !info.Exists || needsExplicitCover)
             {
-                targets.Add((item, info));
+                targets.Add((item, info, needsExplicitCover));
             }
             else if (!info.IsNearTwoByThree && _attemptedCoverUpgradeIds.TryAdd(item.GameId, 0))
             {
-                targets.Add((item, info));
+                targets.Add((item, info, false));
             }
         }
         if (targets.Count == 0) return;
@@ -6941,6 +6944,7 @@ public partial class MainWindow : Window
                 {
                     if (_shuttingDown) return;
                     CatalogGameItem item = target.Item;
+                    string? explicitCoverUrl = item.Metadata?.CoverUrl?.Trim();
                     var fetched = await BoxArtScraperService.TryFetchCoverAsync(
                         item.Platform,
                         item.DisplayTitle,
@@ -6951,11 +6955,12 @@ public partial class MainWindow : Window
                         steamGridDbGameId: item.Metadata?.SteamGridDbGameId,
                         steamGridDbApiKey: sgdbKey,
                         releaseYear: item.Metadata?.ReleaseYear,
-                        explicitCoverUrl: item.Metadata?.CoverUrl,
+                        explicitCoverUrl: explicitCoverUrl,
                         ct: ct).ConfigureAwait(false);
                     if (fetched is null) return;
 
-                    if (!overwriteExisting && target.Existing.Exists)
+                    bool fromCatalogManifest = string.Equals(fetched.Value.SourceLabel, "Catalog Manifest", StringComparison.OrdinalIgnoreCase);
+                    if (!overwriteExisting && target.Existing.Exists && !fromCatalogManifest)
                     {
                         double newScore = BoxArtScraperService.TryReadImageDimensions(fetched.Value.Bytes, out int nw, out int nh)
                             ? BoxArtScraperService.ScoreCoverCandidate(nw, nh)
@@ -6966,7 +6971,12 @@ public partial class MainWindow : Window
                         }
                     }
 
-                    _storage.SaveArtwork(item.GameId, "cover", fetched.Value.Extension, fetched.Value.Bytes);
+                    _storage.SaveArtwork(
+                        item.GameId,
+                        "cover",
+                        fetched.Value.Extension,
+                        fetched.Value.Bytes,
+                        sourceUrl: fromCatalogManifest ? explicitCoverUrl : null);
                     Interlocked.Increment(ref downloaded);
                 }).ConfigureAwait(false);
 
@@ -11101,6 +11111,22 @@ public partial class MainWindow : Window
                     expectedJfgUrl,
                     StringComparison.Ordinal),
                     "Libretro boxart URL builder must produce exact deterministic URL");
+
+                // Verify cover_source.txt sidecar round-trips cleanly without interfering with GetArtworkPath
+                const string coverTestId = "__selftest_cover_source__";
+                const string coverTestUrl = "https://raw.githubusercontent.com/Golem-and-Kiln/example/main/.github/cover.jpg";
+                string savedCoverPath = _storage.SaveArtwork(coverTestId, "cover", ".jpg", [0xFF, 0xD8, 0xFF, 0xE0], sourceUrl: coverTestUrl);
+                try
+                {
+                    Assert(string.Equals(_storage.GetArtworkSourceUrl(coverTestId, "cover"), coverTestUrl, StringComparison.Ordinal)
+                        && string.Equals(_storage.GetArtworkPath(coverTestId, "cover"), savedCoverPath, StringComparison.OrdinalIgnoreCase),
+                        "SaveArtwork sourceUrl sidecar must round-trip cleanly and not shadow GetArtworkPath");
+                }
+                finally
+                {
+                    string testArtDir = Path.Combine(_storage.ArtworkDir, coverTestId);
+                    if (Directory.Exists(testArtDir)) Directory.Delete(testArtDir, recursive: true);
+                }
 
                 // Read-only ROM appraisal self-test: drop a random-named byte-swapped .v64 (NO7E) and a PS2 ISO directly in ROMs/
                 Directory.CreateDirectory(_storage.RomsDir);
