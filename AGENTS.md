@@ -19,6 +19,7 @@ Instead of ripping copyrighted retail box art into GitHub repos, every game repo
   - `HandheldStorageManager.SaveArtwork(..., sourceUrl: ...)` persists the source URL in `{kind}_source.txt` (never `{kind}.*`, so `GetArtworkPath` only returns image files).
   - `AutoScrapeMissingCatalogCoversAsync` automatically re-fetches and overwrites any stale cached cover whenever `item.Metadata.CoverUrl` is present and differs from `GetArtworkSourceUrl(gameId, "cover")`.
 - **README header:** Once `.github/cover.jpg` exists, use a centered 2-column `<table>` with `<img src=".github/cover.jpg" alt="<Title>" width="240" />` on the left and the 2×2 progress/status badges, `Vibe coded by SheeshFr`, Golem logo, and **`Play it on Golem`** on the right.
+- **Org showcase:** When a game is marked **Finished**, its cover is prepended to the centered 4-per-row **Finished PC Ports** grid on `Golem-and-Kiln/.github/profile/README.md` (automated via `..\Kiln\tools\update_org_finished_showcase.ps1`).
 
 ---
 
