@@ -16,7 +16,8 @@ public enum GamepadNavAction
     SyncAction,
     SecondaryAction,
     PrevTab,
-    NextTab
+    NextTab,
+    Menu
 }
 
 public sealed record LinuxJsDeviceInfo(
@@ -697,7 +698,7 @@ public sealed class GamepadInputService : IDisposable
         _ => 0xFF
     };
 
-    private static bool TryMapLinuxEvdevButton(ushort evCode, bool isPlayStation, out GamepadNavAction action)
+    internal static bool TryMapLinuxEvdevButton(ushort evCode, bool isPlayStation, out GamepadNavAction action)
     {
         switch (evCode)
         {
@@ -711,13 +712,14 @@ public sealed class GamepadInputService : IDisposable
                 return true;
             case 0x136: action = GamepadNavAction.PrevTab; return true; // BTN_TL
             case 0x137: action = GamepadNavAction.NextTab; return true; // BTN_TR
+            case 0x13b: action = GamepadNavAction.Menu; return true;    // BTN_START (Start / Options / Menu)
             default:
                 action = default;
                 return false;
         }
     }
 
-    private static bool TryMapLinuxButton(byte number, bool isPlayStation, out GamepadNavAction action)
+    internal static bool TryMapLinuxButton(byte number, bool isPlayStation, out GamepadNavAction action)
     {
         if (isPlayStation)
         {
@@ -729,6 +731,7 @@ public sealed class GamepadInputService : IDisposable
                 case 3: action = GamepadNavAction.SyncAction; return true;      // Square
                 case 4: action = GamepadNavAction.PrevTab; return true;         // L1
                 case 5: action = GamepadNavAction.NextTab; return true;         // R1
+                case 9: action = GamepadNavAction.Menu; return true;            // Options
             }
         }
         else
@@ -741,6 +744,7 @@ public sealed class GamepadInputService : IDisposable
                 case 3: action = GamepadNavAction.SecondaryAction; return true; // Y
                 case 4: action = GamepadNavAction.PrevTab; return true;         // LB
                 case 5: action = GamepadNavAction.NextTab; return true;         // RB
+                case 7: action = GamepadNavAction.Menu; return true;            // Start
             }
         }
         action = default;
@@ -812,6 +816,7 @@ public sealed class GamepadInputService : IDisposable
                     if ((newlyPressed & 0x8000) != 0) Emit(GamepadNavAction.SecondaryAction); // Y / Triangle
                     if ((newlyPressed & 0x0100) != 0) Emit(GamepadNavAction.PrevTab);         // LB / L1
                     if ((newlyPressed & 0x0200) != 0) Emit(GamepadNavAction.NextTab);         // RB / R1
+                    if ((newlyPressed & 0x0010) != 0) Emit(GamepadNavAction.Menu);            // Start / Options
 
                     int dpadX = ((btns & 0x0008) != 0 ? 1 : 0) - ((btns & 0x0004) != 0 ? 1 : 0);
                     int dpadY = ((btns & 0x0002) != 0 ? 1 : 0) - ((btns & 0x0001) != 0 ? 1 : 0);

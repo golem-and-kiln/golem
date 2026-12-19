@@ -225,6 +225,48 @@
       <Setter Property="Foreground" Value="#FFFFFF" />
     </Style>
 
+    <Style Selector="Button.sideMenuBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="#CBD5E1" />
+      <Setter Property="BorderBrush" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="14,11" />
+      <Setter Property="MinHeight" Value="48" />
+      <Setter Property="FontSize" Value="14.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.sideMenuBtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1B2234" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.sideMenuBtn:focus-visible">
+      <Setter Property="BorderBrush" Value="#38BDF8" />
+      <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="Button.sideMenuBtn.active">
+      <Setter Property="Background" Value="#172544" />
+      <Setter Property="BorderBrush" Value="#2E5AA8" />
+      <Setter Property="Foreground" Value="#F8FAFC" />
+      <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style Selector="Button.sideMenuBtn.active:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#1D2F57" />
+      <Setter Property="Foreground" Value="#FFFFFF" />
+    </Style>
+    <Style Selector="Button.sideMenuBtn.danger">
+      <Setter Property="Foreground" Value="#FCA5A5" />
+    </Style>
+    <Style Selector="Button.sideMenuBtn.danger:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#2B151B" />
+      <Setter Property="BorderBrush" Value="#7F1D1D" />
+      <Setter Property="Foreground" Value="#FEE2E2" />
+    </Style>
+
     <Style Selector="Button.filterBtn">
       <Setter Property="Background" Value="#13151D" />
       <Setter Property="Foreground" Value="#94A3B8" />

@@ -1945,6 +1945,181 @@
       </Border>
     </Border>
 
+    <!-- MODAL 9: STEAMOS-STYLE POPOUT SIDE MENU -->
+    <Border x:Name="SideMenuOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Background="#99000000"
+            IsVisible="False"
+            ZIndex="108"
+            PointerPressed="OnSideMenuBackdropPressed">
+      <Border x:Name="SideMenuDrawer"
+              HorizontalAlignment="Left"
+              VerticalAlignment="Stretch"
+              Width="296"
+              Background="#11141E"
+              BorderBrush="#2A3142"
+              BorderThickness="0,0,1,0"
+              BoxShadow="12 0 40 0 #CC000000">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Border Grid.Row="0"
+                  BorderBrush="#222736"
+                  BorderThickness="0,0,0,1"
+                  Padding="20,18,20,16">
+            <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+              <Image Source="avares://Golem/Assets/golem-icon.png" Width="26" Height="26" VerticalAlignment="Center" />
+              <StackPanel Spacing="1" VerticalAlignment="Center">
+                <TextBlock Text="GOLEM"
+                           FontSize="15"
+                           FontWeight="ExtraBold"
+                           LetterSpacing="1.2"
+                           Foreground="#F8FAFC" />
+                <TextBlock x:Name="SideMenuVersionText"
+                           Text="MENU"
+                           FontSize="11"
+                           Foreground="#64748B" />
+              </StackPanel>
+            </StackPanel>
+          </Border>
+
+          <StackPanel Grid.Row="1" Margin="14,16,14,16" Spacing="6">
+            <Button x:Name="SideMenuGamesBtn"
+                    Classes="sideMenuBtn"
+                    Click="OnSideMenuGamesClicked">
+              <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                <PathIcon x:Name="SideMenuGamesIcon"
+                          Grid.Column="0"
+                          Width="18"
+                          Height="18"
+                          Margin="0,0,12,0"
+                          Foreground="#94A3B8"
+                          VerticalAlignment="Center"
+                          Data="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4-3c-.83 0-1.5-.67-1.5-1.5S18.67 9 19.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" />
+                <TextBlock Grid.Column="1" Text="Games" VerticalAlignment="Center" />
+                <Border x:Name="SideMenuGamesActiveDot"
+                        Grid.Column="2"
+                        Width="7"
+                        Height="7"
+                        CornerRadius="4"
+                        Background="#3B82F6"
+                        VerticalAlignment="Center"
+                        IsVisible="False" />
+              </Grid>
+            </Button>
+
+            <Button x:Name="SideMenuSettingsBtn"
+                    Classes="sideMenuBtn"
+                    Click="OnSideMenuSettingsClicked">
+              <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+                <PathIcon x:Name="SideMenuSettingsIcon"
+                          Grid.Column="0"
+                          Width="18"
+                          Height="18"
+                          Margin="0,0,12,0"
+                          Foreground="#94A3B8"
+                          VerticalAlignment="Center"
+                          Data="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.07,0.94l-2.03,1.58c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z" />
+                <TextBlock Grid.Column="1" Text="Settings" VerticalAlignment="Center" />
+                <Border x:Name="SideMenuSettingsActiveDot"
+                        Grid.Column="2"
+                        Width="7"
+                        Height="7"
+                        CornerRadius="4"
+                        Background="#3B82F6"
+                        VerticalAlignment="Center"
+                        IsVisible="False" />
+              </Grid>
+            </Button>
+
+            <Border Height="1" Background="#222736" Margin="6,8" />
+
+            <Button x:Name="SideMenuQuitBtn"
+                    Classes="sideMenuBtn danger"
+                    Click="OnSideMenuQuitClicked">
+              <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
+                <PathIcon Grid.Column="0"
+                          Width="18"
+                          Height="18"
+                          Margin="0,0,12,0"
+                          Foreground="#F87171"
+                          VerticalAlignment="Center"
+                          Data="M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42C17.99 7.86 19 9.81 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17C4.23 6.82 3 9.26 3 12c0 4.97 4.03 9 9 9s9-4.03 9-9c0-2.74-1.23-5.18-3.17-6.83z" />
+                <TextBlock Grid.Column="1" Text="Quit" VerticalAlignment="Center" />
+              </Grid>
+            </Button>
+          </StackPanel>
+
+          <Border Grid.Row="2"
+                  BorderBrush="#222736"
+                  BorderThickness="0,1,0,0"
+                  Padding="18,12">
+            <TextBlock Text="A / Space  Select  ·  B / Esc / Start  Close"
+                       FontSize="11"
+                       Foreground="#64748B"
+                       TextWrapping="Wrap" />
+          </Border>
+        </Grid>
+      </Border>
+    </Border>
+
+    <!-- MODAL 10: QUIT GOLEM CONFIRMATION -->
+    <Border x:Name="QuitConfirmOverlay"
+            Grid.Row="0"
+            Grid.RowSpan="2"
+            Background="#A8000000"
+            IsVisible="False"
+            ZIndex="109"
+            PointerPressed="OnQuitConfirmBackdropPressed">
+      <Border x:Name="QuitConfirmBox"
+              Background="#141824"
+              BorderBrush="#EF4444"
+              BorderThickness="1.5"
+              CornerRadius="12"
+              Padding="26,22"
+              Width="440"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              BoxShadow="0 16 44 0 #CC000000">
+        <StackPanel Spacing="14">
+          <Grid ColumnDefinitions="Auto,*">
+            <Border Grid.Column="0" Background="#B91C1C" CornerRadius="5" Padding="9,3" Margin="0,2,10,0" VerticalAlignment="Top">
+              <TextBlock Text="QUIT GOLEM" FontSize="10.5" FontWeight="ExtraBold" Foreground="#FEF2F2" />
+            </Border>
+            <TextBlock Grid.Column="1"
+                       Text="Quit Golem?"
+                       FontSize="18"
+                       FontWeight="Bold"
+                       Foreground="#F8FAFC"
+                       TextWrapping="Wrap" />
+          </Grid>
+          <TextBlock Text="Are you sure you want to quit Golem?"
+                     FontSize="13.5"
+                     LineHeight="20"
+                     Foreground="#E2E8F0"
+                     TextWrapping="Wrap" />
+          <StackPanel Orientation="Horizontal"
+                      Spacing="10"
+                      HorizontalAlignment="Right"
+                      Margin="0,4,0,0">
+            <Button x:Name="QuitConfirmNoBtn"
+                    Classes="secondaryActionBtn"
+                    MinWidth="104"
+                    Padding="22,10"
+                    Content="No"
+                    Click="OnQuitConfirmNoClicked" />
+            <Button x:Name="QuitConfirmYesBtn"
+                    Classes="primaryActionBtn"
+                    Background="#B91C1C"
+                    BorderBrush="#EF4444"
+                    MinWidth="104"
+                    Padding="22,10"
+                    Content="Yes"
+                    Click="OnQuitConfirmYesClicked" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
+
     <!-- Dedicated High-Contrast Gamepad Selection Ring Overlay -->
     <Canvas x:Name="GamepadFocusLayer"
             Grid.Row="0"

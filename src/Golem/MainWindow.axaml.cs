@@ -55,6 +55,10 @@ public partial class MainWindow : Window
     private readonly GolemSyncServer? _server;
     private readonly LanDiscoveryService? _discovery;
     private readonly TranslateTransform _updateBannerTranslate = new();
+    private readonly TranslateTransform _sideMenuTranslate = new();
+    private CancellationTokenSource? _sideMenuAnimCts;
+    private bool _sideMenuClosing;
+    private bool _selfTestQuitRequested;
     private readonly ScaleTransform _rootUiScaleTransform = new(1, 1);
     private readonly bool _headlessRender;
 
@@ -234,6 +238,7 @@ public partial class MainWindow : Window
             WindowState = WindowState.FullScreen;
         }
         UpdateBanner.RenderTransform = _updateBannerTranslate;
+        if (SideMenuDrawer is not null) SideMenuDrawer.RenderTransform = _sideMenuTranslate;
         if (RootScaleHost is not null) RootScaleHost.LayoutTransform = _rootUiScaleTransform;
         _headlessRender = headlessRender;
         UpdateLibrarySortButtonVisuals();
@@ -258,6 +263,10 @@ public partial class MainWindow : Window
         _gitHubCatalog = new GitHubCatalogService();
         _protonManager = new ProtonManagerService();
         _currentBuild = AppVersionInfo.LoadCurrent();
+        if (SideMenuVersionText is not null)
+        {
+            SideMenuVersionText.Text = $"v{_currentBuild.Version}";
+        }
         if (!headlessRender)
         {
             _gamepad = new GamepadInputService();
@@ -970,6 +979,7 @@ public partial class MainWindow : Window
         try { _focusHandoffCts?.Dispose(); } catch { }
         _focusHandoffCts = null;
         Services.GameLauncherService.TerminateActiveGameIfRunning("window_closed");
+        CancelSideMenuAnimation();
         CancelPostUpdateBannerAutoDismiss();
         CancelSmoothScroll();
         try { _cursorIdleTimer.Stop(); } catch { }
@@ -4275,6 +4285,7 @@ public partial class MainWindow : Window
             Key.Left => GamepadNavAction.Left,
             Key.Right => GamepadNavAction.Right,
             Key.Enter => GamepadNavAction.Confirm,
+            Key.Space when QuitConfirmOverlay.IsVisible || SideMenuOverlay.IsVisible => GamepadNavAction.Confirm,
             _ => null
         };
         if (keyAction is GamepadNavAction act)
@@ -4291,6 +4302,18 @@ public partial class MainWindow : Window
 
         if (e.Key is Key.Escape or Key.BrowserBack)
         {
+            if (QuitConfirmOverlay.IsVisible)
+            {
+                CancelQuitConfirm();
+                e.Handled = true;
+                return;
+            }
+            if (SideMenuOverlay.IsVisible)
+            {
+                CloseSideMenu();
+                e.Handled = true;
+                return;
+            }
             if (UpdateProgressOverlay.IsVisible)
             {
                 if (DownloadControlButtonsPanel.IsVisible && CancelDownloadBtn.IsEnabled)
@@ -4340,6 +4363,12 @@ public partial class MainWindow : Window
             if (UpdatePromptOverlay.IsVisible)
             {
                 OnPromptCancelClicked(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == Key.Escape)
+            {
+                OpenSideMenu(activateVisual: true);
                 e.Handled = true;
                 return;
             }
@@ -7954,7 +7983,7 @@ public partial class MainWindow : Window
         TryShowNextQueuedPrompt();
     }
 
-    private bool IsAnyPromptOrTransferModalOpen()
+    private bool IsOtherBlockingModalOpen()
         => UpdatePromptOverlay.IsVisible
             || UpdateProgressOverlay.IsVisible
             || UpdateCompleteOverlay.IsVisible
@@ -7963,6 +7992,245 @@ public partial class MainWindow : Window
             || DetailMoreMenuOverlay.IsVisible
             || VersionHistoryOverlay.IsVisible
             || DeleteGameOverlay.IsVisible;
+
+    private bool IsAnyPromptOrTransferModalOpen()
+        => SideMenuOverlay.IsVisible
+            || QuitConfirmOverlay.IsVisible
+            || IsOtherBlockingModalOpen();
+
+    private Button GetSideMenuCurrentSectionButton()
+        => _activePage == PageSettings ? SideMenuSettingsBtn : SideMenuGamesBtn;
+
+    private void UpdateSideMenuSectionVisuals()
+    {
+        bool inSettings = _activePage == PageSettings;
+        SideMenuGamesBtn.Classes.Set("active", !inSettings);
+        SideMenuSettingsBtn.Classes.Set("active", inSettings);
+        SideMenuGamesIcon.Foreground = Brush.Parse(!inSettings ? "#60A5FA" : "#94A3B8");
+        SideMenuSettingsIcon.Foreground = Brush.Parse(inSettings ? "#60A5FA" : "#94A3B8");
+        SideMenuGamesActiveDot.IsVisible = !inSettings;
+        SideMenuSettingsActiveDot.IsVisible = inSettings;
+    }
+
+    private void CancelSideMenuAnimation()
+    {
+        CancellationTokenSource? cts = Interlocked.Exchange(ref _sideMenuAnimCts, null);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            try { cts.Dispose(); } catch { }
+        }
+    }
+
+    private async Task AnimateSideMenuAsync(bool opening, int durationMs, CancellationToken ct, Action? onCompleted = null)
+    {
+        const double hiddenX = -310.0;
+        double startX = _sideMenuTranslate.X;
+        double endX = opening ? 0.0 : hiddenX;
+        double startOpacity = SideMenuOverlay.Opacity;
+        double endOpacity = opening ? 1.0 : 0.0;
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!ct.IsCancellationRequested && !_shuttingDown && SideMenuOverlay.IsVisible)
+        {
+            double t = Math.Clamp(sw.Elapsed.TotalMilliseconds / Math.Max(1, durationMs), 0.0, 1.0);
+            double ease = 1.0 - Math.Pow(1.0 - t, 3.0);
+
+            _sideMenuTranslate.X = startX + ((endX - startX) * ease);
+            SideMenuOverlay.Opacity = startOpacity + ((endOpacity - startOpacity) * ease);
+            if (opening)
+            {
+                UpdateGamepadFocusRingPosition();
+            }
+
+            if (t >= 1.0)
+            {
+                break;
+            }
+
+            try
+            {
+                await Task.Delay(16, ct).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+
+        if (ct.IsCancellationRequested || _shuttingDown) return;
+
+        _sideMenuTranslate.X = endX;
+        SideMenuOverlay.Opacity = endOpacity;
+        if (opening)
+        {
+            UpdateGamepadFocusRingPosition();
+        }
+        onCompleted?.Invoke();
+    }
+
+    private void OpenSideMenu(bool activateVisual = true)
+    {
+        if (_shuttingDown || _capturingEntry is not null || IsOtherBlockingModalOpen()) return;
+
+        CancelSideMenuAnimation();
+        _sideMenuClosing = false;
+
+        if (!SideMenuOverlay.IsVisible && GetActiveGamepadFocusRoot() is null)
+        {
+            SavePageFocus(_activePage, _highlightedGamepadControl);
+        }
+
+        UpdateSideMenuSectionVisuals();
+        QuitConfirmOverlay.IsVisible = false;
+        SideMenuOverlay.IsVisible = true;
+
+        Button startBtn = GetSideMenuCurrentSectionButton();
+        SetGamepadFocus(startBtn, bringIntoView: false, activateVisual: activateVisual);
+
+        if (_runningSelfTest || _headlessRender)
+        {
+            _sideMenuTranslate.X = 0.0;
+            SideMenuOverlay.Opacity = 1.0;
+            UpdateGamepadFocusRingPosition();
+            return;
+        }
+
+        if (_sideMenuTranslate.X > -1.0 && SideMenuOverlay.Opacity > 0.99)
+        {
+            _sideMenuTranslate.X = -310.0;
+            SideMenuOverlay.Opacity = 0.0;
+        }
+
+        var cts = new CancellationTokenSource();
+        _sideMenuAnimCts = cts;
+        _ = AnimateSideMenuAsync(opening: true, durationMs: 180, cts.Token);
+    }
+
+    private void CloseSideMenu(bool immediate = false, bool restoreFocus = true)
+    {
+        CancelSideMenuAnimation();
+        QuitConfirmOverlay.IsVisible = false;
+
+        if (!SideMenuOverlay.IsVisible)
+        {
+            _sideMenuClosing = false;
+            return;
+        }
+
+        void FinishClose()
+        {
+            _sideMenuClosing = false;
+            SideMenuOverlay.IsVisible = false;
+            _sideMenuTranslate.X = 0.0;
+            SideMenuOverlay.Opacity = 1.0;
+            if (restoreFocus)
+            {
+                RestoreFocusAfterModalClosed();
+                TryShowNextQueuedPrompt();
+            }
+        }
+
+        if (immediate || _runningSelfTest || _headlessRender || _shuttingDown)
+        {
+            FinishClose();
+            return;
+        }
+
+        _sideMenuClosing = true;
+        if (GamepadFocusRing is not null) GamepadFocusRing.IsVisible = false;
+        var cts = new CancellationTokenSource();
+        _sideMenuAnimCts = cts;
+        _ = AnimateSideMenuAsync(opening: false, durationMs: 150, cts.Token, FinishClose);
+    }
+
+    private void OnSideMenuBackdropPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, SideMenuOverlay))
+        {
+            CloseSideMenu();
+            e.Handled = true;
+        }
+    }
+
+    private void OnSideMenuGamesClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_sideMenuClosing) return;
+        if (_activePage != PageLibrary)
+        {
+            RefreshLibrary();
+            SwitchPage(PageLibrary);
+        }
+        CloseSideMenu(restoreFocus: true);
+    }
+
+    private void OnSideMenuSettingsClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_sideMenuClosing) return;
+        if (_activePage != PageSettings)
+        {
+            UpdateLanStatusBadge();
+            UpdatePeersUi();
+            SwitchPage(PageSettings);
+            SelectSettingsSection(_activeSettingsSection);
+        }
+        CloseSideMenu(restoreFocus: true);
+    }
+
+    private void OnSideMenuQuitClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_sideMenuClosing) return;
+        QuitConfirmOverlay.IsVisible = true;
+        SetGamepadFocus(QuitConfirmNoBtn, bringIntoView: false, activateVisual: true);
+        Dispatcher.UIThread.Post(UpdateGamepadFocusRingPosition, DispatcherPriority.Render);
+    }
+
+    private void CancelQuitConfirm()
+    {
+        if (!QuitConfirmOverlay.IsVisible) return;
+        QuitConfirmOverlay.IsVisible = false;
+        if (SideMenuOverlay.IsVisible)
+        {
+            SetGamepadFocus(SideMenuQuitBtn, bringIntoView: false, activateVisual: true);
+            Dispatcher.UIThread.Post(UpdateGamepadFocusRingPosition, DispatcherPriority.Render);
+        }
+        else
+        {
+            RestoreFocusAfterModalClosed();
+        }
+    }
+
+    private void OnQuitConfirmNoClicked(object? sender, RoutedEventArgs e) => CancelQuitConfirm();
+
+    private void OnQuitConfirmBackdropPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, QuitConfirmOverlay))
+        {
+            CancelQuitConfirm();
+            e.Handled = true;
+        }
+    }
+
+    private void OnQuitConfirmYesClicked(object? sender, RoutedEventArgs e) => ConfirmQuitApplication();
+
+    private void ConfirmQuitApplication()
+    {
+        if (_runningSelfTest)
+        {
+            _selfTestQuitRequested = true;
+            return;
+        }
+        QuitConfirmOverlay.IsVisible = false;
+        SideMenuOverlay.IsVisible = false;
+        if (Program.RequestShutdownCallback is not null)
+        {
+            Program.RequestShutdownCallback.Invoke();
+        }
+        else
+        {
+            Close();
+        }
+    }
 
     private void EnqueueOrShowPromptModal(Action showAction)
     {
@@ -9002,6 +9270,8 @@ public partial class MainWindow : Window
 
     private Control? GetActiveGamepadFocusRoot()
     {
+        if (QuitConfirmOverlay.IsVisible) return QuitConfirmOverlay;
+        if (SideMenuOverlay.IsVisible) return SideMenuOverlay;
         if (DeleteGameOverlay.IsVisible) return DeleteGameOverlay;
         if (VersionHistoryOverlay.IsVisible) return VersionHistoryOverlay;
         if (DetailMoreMenuOverlay.IsVisible) return DetailMoreMenuOverlay;
@@ -9096,6 +9366,8 @@ public partial class MainWindow : Window
 
     private Control? GetDefaultGamepadFocusControl()
     {
+        if (QuitConfirmOverlay.IsVisible) return QuitConfirmNoBtn;
+        if (SideMenuOverlay.IsVisible) return GetSideMenuCurrentSectionButton();
         if (DeleteGameOverlay.IsVisible)
             return _deleteGameStep == 2 ? DeleteStep2YesBtn : DeleteStep1CancelBtn;
         if (VersionHistoryOverlay.IsVisible) return VersionHistoryCloseBtn;
@@ -9677,6 +9949,54 @@ public partial class MainWindow : Window
             _lastGamepadNavActionUtc = DateTime.UtcNow;
         }
 
+        if (QuitConfirmOverlay.IsVisible)
+        {
+            if (action is GamepadNavAction.Left or GamepadNavAction.Right or GamepadNavAction.Up or GamepadNavAction.Down)
+            {
+                MoveGamepadFocus(action);
+            }
+            else if (action == GamepadNavAction.Confirm)
+            {
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
+                {
+                    CancelQuitConfirm();
+                }
+            }
+            else if (action is GamepadNavAction.Back or GamepadNavAction.Menu)
+            {
+                CancelQuitConfirm();
+            }
+            return;
+        }
+
+        if (SideMenuOverlay.IsVisible)
+        {
+            if (_sideMenuClosing)
+            {
+                if (action == GamepadNavAction.Menu)
+                {
+                    OpenSideMenu(activateVisual: true);
+                }
+                return;
+            }
+            if (action is GamepadNavAction.Up or GamepadNavAction.Down or GamepadNavAction.Left or GamepadNavAction.Right)
+            {
+                MoveGamepadFocus(action);
+            }
+            else if (action == GamepadNavAction.Confirm)
+            {
+                if (!ActivateGamepadFocusedControl(GetCurrentGamepadFocusedControl()))
+                {
+                    CloseSideMenu();
+                }
+            }
+            else if (action is GamepadNavAction.Back or GamepadNavAction.Menu)
+            {
+                CloseSideMenu();
+            }
+            return;
+        }
+
         if (UpdateProgressOverlay.IsVisible)
         {
             if (DownloadControlButtonsPanel.IsVisible)
@@ -9826,6 +10146,9 @@ public partial class MainWindow : Window
 
         switch (action)
         {
+            case GamepadNavAction.Menu:
+                OpenSideMenu(activateVisual: true);
+                return;
             case GamepadNavAction.PrevTab:
             case GamepadNavAction.NextTab:
                 if (IsBrowsePage(_activePage))
@@ -12475,6 +12798,133 @@ public partial class MainWindow : Window
                     RenderDownloadsCards();
                 }
                 Console.WriteLine("[self-test] Stable vs Beta Play Channels (GitHub topics + UI filtering) (OK)");
+
+                // 27. SteamOS popout side menu & quit confirmation
+                Assert(GamepadInputService.TryMapLinuxEvdevButton(0x13b, false, out GamepadNavAction startEvAction)
+                    && startEvAction == GamepadNavAction.Menu,
+                    "Linux evdev BTN_START (0x13b) must map to GamepadNavAction.Menu");
+                Assert(GamepadInputService.TryMapLinuxButton(7, isPlayStation: false, out GamepadNavAction xboxStartAction)
+                    && xboxStartAction == GamepadNavAction.Menu,
+                    "Linux Xbox/Deck fallback button 7 must map to GamepadNavAction.Menu");
+                Assert(GamepadInputService.TryMapLinuxButton(9, isPlayStation: true, out GamepadNavAction psOptionsAction)
+                    && psOptionsAction == GamepadNavAction.Menu,
+                    "Linux PlayStation fallback button 9 must map to GamepadNavAction.Menu");
+
+                _selfTestQuitRequested = false;
+                CloseSideMenu(immediate: true, restoreFocus: false);
+                SwitchPage(PageLibrary);
+                UpdateLayout();
+
+                // Open via gamepad Start (Menu) on Library -> starts on Games
+                HandleGamepadAction(GamepadNavAction.Menu);
+                UpdateLayout();
+                Assert(SideMenuOverlay.IsVisible
+                    && ReferenceEquals(_highlightedGamepadControl, SideMenuGamesBtn)
+                    && SideMenuGamesBtn.Classes.Contains("active"),
+                    "Opening side menu from Library must show overlay and start focused on active Games button");
+
+                // Close via gamepad B (Back)
+                HandleGamepadAction(GamepadNavAction.Back);
+                Assert(!SideMenuOverlay.IsVisible, "B must close the side menu");
+
+                // Open via Escape key on Library -> starts on Games, move Down to Settings, Confirm closes & navigates
+                OnWindowKeyDown(this, new KeyEventArgs { Key = Key.Escape });
+                UpdateLayout();
+                Assert(SideMenuOverlay.IsVisible && ReferenceEquals(_highlightedGamepadControl, SideMenuGamesBtn),
+                    "Escape must open side menu focused on Games when on Library");
+                HandleGamepadAction(GamepadNavAction.Down);
+                Assert(ReferenceEquals(_highlightedGamepadControl, SideMenuSettingsBtn),
+                    "Down from Games must focus Settings in side menu");
+                HandleGamepadAction(GamepadNavAction.Confirm);
+                UpdateLayout();
+                Assert(!SideMenuOverlay.IsVisible && _activePage == PageSettings,
+                    "Confirming Settings in side menu must close menu and open Settings page");
+
+                // Open via Escape key on Settings -> starts on Settings
+                OnWindowKeyDown(this, new KeyEventArgs { Key = Key.Escape });
+                UpdateLayout();
+                Assert(SideMenuOverlay.IsVisible
+                    && ReferenceEquals(_highlightedGamepadControl, SideMenuSettingsBtn)
+                    && SideMenuSettingsBtn.Classes.Contains("active"),
+                    "Opening side menu from Settings must start focused on active Settings button");
+
+                // Move Down to Quit -> Confirm opens Quit confirm with default focus on No
+                HandleGamepadAction(GamepadNavAction.Down);
+                Assert(ReferenceEquals(_highlightedGamepadControl, SideMenuQuitBtn),
+                    "Down from Settings must focus Quit in side menu");
+                HandleGamepadAction(GamepadNavAction.Confirm);
+                UpdateLayout();
+                Assert(QuitConfirmOverlay.IsVisible
+                    && SideMenuOverlay.IsVisible
+                    && ReferenceEquals(_highlightedGamepadControl, QuitConfirmNoBtn),
+                    "Quit confirmation must appear over open side menu with default focus on No");
+
+                // Pressing Confirm on default No cancels and resumes at side menu
+                HandleGamepadAction(GamepadNavAction.Confirm);
+                Assert(!QuitConfirmOverlay.IsVisible
+                    && SideMenuOverlay.IsVisible
+                    && !_selfTestQuitRequested
+                    && ReferenceEquals(_highlightedGamepadControl, SideMenuQuitBtn),
+                    "Confirming default No must cancel quit and resume at side menu");
+
+                // Pressing B cancels Quit confirm and resumes at side menu
+                OnSideMenuQuitClicked(this, new RoutedEventArgs());
+                UpdateLayout();
+                HandleGamepadAction(GamepadNavAction.Back);
+                Assert(!QuitConfirmOverlay.IsVisible
+                    && SideMenuOverlay.IsVisible
+                    && ReferenceEquals(_highlightedGamepadControl, SideMenuQuitBtn),
+                    "B during quit confirmation must cancel and resume at side menu");
+
+                // Pressing Escape cancels Quit confirm and resumes at side menu
+                OnSideMenuQuitClicked(this, new RoutedEventArgs());
+                UpdateLayout();
+                OnWindowKeyDown(this, new KeyEventArgs { Key = Key.Escape });
+                Assert(!QuitConfirmOverlay.IsVisible
+                    && SideMenuOverlay.IsVisible
+                    && ReferenceEquals(_highlightedGamepadControl, SideMenuQuitBtn),
+                    "Escape during quit confirmation must cancel and resume at side menu");
+
+                // Move Right to Yes and confirm with Spacebar
+                OnSideMenuQuitClicked(this, new RoutedEventArgs());
+                UpdateLayout();
+                HandleGamepadAction(GamepadNavAction.Right);
+                Assert(ReferenceEquals(_highlightedGamepadControl, QuitConfirmYesBtn),
+                    "Right from No must move focus to Yes in quit confirmation");
+                OnWindowKeyDown(this, new KeyEventArgs { Key = Key.Space });
+                Assert(_selfTestQuitRequested, "Spacebar on Yes must trigger quit confirmation");
+
+                // Move Right to Yes and confirm with A (Confirm)
+                _selfTestQuitRequested = false;
+                CancelQuitConfirm();
+                OnSideMenuQuitClicked(this, new RoutedEventArgs());
+                UpdateLayout();
+                HandleGamepadAction(GamepadNavAction.Right);
+                HandleGamepadAction(GamepadNavAction.Confirm);
+                Assert(_selfTestQuitRequested, "A (Confirm) on Yes must trigger quit confirmation");
+                _selfTestQuitRequested = false;
+
+                // Cancel Quit confirm, move Up twice to Games and confirm -> closes menu & navigates to Library
+                CancelQuitConfirm();
+                HandleGamepadAction(GamepadNavAction.Up);
+                Assert(ReferenceEquals(_highlightedGamepadControl, SideMenuSettingsBtn),
+                    "Up from Quit must focus Settings in side menu");
+                HandleGamepadAction(GamepadNavAction.Up);
+                Assert(ReferenceEquals(_highlightedGamepadControl, SideMenuGamesBtn),
+                    "Up from Settings must focus Games in side menu");
+                HandleGamepadAction(GamepadNavAction.Confirm);
+                UpdateLayout();
+                Assert(!SideMenuOverlay.IsVisible && _activePage == PageLibrary,
+                    "Confirming Games in side menu must close menu and navigate to Library");
+
+                // Start button toggles side menu open (focused on Games) and back closed
+                HandleGamepadAction(GamepadNavAction.Menu);
+                UpdateLayout();
+                Assert(SideMenuOverlay.IsVisible && ReferenceEquals(_highlightedGamepadControl, SideMenuGamesBtn),
+                    "Start must re-open side menu focused on Games");
+                HandleGamepadAction(GamepadNavAction.Menu);
+                Assert(!SideMenuOverlay.IsVisible, "Start must close side menu when already open");
+                Console.WriteLine("[self-test] SteamOS popout side menu & quit confirmation (OK)");
             }
             finally
             {
