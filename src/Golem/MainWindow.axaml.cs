@@ -148,6 +148,7 @@ public partial class MainWindow : Window
     private bool _checkingSelectedGameUpdate;
     private bool _installingUpdate;
     private bool _sendingAllSaves;
+    private Task? _recoverUncleanSessionTask;
     private bool _retriedUpdateOnLanPeer;
     private Task<bool>? _activeCatalogTask;
     private bool _catalogLoadedOnce;
@@ -878,7 +879,7 @@ public partial class MainWindow : Window
         UpdatePeersUi();
         StartRomsFolderWatcher();
         _ = ReappraiseRomsAsync();
-        _ = RecoverUncleanLaunchSessionAsync();
+        _recoverUncleanSessionTask = RecoverUncleanLaunchSessionAsync();
         _ = SyncMissingArtAndMetaFromBuildAsync();
         _ = LoadCatalogAsync();
 
@@ -2387,6 +2388,8 @@ public partial class MainWindow : Window
         if (res == SaveConflictResolution.UseIncoming)
         {
             _storage.MarkAllCurrentSavesOrigin(gameId, "Kiln");
+            SaveRevisionState rev = _storage.RefreshSaveRevision(gameId, "Golem");
+            _storage.RecordSyncedSaveRevision(gameId, Math.Max(1, rev.Revision), "Kiln");
         }
         else if (res == SaveConflictResolution.KeepBoth)
         {
@@ -5247,6 +5250,17 @@ public partial class MainWindow : Window
             }
         });
 
+        if (_recoverUncleanSessionTask is { IsCompleted: false } recTask)
+        {
+            try
+            {
+                await recTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch
+            {
+            }
+        }
+
         string memcardDirPreLaunch = _storage.GetGameMemcardDir(launchedGame.GameId);
         bool hasLocalSaves = Directory.Exists(memcardDirPreLaunch)
             && Directory.EnumerateFiles(memcardDirPreLaunch, "*", SearchOption.AllDirectories).Any();
@@ -5525,6 +5539,7 @@ public partial class MainWindow : Window
         string tmpZip = Path.Combine(_storage.SavesStagingDir, $".push_{Guid.NewGuid():N}.zip");
         try
         {
+            SaveRevisionState rev = _storage.RefreshSaveRevision(game.GameId, "Golem");
             if (_catalogViaReversePush || target is null)
             {
                 if (!CanReachAnyBuildPeer())
@@ -5540,11 +5555,18 @@ public partial class MainWindow : Window
                     throw new InvalidOperationException(res.Message);
                 }
                 SetStatus($"PC Save Send: {res.Message}");
+                var parsed = ParseReverseSaveSendResult(res.Message);
+                if (parsed.Status is SaveSyncStatus.AutoPromoted or SaveSyncStatus.Identical)
+                {
+                    int catRev = parsed.Status == SaveSyncStatus.Identical
+                        ? (_catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase))?.SaveRevision ?? 0)
+                        : 0;
+                    _storage.RecordSyncedSaveRevision(game.GameId, Math.Max(1, Math.Max(rev.Revision, catRev)), "Golem");
+                }
                 RefreshLibrary();
-                return ParseReverseSaveSendResult(res.Message);
+                return parsed;
             }
 
-            SaveRevisionState rev = _storage.RefreshSaveRevision(game.GameId, "Golem");
             SetStatus($"Packing & sending saves (r{rev.Revision}) for {game.GameTitle}...");
             await SaveStagingManager.CreateSaveZipAsync(
                 memcardDir,
@@ -5554,12 +5576,14 @@ public partial class MainWindow : Window
                 _storage.Settings.DeviceAlias,
                 tmpZip,
                 rev.Revision,
-                rev.LastSyncedRevision);
+                rev.LastSyncedRevision,
+                CancellationToken.None,
+                rev.LastSyncedCompositeSha256);
 
             SaveSyncResponse? resp = await _client.PushSavesAsync(target.Value.Host, target.Value.Port, game.GameId, tmpZip);
             if (resp is not null && resp.Status is SaveSyncStatus.AutoPromoted or SaveSyncStatus.Identical)
             {
-                _storage.RecordSyncedSaveRevision(game.GameId, Math.Max(1, rev.Revision), "Golem");
+                _storage.RecordSyncedSaveRevision(game.GameId, Math.Max(1, Math.Max(rev.Revision, resp.EffectiveRevision)), "Golem");
             }
             string statusMsg = resp is null ? "Saves sent to PC." : $"PC Save Send: {resp.Status} — {resp.Message}";
             SetStatus(statusMsg);
@@ -5574,6 +5598,7 @@ public partial class MainWindow : Window
                 try
                 {
                     _catalogViaReversePush = true;
+                    SaveRevisionState rev = _storage.RefreshSaveRevision(game.GameId, "Golem");
                     SetStatus($"Requesting PC to pull saves for {game.GameTitle}...");
                     var res = await SendReverseRequestAndWaitAsync("push_saves", game.GameId, null, TimeSpan.FromSeconds(60));
                     if (!string.Equals(res.Phase, "completed", StringComparison.OrdinalIgnoreCase))
@@ -5581,8 +5606,16 @@ public partial class MainWindow : Window
                         throw new InvalidOperationException(res.Message);
                     }
                     SetStatus($"PC Save Send: {res.Message}");
+                    var parsed = ParseReverseSaveSendResult(res.Message);
+                    if (parsed.Status is SaveSyncStatus.AutoPromoted or SaveSyncStatus.Identical)
+                    {
+                        int catRev = parsed.Status == SaveSyncStatus.Identical
+                            ? (_catalog.FirstOrDefault(c => string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase))?.SaveRevision ?? 0)
+                            : 0;
+                        _storage.RecordSyncedSaveRevision(game.GameId, Math.Max(1, Math.Max(rev.Revision, catRev)), "Golem");
+                    }
                     RefreshLibrary();
-                    return ParseReverseSaveSendResult(res.Message);
+                    return parsed;
                 }
                 catch (Exception revEx)
                 {
@@ -5739,19 +5772,28 @@ public partial class MainWindow : Window
         {
             CatalogGameItem? cat = _catalog.FirstOrDefault(c =>
                 string.Equals(c.GameId, game.GameId, StringComparison.OrdinalIgnoreCase));
-            if (cat is not null && !string.IsNullOrEmpty(cat.SaveCompositeSha256))
+            SaveRevisionState localRev = _storage.RefreshSaveRevision(game.GameId, "Golem");
+            if (cat is not null
+                && !string.IsNullOrEmpty(cat.SaveCompositeSha256)
+                && !string.IsNullOrEmpty(localRev.CompositeSha256)
+                && string.Equals(localRev.CompositeSha256, cat.SaveCompositeSha256, StringComparison.OrdinalIgnoreCase))
             {
-                SaveRevisionState localRev = _storage.RefreshSaveRevision(game.GameId, "Golem");
-                if (string.Equals(localRev.CompositeSha256, cat.SaveCompositeSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    return;
-                }
-                bool localStrictlyAhead = localRev.Revision > cat.SaveRevision
-                    && cat.SaveRevision <= localRev.LastSyncedRevision;
-                if (localStrictlyAhead)
-                {
-                    return;
-                }
+                return;
+            }
+
+            bool localHasSaveData = !string.IsNullOrEmpty(localRev.CompositeSha256);
+            bool localModifiedSinceSync = localHasSaveData
+                && (localRev.Revision > localRev.LastSyncedRevision
+                    || (localRev.LastSyncedRevision == 0 && localRev.Revision > 0)
+                    || (!string.IsNullOrEmpty(localRev.LastSyncedCompositeSha256)
+                        && !string.Equals(localRev.CompositeSha256, localRev.LastSyncedCompositeSha256, StringComparison.OrdinalIgnoreCase)));
+
+            // Never pull remote saves over unsynced local offline progress; safely push upward instead (PC holds conflict if diverged).
+            if (localModifiedSinceSync)
+            {
+                SetStatus($"Preserving local offline saves for {game.GameTitle} and syncing to Kiln...");
+                await SendGameSavesCoreAsync(game, ResolveBuildTarget(), silentIfEmpty: true);
+                return;
             }
 
             (string Host, int Port)? target = ResolveBuildTarget();
@@ -5775,7 +5817,7 @@ public partial class MainWindow : Window
                 using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(3000));
                 await _client.PullSavesAsync(target.Value.Host, target.Value.Port, game.GameId, tmpZip, cts.Token);
 
-                SaveRevisionState localRev = _storage.RefreshSaveRevision(game.GameId, "Golem");
+                localRev = _storage.RefreshSaveRevision(game.GameId, "Golem");
                 SaveSyncResponse resp = await SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
                     tmpZip,
                     _storage.GetGameMemcardDir(game.GameId),
@@ -5792,6 +5834,11 @@ public partial class MainWindow : Window
                     _storage.MarkAllCurrentSavesOrigin(game.GameId, "Kiln");
                     RefreshLibrary();
                     SetStatus($"Pre-launch save sync: loaded latest {game.GameTitle} saves from Kiln.");
+                }
+                else if (resp.Status == SaveSyncStatus.ConflictHeld)
+                {
+                    RefreshLibrary();
+                    SetStatus($"Pre-launch save sync: kept your local {game.GameTitle} saves (conflict held in Saves panel).");
                 }
             }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or TimeoutException)
@@ -5970,7 +6017,7 @@ public partial class MainWindow : Window
                 List<string> logs = GameLauncherService.CollectSessionCrashLogs(rec.ReleaseDir, rec.ExeDir, startedUtc, protonLogDir);
                 bool hasHardCrash = BugBundlePacker.HasHardCrashArtifact(logs);
                 bool hasFatalLog = BugBundlePacker.HasFatalLogSignature(
-                    BugBundlePacker.ReadLogTailForSession(_storage, rec.GameId));
+                    BugBundlePacker.ReadLogTailForSession(_storage, rec.GameId, sessionStartOffset: rec.LogStartOffset, sessionStartedUtc: startedUtc));
 
                 return (Rec: rec, Logs: logs, HasHardCrash: hasHardCrash, HasFatalLog: hasFatalLog, StartedUtc: startedUtc, ActualDuration: actualDuration);
             }).ConfigureAwait(false);
@@ -12033,7 +12080,110 @@ public partial class MainWindow : Window
                     Assert(File.ReadAllBytes(Path.Combine(migDst, "controller_pak_p1.pak"))[0x70] == 0x42
                         && File.Exists(Path.Combine(migDst, "extra.txt")),
                         "CopyMissingFilesOnly must never overwrite existing sacred saves while migrating missing files");
-                    Console.WriteLine("[self-test] Save sync GPK1 guard, manual force-overwrite push & non-overwriting symlink migration (OK)");
+
+                    // 14b. Legion Go S regression: local offline r3 (newer) vs remote r5/base=5 (older) must HOLD conflict, never overwrite
+                    string legLive = Path.Combine(saveTestRoot, "leg_live");
+                    string legRemote = Path.Combine(saveTestRoot, "leg_remote");
+                    string legStage = Path.Combine(saveTestRoot, "leg_stage");
+                    string legBak = Path.Combine(saveTestRoot, "leg_bak");
+                    string legRevFile = Path.Combine(saveTestRoot, "leg_rev.json");
+                    string legZip = Path.Combine(saveTestRoot, "leg_old.zip");
+                    Directory.CreateDirectory(legLive);
+                    Directory.CreateDirectory(legRemote);
+                    byte[] dayProgressPak = new byte[0x200];
+                    dayProgressPak[0] = (byte)'G'; dayProgressPak[1] = (byte)'P'; dayProgressPak[2] = (byte)'K'; dayProgressPak[3] = (byte)'1';
+                    dayProgressPak[0x70] = 0xAA;
+                    byte[] weekOldPak = new byte[0x200];
+                    weekOldPak[0] = (byte)'G'; weekOldPak[1] = (byte)'P'; weekOldPak[2] = (byte)'K'; weekOldPak[3] = (byte)'1';
+                    weekOldPak[0x70] = 0x11;
+                    string legLivePak = Path.Combine(legLive, "controller_pak_p1.pak");
+                    string legRemotePak = Path.Combine(legRemote, "controller_pak_p1.pak");
+                    File.WriteAllBytes(legLivePak, dayProgressPak);
+                    File.SetLastWriteTimeUtc(legLivePak, DateTime.UtcNow);
+                    SaveRevisionState legSynced = SaveRevisionTracker.RecordSyncedState(legLive, legRevFile, "cvl-test", 2, "Golem");
+                    // Simulate offline edit bumping local to r3
+                    dayProgressPak[0x71] = 0xBB;
+                    File.WriteAllBytes(legLivePak, dayProgressPak);
+                    File.SetLastWriteTimeUtc(legLivePak, DateTime.UtcNow.AddSeconds(10));
+                    SaveRevisionState legLocalR3 = SaveRevisionTracker.RefreshAndGetState(legLive, legRevFile, "cvl-test", "Golem");
+                    Assert(legLocalR3.Revision == 3 && legLocalR3.LastSyncedRevision == 2,
+                        $"Offline edit should advance revision to r3 while LastSynced stays r2 (got r{legLocalR3.Revision}/sync={legLocalR3.LastSyncedRevision})");
+                    File.WriteAllBytes(legRemotePak, weekOldPak);
+                    File.SetLastWriteTimeUtc(legRemotePak, DateTime.UtcNow.AddDays(-7));
+                    Task.Run(() => SaveStagingManager.CreateSaveZipAsync(legRemote, "cvl-test", "Castlevania", "n64", "PC", legZip, saveRevision: 5, baseRevision: 5))
+                        .GetAwaiter().GetResult();
+                    SaveSyncResponse legResp = Task.Run(() => SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                        legZip, legLive, legStage, legBak, "cvl-test", "Castlevania", "n64", legLocalR3, legRevFile, "Kiln"))
+                        .GetAwaiter().GetResult();
+                    Assert(legResp.Status == SaveSyncStatus.ConflictHeld && File.ReadAllBytes(legLivePak)[0x70] == 0xAA,
+                        $"Older remote r5/base=5 must NOT overwrite newer offline local r3 (got {legResp.Status})");
+
+                    // 14c. Unmodified local r2/lastSynced=2 vs remote r5/base=5 with older timestamp / mismatched base hash -> ConflictHeld
+                    string unmodLive = Path.Combine(saveTestRoot, "unmod_live");
+                    string unmodRevFile = Path.Combine(saveTestRoot, "unmod_rev.json");
+                    Directory.CreateDirectory(unmodLive);
+                    string unmodLivePak = Path.Combine(unmodLive, "controller_pak_p1.pak");
+                    File.WriteAllBytes(unmodLivePak, dayProgressPak);
+                    File.SetLastWriteTimeUtc(unmodLivePak, DateTime.UtcNow);
+                    SaveRevisionState unmodState = SaveRevisionTracker.RecordSyncedState(unmodLive, unmodRevFile, "cvl-test", 2, "Golem");
+                    string legZipMismatch = Path.Combine(saveTestRoot, "leg_mismatch.zip");
+                    Task.Run(() => SaveStagingManager.CreateSaveZipAsync(legRemote, "cvl-test", "Castlevania", "n64", "PC", legZipMismatch, saveRevision: 5, baseRevision: 5, baseCompositeSha256: "deadbeef"))
+                        .GetAwaiter().GetResult();
+                    SaveSyncResponse unmodResp = Task.Run(() => SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                        legZipMismatch, unmodLive, Path.Combine(saveTestRoot, "unmod_stage"), Path.Combine(saveTestRoot, "unmod_bak"), "cvl-test", "Castlevania", "n64", unmodState, unmodRevFile, "Kiln"))
+                        .GetAwaiter().GetResult();
+                    Assert(unmodResp.Status == SaveSyncStatus.ConflictHeld && File.ReadAllBytes(unmodLivePak)[0x70] == 0xAA,
+                        $"Unmodified local save must hold conflict when remote is older or has mismatched BaseCompositeSha256 (got {unmodResp.Status})");
+
+                    // 14d. Valid 3-way hash fast-forward -> AutoPromoted, backup verified, LastSyncedCompositeSha256 updated, EffectiveRevision == 3
+                    string ffZip = Path.Combine(saveTestRoot, "ff.zip");
+                    byte[] ffNewPak = (byte[])dayProgressPak.Clone();
+                    ffNewPak[0x72] = 0xCC;
+                    File.WriteAllBytes(legRemotePak, ffNewPak);
+                    File.SetLastWriteTimeUtc(legRemotePak, DateTime.UtcNow.AddMinutes(5));
+                    Task.Run(() => SaveStagingManager.CreateSaveZipAsync(legRemote, "cvl-test", "Castlevania", "n64", "PC", ffZip, saveRevision: 3, baseRevision: 2, baseCompositeSha256: unmodState.CompositeSha256))
+                        .GetAwaiter().GetResult();
+                    SaveSyncResponse ffResp = Task.Run(() => SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                        ffZip, unmodLive, Path.Combine(saveTestRoot, "ff_stage"), Path.Combine(saveTestRoot, "ff_bak"), "cvl-test", "Castlevania", "n64", unmodState, unmodRevFile, "Kiln"))
+                        .GetAwaiter().GetResult();
+                    SaveRevisionState afterFf = SaveRevisionTracker.LoadState(unmodRevFile, "cvl-test");
+                    Assert(ffResp.Status == SaveSyncStatus.AutoPromoted
+                        && ffResp.EffectiveRevision == 3
+                        && !string.IsNullOrEmpty(ffResp.BackupDir)
+                        && Directory.Exists(ffResp.BackupDir)
+                        && File.ReadAllBytes(unmodLivePak)[0x72] == 0xCC
+                        && afterFf.LastSyncedCompositeSha256 == afterFf.CompositeSha256,
+                        $"Valid 3-way fast-forward must promote cleanly with verified backup and synced hash (got {ffResp.Status}, eff=r{ffResp.EffectiveRevision})");
+
+                    // 14e. mods.json changes must NOT change ComputeCompositeSha256 or bump SaveRevision
+                    string metaHashBefore = SaveRevisionTracker.ComputeCompositeSha256(unmodLive);
+                    File.WriteAllText(Path.Combine(unmodLive, "mods.json"), "{\"enabled\":[\"test\"]}");
+                    File.WriteAllText(Path.Combine(unmodLive, "mods.json.bak"), "{\"enabled\":[]}");
+                    SaveRevisionState afterMeta = SaveRevisionTracker.RefreshAndGetState(unmodLive, unmodRevFile, "cvl-test", "Golem");
+                    Assert(afterMeta.CompositeSha256 == metaHashBefore && afterMeta.Revision == afterFf.Revision,
+                        "Changing mods.json/mods.json.bak must not change save composite hash or bump SaveRevision");
+
+                    // 14f. Corrupt/tampered save zip (SHA-256 mismatch vs manifest) -> ConflictHeld, live save untouched
+                    string badZip = Path.Combine(saveTestRoot, "bad.zip");
+                    File.Copy(ffZip, badZip, overwrite: true);
+                    using (var z = System.IO.Compression.ZipFile.Open(badZip, System.IO.Compression.ZipArchiveMode.Update))
+                    {
+                        var ent = z.GetEntry("files/controller_pak_p1.pak")!;
+                        ent.Delete();
+                        var badEnt = z.CreateEntry("files/controller_pak_p1.pak");
+                        using var s = badEnt.Open();
+                        var corrupted = (byte[])ffNewPak.Clone();
+                        corrupted[0x73] = 0xEE;
+                        s.Write(corrupted, 0, corrupted.Length);
+                    }
+                    SaveSyncResponse badResp = Task.Run(() => SaveStagingManager.StageAndEvaluateIncomingSaveZipAsync(
+                        badZip, unmodLive, Path.Combine(saveTestRoot, "bad_stage"), Path.Combine(saveTestRoot, "bad_bak"), "cvl-test", "Castlevania", "n64", afterMeta, unmodRevFile, "Kiln", forceOverwrite: true))
+                        .GetAwaiter().GetResult();
+                    Assert(badResp.Status == SaveSyncStatus.ConflictHeld && File.ReadAllBytes(unmodLivePak)[0x73] == 0x00,
+                        $"Tampered save zip must be rejected even under forceOverwrite (got {badResp.Status})");
+
+                    _ = legSynced;
+                    Console.WriteLine("[self-test] Save sync GPK1 guard, 3-way hash lineage, mods.json exclusion, integrity check & non-overwriting symlink migration (OK)");
                 }
                 finally
                 {
@@ -12719,6 +12869,45 @@ public partial class MainWindow : Window
                     "SIGTERM with fatal log signature must be reported as failure");
                 Assert(GameLauncherService.IsNormalUserTerminationExit(137, TimeSpan.FromSeconds(2), true, false, false),
                     "Host-initiated termination without crash evidence must be treated as clean");
+                Assert(GameLauncherService.IsNormalUserTerminationExit(137, TimeSpan.FromSeconds(2), false, false, false, watchdogCleanedUp: true),
+                    "ProtonWatchdog cleanup after target exe exited must be treated as clean");
+                Assert(GameLauncherService.IsNormalUserTerminationExit(129, TimeSpan.FromSeconds(30), false, false, false),
+                    "SIGHUP (129) after 30s with no crash must be treated as normal exit");
+
+                string multiSessionTestDir = Path.Combine(Path.GetTempPath(), $"golem_logslice_{Guid.NewGuid():N}");
+                try
+                {
+                    DateTime s1Time = new DateTime(2026, 12, 19, 19, 43, 50, DateTimeKind.Utc);
+                    DateTime s2Time = new DateTime(2026, 12, 20, 1, 41, 30, DateTimeKind.Utc);
+                    string s1Block = $"=== Session Start {s1Time:O} | Game v1.0.20 | win-x64 (Proton) ===\n[stderr] wine: Unhandled page fault on read access to 0x0\n=== Session End {s1Time.AddSeconds(38):O} | ExitCode=5 ===\n";
+                    string s2Block = $"=== Session Start {s2Time:O} | Game v1.0.25 | win-x64 (Proton) ===\n[Gamescope WSI] Created swapchain\n";
+                    string combined = s1Block + s2Block;
+                    string slicedByTime = BugBundlePacker.ExtractSessionLogSlice(combined, s2Time);
+                    Assert(!BugBundlePacker.HasFatalLogSignature(slicedByTime),
+                        "ExtractSessionLogSlice must exclude prior-session fatal lines from current clean session");
+
+                    string fakeGameId = $"logslice-test-{Guid.NewGuid():N}";
+                    string fakeLogPath = _storage.GetGameLogPath(fakeGameId);
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(fakeLogPath)!);
+                        File.WriteAllText(fakeLogPath, s1Block);
+                        long offsetBeforeS2 = new FileInfo(fakeLogPath).Length;
+                        File.AppendAllText(fakeLogPath, s2Block);
+                        string readByOffset = BugBundlePacker.ReadLogTailForSession(_storage, fakeGameId, sessionStartOffset: offsetBeforeS2, sessionStartedUtc: s2Time);
+                        Assert(!BugBundlePacker.HasFatalLogSignature(readByOffset),
+                            "ReadLogTailForSession with LogStartOffset must never inspect prior-session crash lines");
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(fakeLogPath)) File.Delete(fakeLogPath); } catch { }
+                        try { string ld = Path.GetDirectoryName(fakeLogPath)!; if (Directory.Exists(ld) && !Directory.EnumerateFileSystemEntries(ld).Any()) Directory.Delete(ld); } catch { }
+                    }
+                }
+                finally
+                {
+                    try { if (Directory.Exists(multiSessionTestDir)) Directory.Delete(multiSessionTestDir, recursive: true); } catch { }
+                }
                 Console.WriteLine("[self-test] Gamepad stale-event guard & false auto-crash report suppression (OK)");
 
                 // 22. Settings round-trip sync (modified exeDir/userdata/settings.json wins over untouched releaseDir copy)

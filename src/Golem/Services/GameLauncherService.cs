@@ -258,13 +258,14 @@ public sealed class GameLauncherService
         TimeSpan sessionElapsed,
         bool hostTerminating,
         bool hasHardCrashArtifact,
-        bool hasFatalLogSignature)
+        bool hasFatalLogSignature,
+        bool watchdogCleanedUp = false)
     {
         if (exitCode == 0) return true;
         if (hasHardCrashArtifact || hasFatalLogSignature) return false;
-        if (hostTerminating) return true;
+        if (hostTerminating || watchdogCleanedUp) return true;
 
-        bool isOsTerminationCode = exitCode is 130 or 137 or 143 or unchecked((int)0xC000013A);
+        bool isOsTerminationCode = exitCode is 129 or 130 or 137 or 143 or unchecked((int)0xC000013A);
         return isOsTerminationCode && sessionElapsed >= TimeSpan.FromSeconds(15);
     }
 
@@ -782,6 +783,8 @@ public sealed class GameLauncherService
         }
         catch { }
 
+        long sessionLogStartOffset = 0;
+        try { if (File.Exists(logPath)) sessionLogStartOffset = new FileInfo(logPath).Length; } catch { }
         AppendLogLine(logPath, $"=== Session Start {DateTime.UtcNow:O} | {game.GameTitle} {game.ActiveVersion} | {launchMode} | Exe={targetExe} ===");
         string detectedDisplayLabel = detectedDisplay is { } dd ? $"{dd.Width}x{dd.Height}" : "<unknown>";
         diagSb.AppendLine($"DetectedDisplay: {detectedDisplayLabel}");
@@ -827,7 +830,8 @@ public sealed class GameLauncherService
                 LaunchMode = launchMode,
                 ReleaseDir = game.ActiveReleaseDir,
                 ExeDir = exeDir,
-                StartedUtc = sessionStartUtc.ToString("O")
+                StartedUtc = sessionStartUtc.ToString("O"),
+                LogStartOffset = sessionLogStartOffset
             });
         }
         lock (_activeChildLock)
@@ -848,6 +852,7 @@ public sealed class GameLauncherService
         var outputTail = new List<string>(16);
         ProtonManagerService.ProtonLaunchCandidate? lastProtonCandidate = useProton ? protonCandidates[0] : null;
         bool usedFallbackRunner = false;
+        bool watchdogCleanedUp = false;
         try
         {
             async Task<(int ExitCode, TimeSpan Elapsed, bool Started, string? ErrorMessage)> RunProcessAttemptAsync(
@@ -967,6 +972,7 @@ public sealed class GameLauncherService
                                     missingStreak++;
                                     if (missingStreak >= 4 && !_hostTerminationInProgress)
                                     {
+                                        watchdogCleanedUp = true;
                                         AppendLogLine(logPath, $"[ProtonWatchdog] Target executable '{targetExeName}' exited while Proton wrapper lingered; cleaning up Wine prefix.");
                                         if (!string.IsNullOrWhiteSpace(wdPrefixDir))
                                         {
@@ -1264,13 +1270,14 @@ public sealed class GameLauncherService
 
         bool hasHardCrash = exitCode != 0 && BugBundlePacker.HasHardCrashArtifact(crashLogs);
         bool hasFatalLog = exitCode != 0 && BugBundlePacker.HasFatalLogSignature(
-            BugBundlePacker.ReadLogTailForSession(_storage, game.GameId));
+            BugBundlePacker.ReadLogTailForSession(_storage, game.GameId, sessionStartOffset: sessionLogStartOffset, sessionStartedUtc: sessionStartUtc));
         bool treatedAsCleanExit = IsNormalUserTerminationExit(
             exitCode,
             totalSessionElapsed,
             _hostTerminationInProgress,
             hasHardCrash,
-            hasFatalLog);
+            hasFatalLog,
+            watchdogCleanedUp: watchdogCleanedUp);
 
         if (!treatedAsCleanExit && crashLogs.Count > 0)
         {
@@ -2011,8 +2018,7 @@ public sealed class GameLauncherService
                 {
                     foreach (string logFile in Directory.EnumerateFiles(logsSub, "*.log", SearchOption.TopDirectoryOnly))
                     {
-                        bool isVehCrash = Path.GetFileName(logFile).Equals("crash_veh.log", StringComparison.OrdinalIgnoreCase);
-                        TryAddIfRecent(logFile, alwaysIfExists: isVehCrash);
+                        TryAddIfRecent(logFile);
                     }
                 }
                 catch
