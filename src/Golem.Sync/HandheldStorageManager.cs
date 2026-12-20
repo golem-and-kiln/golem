@@ -1959,6 +1959,135 @@ public sealed class HandheldStorageManager
         }
     }
 
+    private static readonly string[] SaveStateFolderNames = ["quicksaves", "savestates", "states"];
+
+    private List<string> EnumerateGameSaveStateDirs(string gameId)
+    {
+        var found = new List<string>();
+        if (string.IsNullOrWhiteSpace(gameId)) return found;
+        string gameRoot = Path.Combine(ReleasesDir, SyncPathHelper.SanitizeSegment(gameId));
+        if (!Directory.Exists(gameRoot)) return found;
+
+        var pending = new Stack<string>();
+        pending.Push(gameRoot);
+        while (pending.Count > 0)
+        {
+            string current = pending.Pop();
+            IEnumerable<string> subDirs;
+            try
+            {
+                subDirs = Directory.EnumerateDirectories(current);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (string sub in subDirs)
+            {
+                try
+                {
+                    var info = new DirectoryInfo(sub);
+                    // Never follow symlinks / reparse points (keeps sacred Saves/memcard untouched).
+                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null)
+                    {
+                        continue;
+                    }
+
+                    string name = info.Name;
+                    string? parentName = info.Parent?.Name;
+                    bool isSaveStateDir = SaveStateFolderNames.Any(s => string.Equals(s, name, StringComparison.OrdinalIgnoreCase))
+                        && (string.Equals(parentName, "userdata", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(Path.GetDirectoryName(info.Parent?.FullName ?? ""), Path.GetFullPath(gameRoot), StringComparison.OrdinalIgnoreCase));
+                    if (isSaveStateDir)
+                    {
+                        found.Add(sub);
+                    }
+                    else
+                    {
+                        pending.Push(sub);
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+        return found;
+    }
+
+    public int CountGameSaveStates(string gameId)
+    {
+        int count = 0;
+        foreach (string dir in EnumerateGameSaveStateDirs(gameId))
+        {
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    string fileName = Path.GetFileName(file);
+                    if (string.Equals(fileName, ".gitkeep", StringComparison.OrdinalIgnoreCase)) continue;
+                    count++;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return count;
+    }
+
+    public bool HasGameSaveStates(string gameId) => CountGameSaveStates(gameId) > 0;
+
+    public int DeleteGameSaveStates(string gameId)
+    {
+        int deleted = 0;
+        foreach (string dir in EnumerateGameSaveStateDirs(gameId))
+        {
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).ToList())
+                {
+                    string fileName = Path.GetFileName(file);
+                    if (string.Equals(fileName, ".gitkeep", StringComparison.OrdinalIgnoreCase)) continue;
+                    try
+                    {
+                        FileAttributes attrs = File.GetAttributes(file);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                        {
+                            File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                        }
+                        File.Delete(file);
+                        deleted++;
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                foreach (string sub in Directory.EnumerateDirectories(dir).ToList())
+                {
+                    try
+                    {
+                        var info = new DirectoryInfo(sub);
+                        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null)
+                        {
+                            continue;
+                        }
+                        Directory.Delete(sub, recursive: true);
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+        return deleted;
+    }
+
     private List<RomVaultEntry> LoadRomsIndex()
     {
         if (!File.Exists(RomsIndexPath)) return [];

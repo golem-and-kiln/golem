@@ -40,8 +40,7 @@ public partial class MainWindow : Window
         GameUpdates,
         Proton,
         DownloadConfirm,
-        SteamShortcutFirstRun,
-        PlayUpdateFirst
+        SteamShortcutFirstRun
     }
 
     private readonly HandheldStorageManager _storage;
@@ -77,7 +76,6 @@ public partial class MainWindow : Window
     private (InstalledGameState Game, bool ForceProton)? _relaunchGameAfterCompleteOk;
     private CatalogGameItem? _pendingDownloadConfirmItem;
     private CatalogGameItem? _selectedCatalogItem;
-    private (InstalledGameState Game, CatalogGameItem Catalog, bool ForceProton)? _pendingPlayUpdatePrompt;
     private InstalledGameState? _pendingDeleteGame;
     private int _deleteGameStep;
     private CancellationTokenSource? _versionHistoryCts;
@@ -5085,13 +5083,6 @@ public partial class MainWindow : Window
         if (_selectedGame is null) return;
 
         bool forceProton = OperatingSystem.IsLinux() && _selectedGame.HasWindowsBinary;
-        CatalogGameItem? catMatch = FindCatalogMatch(_selectedGame);
-        if (catMatch is not null && IsGameUpdateAvailable(_selectedGame, catMatch))
-        {
-            ShowPlayUpdatePromptModal(_selectedGame, catMatch, forceProton);
-            return;
-        }
-
         await LaunchSelectedAsync(forceProton);
     }
 
@@ -5106,8 +5097,7 @@ public partial class MainWindow : Window
 
         if (_selectedGameCatalogUpdate is not null)
         {
-            await DownloadCatalogItemAsync(_selectedGameCatalogUpdate, showCompletionPopup: true);
-            RefreshActiveDetailHeader();
+            ShowGameUpdateSaveStateWarningModal([(_selectedGame, _selectedGameCatalogUpdate)]);
             return;
         }
 
@@ -5172,9 +5162,8 @@ public partial class MainWindow : Window
         if (catMatch is not null && IsGameUpdateAvailable(currentGame, catMatch))
         {
             _selectedGameCatalogUpdate = catMatch;
-            SetStatus($"Update {PortVersionService.FormatDisplay(catMatch.PortVersion)} found for {title} — downloading...");
-            await DownloadCatalogItemAsync(catMatch, showCompletionPopup: true);
-            RefreshActiveDetailHeader();
+            SetStatus($"Update {PortVersionService.FormatDisplay(catMatch.PortVersion)} found for {title}.");
+            ShowGameUpdateSaveStateWarningModal([(currentGame, catMatch)]);
         }
         else
         {
@@ -8037,7 +8026,10 @@ public partial class MainWindow : Window
         }
         else if (_bannerUpdateKind == PendingUpdatePromptKind.GameUpdates)
         {
-            await ExecuteGameUpdatesAsync();
+            if (_pendingGameUpdates.Count > 0)
+            {
+                ShowGameUpdateSaveStateWarningModal(_pendingGameUpdates.ToList());
+            }
         }
     }
 
@@ -8052,29 +8044,6 @@ public partial class MainWindow : Window
             _storage.Settings.SteamShortcutPromptHandled = true;
             _storage.SaveSettings(_storage.Settings);
             await AddSteamShortcutAsync(showResultPopup: true);
-            TryShowNextQueuedPrompt();
-            return;
-        }
-
-        if (kind == PendingUpdatePromptKind.PlayUpdateFirst)
-        {
-            var pending = _pendingPlayUpdatePrompt;
-            _pendingPlayUpdatePrompt = null;
-            if (pending is not null)
-            {
-                bool ok = await DownloadCatalogItemAsync(pending.Value.Catalog, showCompletionPopup: false, showProgressOverlay: true);
-                HideProgressOverlay();
-                InstalledGameState? refreshed = _games.FirstOrDefault(g => string.Equals(g.GameId, pending.Value.Game.GameId, StringComparison.OrdinalIgnoreCase)) ?? _selectedGame ?? pending.Value.Game;
-                _selectedGame = refreshed;
-                if (_activePage == PageDetail)
-                {
-                    RefreshActiveDetailHeader();
-                }
-                if (ok && !_activeDownloadUserCancelled && !_shuttingDown)
-                {
-                    await LaunchSelectedAsync(pending.Value.ForceProton);
-                }
-            }
             TryShowNextQueuedPrompt();
             return;
         }
@@ -8127,19 +8096,6 @@ public partial class MainWindow : Window
             _storage.Settings.SteamShortcutPromptHandled = true;
             _storage.SaveSettings(_storage.Settings);
             SetStatus("Skipped Steam shortcut. Note: You can still add it later in Settings → General → Add Steam Shortcut.");
-            TryShowNextQueuedPrompt();
-            return;
-        }
-
-        if (kind == PendingUpdatePromptKind.PlayUpdateFirst)
-        {
-            var pending = _pendingPlayUpdatePrompt;
-            _pendingPlayUpdatePrompt = null;
-            if (pending is not null && !_shuttingDown)
-            {
-                _selectedGame = pending.Value.Game;
-                _ = LaunchSelectedAsync(pending.Value.ForceProton);
-            }
             TryShowNextQueuedPrompt();
             return;
         }
@@ -8443,29 +8399,42 @@ public partial class MainWindow : Window
         }
     }
 
-    private void ShowPlayUpdatePromptModal(InstalledGameState game, CatalogGameItem catalogItem, bool forceProton)
+    private void ShowGameUpdateSaveStateWarningModal(List<(InstalledGameState Game, CatalogGameItem Catalog)> updates)
     {
+        if (updates.Count == 0) return;
+        _pendingGameUpdates = updates.ToList();
+        var capturedUpdates = updates.ToList();
+
         EnqueueOrShowPromptModal(() =>
         {
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
             _pendingDownloadConfirmItem = null;
-            _pendingPlayUpdatePrompt = (game, catalogItem, forceProton);
-            _activePromptKind = PendingUpdatePromptKind.PlayUpdateFirst;
+            _activePromptKind = PendingUpdatePromptKind.GameUpdates;
 
-            string title = GetDisplayTitle(game);
-            string fromVer = PortVersionService.FormatDisplay(GetEffectivePortVersion(game));
-            string toVer = PortVersionService.FormatDisplay(catalogItem.PortVersion);
-            string notes = !string.IsNullOrWhiteSpace(catalogItem.PortVersionNotes)
-                ? $"\nNotes: {catalogItem.PortVersionNotes}"
-                : "";
+            int totalSaveStates = 0;
+            var summaryLines = new List<string>();
+            foreach (var (g, c) in capturedUpdates)
+            {
+                string title = GetDisplayTitle(g);
+                string fromVer = PortVersionService.FormatDisplay(GetEffectivePortVersion(g));
+                string toVer = PortVersionService.FormatDisplay(c.PortVersion);
+                int stateCount = _storage.CountGameSaveStates(g.GameId);
+                totalSaveStates += stateCount;
+                string stateTag = stateCount > 0 ? $" (save states detected — will be deleted)" : "";
+                summaryLines.Add($"• {title}: {fromVer} → {toVer}{stateTag}");
+            }
 
-            UpdatePromptBadgeText.Text = "GAME UPDATE AVAILABLE";
-            UpdatePromptTitleText.Text = $"Update {title} before playing?";
-            UpdatePromptSubtitleText.Text = "A newer version is available. Would you like to download the update first?";
-            UpdatePromptInstallBtn.Content = "Yes, Download Update";
-            UpdatePromptCancelBtn.Content = "No, Play Now";
-            UpdatePromptListText.Text = $"• Installed: {fromVer} → Latest: {toVer}{notes}\n• Your saves and custom controls remain intact.";
+            UpdatePromptBadgeText.Text = "SAVE STATE WARNING";
+            UpdatePromptTitleText.Text = capturedUpdates.Count == 1
+                ? $"Update {GetDisplayTitle(capturedUpdates[0].Game)}?"
+                : $"Update {capturedUpdates.Count} Games?";
+            UpdatePromptSubtitleText.Text = totalSaveStates > 0
+                ? $"Updating games can break save states. {totalSaveStates} existing save state file(s) will be deleted when updating. Your normal in-game saves (memory card / EEPROM) and custom controls will stay intact. Continue?"
+                : "Updating games can break save states, so save states will be deleted when updating. Your normal in-game saves (memory card / EEPROM) and custom controls will stay intact. Continue?";
+            UpdatePromptInstallBtn.Content = "Continue & Update";
+            UpdatePromptCancelBtn.Content = "Cancel";
+            UpdatePromptListText.Text = string.Join("\n", summaryLines);
             UpdatePromptOverlay.IsVisible = true;
             SyncGamepadFocusForOpenModal(UpdatePromptInstallBtn);
         });
@@ -8477,7 +8446,6 @@ public partial class MainWindow : Window
         {
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
-            _pendingPlayUpdatePrompt = null;
             _pendingDownloadConfirmItem = item;
             _activePromptKind = PendingUpdatePromptKind.DownloadConfirm;
 
@@ -8901,8 +8869,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _pendingGameUpdates = updates;
-        await ExecuteGameUpdatesAsync(isStartupAuto: false);
+        ShowGameUpdateSaveStateWarningModal(updates);
     }
 
     private async Task RunGameUpdateCheckAsync(bool isStartupAuto)
@@ -8970,12 +8937,7 @@ public partial class MainWindow : Window
             }
             else
             {
-                ShowUpdatePromptModal(
-                    PendingUpdatePromptKind.GameUpdates,
-                    "Game Updates Available",
-                    "Updates from your connected Kiln PC are ready. Would you like to download and install them? Your save files will not be touched.",
-                    "Install Game Updates",
-                    summaryLines);
+                ShowGameUpdateSaveStateWarningModal(gameUpdates);
             }
         }
         catch (Exception ex)
@@ -9002,7 +8964,6 @@ public partial class MainWindow : Window
             _pendingProtonPromptOption = null;
             _pendingLaunchAfterProtonPrompt = null;
             _pendingDownloadConfirmItem = null;
-            _pendingPlayUpdatePrompt = null;
             _activePromptKind = kind;
 
             UpdatePromptBadgeText.Text = "UPDATE AVAILABLE";
@@ -9231,7 +9192,13 @@ public partial class MainWindow : Window
                 }
                 if (ok)
                 {
-                    completed.Add($"{game.GameTitle}: updated to {PortVersionService.FormatDisplay(cat.PortVersion)}");
+                    int deletedStates = _storage.DeleteGameSaveStates(game.GameId);
+                    string stateClearedNote = deletedStates > 0 ? $" (cleared {deletedStates} save state file(s))" : "";
+                    completed.Add($"{game.GameTitle}: updated to {PortVersionService.FormatDisplay(cat.PortVersion)}{stateClearedNote}");
+                    if (_activePage == PageDetail)
+                    {
+                        RefreshActiveDetailHeader();
+                    }
                 }
                 else if (_cancelBatchUpdates)
                 {
@@ -11716,42 +11683,78 @@ public partial class MainWindow : Window
                 UpdateLayout();
                 Assert(_activePage == PageLibrary, $"Gamepad Back from PageCatalog must return to PageLibrary, got {_activePage}");
 
-                // Verify Play-time update prompt (Yes/No) + Modal Prompt Queue (no dual-popup flipping)
-                var installedForPlayPrompt = _games.First();
-                var updateForPlay = FindCatalogMatch(installedForPlayPrompt) ?? new CatalogGameItem
+                // Verify save-state warning modal, save-state detection/deletion (preserving sacred memcard saves),
+                // no update prompt on Play, and Modal Prompt Queue (no dual-popup flipping)
+                var installedForUpdateTest = _games.First();
+                var updateForTest = FindCatalogMatch(installedForUpdateTest) ?? new CatalogGameItem
                 {
-                    GameId = installedForPlayPrompt.GameId,
-                    DisplayTitle = installedForPlayPrompt.GameTitle,
-                    Platform = installedForPlayPrompt.Platform,
+                    GameId = installedForUpdateTest.GameId,
+                    DisplayTitle = installedForUpdateTest.GameTitle,
+                    Platform = installedForUpdateTest.Platform,
                     PortVersion = "99.0.0"
                 };
-                string origPlayVer = updateForPlay.PortVersion;
+                string origPlayVer = updateForTest.PortVersion;
+                string tempStateDirRoot = Path.Combine(_storage.ReleasesDir, SyncPathHelper.SanitizeSegment(installedForUpdateTest.GameId), "__selftest_state_ver");
+                string tempQuickDir = Path.Combine(tempStateDirRoot, "userdata", "quicksaves");
+                string tempSaveStatesDir = Path.Combine(tempStateDirRoot, "userdata", "savestates");
+                string tempStatesDir = Path.Combine(tempStateDirRoot, "userdata", "states");
+                string sacredMemDir = _storage.GetGameMemcardDir(installedForUpdateTest.GameId);
+                string tempSacredSave = Path.Combine(sacredMemDir, "__selftest_keep.eep");
+                string tempLocalMemDir = Path.Combine(tempStateDirRoot, "userdata", "memcard");
+                string tempLocalSave = Path.Combine(tempLocalMemDir, "__selftest_keep_local.eep");
                 try
                 {
-                    updateForPlay.PortVersion = "99.0.0";
-                    if (!_catalog.Contains(updateForPlay)) _catalog.Add(updateForPlay);
-                    OpenGameDetail(installedForPlayPrompt);
+                    Directory.CreateDirectory(tempQuickDir);
+                    Directory.CreateDirectory(tempSaveStatesDir);
+                    Directory.CreateDirectory(tempStatesDir);
+                    Directory.CreateDirectory(tempLocalMemDir);
+                    File.WriteAllText(Path.Combine(tempQuickDir, "slot0.tws"), "state");
+                    File.WriteAllText(Path.Combine(tempSaveStatesDir, "slot0.state"), "state");
+                    File.WriteAllText(Path.Combine(tempStatesDir, "slot0.kf4state"), "state");
+                    File.WriteAllText(tempSacredSave, "keep-sacred");
+                    File.WriteAllText(tempLocalSave, "keep-local");
+
+                    Assert(_storage.CountGameSaveStates(installedForUpdateTest.GameId) >= 3 && _storage.HasGameSaveStates(installedForUpdateTest.GameId),
+                        "CountGameSaveStates must detect files across quicksaves, savestates, and states");
+
+                    updateForTest.PortVersion = "99.0.0";
+                    if (!_catalog.Contains(updateForTest)) _catalog.Add(updateForTest);
+                    OpenGameDetail(installedForUpdateTest);
                     UpdateLayout();
 
-                    ShowPlayUpdatePromptModal(installedForPlayPrompt, updateForPlay, forceProton: false);
-                    Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "GAME UPDATE AVAILABLE",
-                        "Play with newer catalog version must open GAME UPDATE AVAILABLE prompt");
-                    Assert(Equals(UpdatePromptInstallBtn.Content, "Yes, Download Update") && Equals(UpdatePromptCancelBtn.Content, "No, Play Now"),
-                        "Play update prompt must show Yes/No choices");
+                    ShowGameUpdateSaveStateWarningModal([(installedForUpdateTest, updateForTest)]);
+                    Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "SAVE STATE WARNING",
+                        "Update warning modal must open with SAVE STATE WARNING badge");
+                    Assert(!UpdateBanner.IsVisible,
+                        "Save-state warning modal must not show top UPDATE AVAILABLE banner");
+                    Assert((UpdatePromptSubtitleText.Text ?? "").Contains("save states", StringComparison.OrdinalIgnoreCase)
+                           && (UpdatePromptSubtitleText.Text ?? "").Contains("deleted", StringComparison.OrdinalIgnoreCase)
+                           && (UpdatePromptSubtitleText.Text ?? "").Contains("Continue", StringComparison.OrdinalIgnoreCase),
+                        $"Update warning subtitle must mention save states, deletion, and Continue? — got '{UpdatePromptSubtitleText.Text}'");
+                    Assert((UpdatePromptListText.Text ?? "").Contains("save states detected — will be deleted", StringComparison.OrdinalIgnoreCase),
+                        "Update warning list must call out games with detected save states");
+                    Assert(Equals(UpdatePromptInstallBtn.Content, "Continue & Update") && Equals(UpdatePromptCancelBtn.Content, "Cancel"),
+                        "Update warning modal must show Continue & Update / Cancel choices");
 
                     // Queue a second modal while first is visible -> must NOT overwrite the active modal!
                     ShowDownloadConfirmModal(unownedCatItem);
-                    Assert(UpdatePromptBadgeText.Text == "GAME UPDATE AVAILABLE" && _queuedPromptModals.Count == 1,
+                    Assert(UpdatePromptBadgeText.Text == "SAVE STATE WARNING" && _queuedPromptModals.Count == 1,
                         "Second concurrent popup must queue behind active modal instead of flipping/overwriting");
 
-                    // Dismiss first via Gamepad Back only on non-launch modal cleanup: clear pending PlayUpdateFirst so self-test doesn't spawn external process
-                    _pendingPlayUpdatePrompt = null;
                     OnPromptCancelClicked(this, new RoutedEventArgs());
                     Assert(UpdatePromptOverlay.IsVisible && UpdatePromptBadgeText.Text == "CONFIRM DOWNLOAD",
                         "Closing first queued popup must reveal the queued second popup cleanly");
                     OnPromptCancelClicked(this, new RoutedEventArgs());
                     Assert(!UpdatePromptOverlay.IsVisible && _queuedPromptModals.Count == 0,
                         "Closing second popup must leave prompt queue empty");
+
+                    int deletedCount = _storage.DeleteGameSaveStates(installedForUpdateTest.GameId);
+                    Assert(deletedCount >= 3 && !File.Exists(Path.Combine(tempQuickDir, "slot0.tws"))
+                           && !File.Exists(Path.Combine(tempSaveStatesDir, "slot0.state"))
+                           && !File.Exists(Path.Combine(tempStatesDir, "slot0.kf4state")),
+                        "DeleteGameSaveStates must remove all save state files across quicksaves/savestates/states");
+                    Assert(File.Exists(tempSacredSave) && File.Exists(tempLocalSave),
+                        "DeleteGameSaveStates must never delete sacred Saves/memcard files");
 
                     // Verify full stick/D-pad A/B controls inside Settings (ToggleSwitch + ComboBox cycle)
                     SwitchPage(PageSettings);
@@ -11782,15 +11785,16 @@ public partial class MainWindow : Window
                 }
                 finally
                 {
-                    updateForPlay.PortVersion = origPlayVer;
+                    try { if (Directory.Exists(tempStateDirRoot)) Directory.Delete(tempStateDirRoot, recursive: true); } catch { }
+                    try { if (File.Exists(tempSacredSave)) File.Delete(tempSacredSave); } catch { }
+                    updateForTest.PortVersion = origPlayVer;
                     _queuedPromptModals.Clear();
-                    _pendingPlayUpdatePrompt = null;
                     _pendingDownloadConfirmItem = null;
                     _selectedCatalogItem = null;
                     _catalog.Remove(unownedCatItem);
                     SwitchPage(PageLibrary);
                 }
-                Console.WriteLine("[self-test] Clean Catalog->Detail Download, Play update Yes/No, prompt queue, & stick/D-pad A/B nav (OK)");
+                Console.WriteLine("[self-test] Save-state warning/deletion (preserving memcards), prompt queue, & stick/D-pad A/B nav (OK)");
 
                 // 11. Pure cover-art cards, Right-Stick scrolling, scroll-to-top toolbar gate, visible GamepadFocusRing & curated BuiltInGameMetadataCatalog
                 Assert(!BuiltInGameMetadataCatalog.TryGet("pc-far-cry", out _),
