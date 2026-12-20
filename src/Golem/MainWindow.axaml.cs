@@ -11594,12 +11594,55 @@ public partial class MainWindow : Window
                     string expectedLogo = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_logo.png");
                     string expectedIcon = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_icon.png");
                     string expectedLogoJson = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_logo.json");
+                    string expectedArtManifest = Path.Combine(tempSteamRoot, "grid", $"{firstInsert.AppId}_golem_art.json");
                     Assert(File.Exists(expectedGrid) && new FileInfo(expectedGrid).Length > 0, "Grid portrait artwork must be populated for Gaming Mode");
                     Assert(File.Exists(expectedWide) && new FileInfo(expectedWide).Length > 0, "Grid wide capsule artwork must be populated for Gaming Mode");
                     Assert(File.Exists(expectedHero) && new FileInfo(expectedHero).Length > 0, "Grid hero banner artwork must be populated for Gaming Mode");
                     Assert(File.Exists(expectedLogo) && new FileInfo(expectedLogo).Length > 0, "Grid transparent logo artwork must be populated for Gaming Mode");
                     Assert(File.Exists(expectedIcon) && new FileInfo(expectedIcon).Length > 0, "Grid square icon artwork must be populated for Gaming Mode");
                     Assert(File.Exists(expectedLogoJson) && new FileInfo(expectedLogoJson).Length > 0, "Grid logo positioning metadata must be populated for Gaming Mode");
+                    Assert(File.Exists(expectedArtManifest) && new FileInfo(expectedArtManifest).Length > 0, "Grid artwork manifest sidecar must be populated for auto-upgrade tracking");
+
+                    // Verify tracked Golem-managed artwork auto-upgrades on non-forced sync while preserving unrelated user-custom PNGs
+                    byte[] currentHeroBytes = File.ReadAllBytes(expectedHero);
+                    byte[] fakeOldManagedHero = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02];
+                    string fakeOldManagedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fakeOldManagedHero)).ToLowerInvariant();
+                    File.WriteAllBytes(expectedHero, fakeOldManagedHero);
+
+                    byte[] customUserWide = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x99, 0x88];
+                    File.WriteAllBytes(expectedWide, customUserWide);
+
+                    var manifestDict = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(expectedArtManifest))!;
+                    manifestDict[$"{firstInsert.AppId}_hero.png"] = fakeOldManagedHash;
+                    File.WriteAllText(expectedArtManifest, System.Text.Json.JsonSerializer.Serialize(manifestDict));
+
+                    SteamShortcutService.UpsertShortcutInVdfFile(
+                        vdfPath,
+                        SteamShortcutService.ShortcutAppName,
+                        "/home/deck/GolemPlayApp/launch_golem_play.sh",
+                        "/home/deck/GolemPlayApp",
+                        iconFile,
+                        forceOverwriteArtwork: false);
+
+                    Assert(File.ReadAllBytes(expectedHero).AsSpan().SequenceEqual(currentHeroBytes),
+                        "Tracked Golem-managed hero artwork must auto-upgrade when hash differs from current bundled asset");
+                    string updatedManifestJson = File.ReadAllText(expectedArtManifest);
+                    string expectedHeroHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(currentHeroBytes)).ToLowerInvariant();
+                    Assert(updatedManifestJson.Contains(expectedHeroHash, StringComparison.OrdinalIgnoreCase),
+                        "Artwork manifest sidecar must update to the newly upgraded hero SHA-256");
+                    Assert(File.ReadAllBytes(expectedWide).AsSpan().SequenceEqual(customUserWide),
+                        "Unrelated user-custom grid artwork must be preserved when forceOverwriteArtwork is false");
+
+                    SteamShortcutService.UpsertShortcutInVdfFile(
+                        vdfPath,
+                        SteamShortcutService.ShortcutAppName,
+                        "/home/deck/GolemPlayApp/launch_golem_play.sh",
+                        "/home/deck/GolemPlayApp",
+                        iconFile,
+                        forceOverwriteArtwork: true);
+
+                    Assert(!File.ReadAllBytes(expectedWide).AsSpan().SequenceEqual(customUserWide),
+                        "Explicit forceOverwriteArtwork=true must refresh grid artwork slots");
                 }
                 finally
                 {

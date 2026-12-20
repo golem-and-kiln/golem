@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Avalonia.Platform;
 
 namespace Golem.Play.Services;
@@ -20,6 +22,29 @@ public sealed record SteamShortcutResult(
 public static class SteamShortcutService
 {
     public const string ShortcutAppName = "Golem";
+
+    private static readonly JsonSerializerOptions ArtManifestJsonOptions = new()
+    {
+        WriteIndented = true
+    };
+
+    // Known SHA-256 hashes of previous bundled Steam artwork revisions (v1: 0f66f3d, v2: 1a093e4)
+    // so existing SteamOS installs upgrade automatically without clobbering user-custom artwork.
+    private static readonly HashSet<string> KnownLegacySteamArtworkSha256 = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // v1 (0f66f3d)
+        "b4ca180a5feb626c598793845ff67d7645ce5a3a712924f3f1d00f12d741bbe4", // grid_portrait.png
+        "eb0cd043ef274cfc23c8adc374be2b18de30b5478d91a574a3f64da37e7672d5", // grid_wide.png
+        "498745cf6e39cc94dd65be1acdced4c788372f569235ee9343f1d371491c266a", // hero.png
+        "d23a475676e5e8d8fd61ba0c21244a1e0d014517e07b7a326d2aea6439647d4d", // icon.png
+        "81d53dfb513393e0a71fc62b13e99935add86f1378a3120275ab257eecae5f7e", // logo.png
+        // v2 (1a093e4)
+        "ac760341bed9c23ee26744ee2986640ac0b9a2deb3c9752b621441453253cef1", // grid_portrait.png
+        "8cf00a184ac9b00039eb80694b26adf41d69b8846f3902dc104af7f41ee29d8f", // grid_wide.png
+        "3c7ea593e73d3a4b6d09bd53d034721bbdfe50653ee640aac405df01b577e86e", // hero.png
+        "83004cf03d27d1f4dcbe15ec3251c7a4d164256ae439b64186bee3d418075faa", // icon.png
+        "613d4c32a79744dfd898261c834ea4f106edda5ba9c6c254b156498e77901726", // logo.png
+    };
 
     public static bool IsRunningInsideGamingMode()
     {
@@ -217,13 +242,13 @@ public static class SteamShortcutService
         bool gamingMode = IsRunningInsideGamingMode();
         if (gamingMode && IsRegisteredInSteam())
         {
-            EnsureGridArtworkForRegisteredProfiles();
+            EnsureGridArtworkForRegisteredProfiles(forceOverwrite: true);
             return new SteamShortcutResult(
                 true,
                 AlreadyExisted: true,
                 ProfilesUpdated: configDirs.Count,
                 RestartedSteam: false,
-                Message: "Golem is already added to Steam Non-Steam Games.");
+                Message: "Golem is already added to Steam Non-Steam Games and its Steam capsule artwork has been refreshed.");
         }
 
         bool steamWasRunning = IsSteamProcessRunning();
@@ -248,7 +273,8 @@ public static class SteamShortcutService
                     ShortcutAppName,
                     execTarget,
                     appDir,
-                    iconPath);
+                    iconPath,
+                    forceOverwriteArtwork: true);
                 anyExisted |= existed;
                 updated++;
             }
@@ -295,7 +321,8 @@ public static class SteamShortcutService
         string appName,
         string exePath,
         string startDir,
-        string iconPath)
+        string iconPath,
+        bool forceOverwriteArtwork = false)
     {
         string? configDir = Path.GetDirectoryName(vdfPath);
         if (!string.IsNullOrWhiteSpace(configDir))
@@ -343,13 +370,13 @@ public static class SteamShortcutService
 
         if (!string.IsNullOrWhiteSpace(configDir))
         {
-            TryPopulateGridArtwork(configDir, appId, startDir, iconPath);
+            TryPopulateGridArtwork(configDir, appId, startDir, iconPath, forceOverwrite: forceOverwriteArtwork);
         }
 
         return (existed, appId, shortcutsMap.Count);
     }
 
-    public static void EnsureGridArtworkForRegisteredProfiles()
+    public static void EnsureGridArtworkForRegisteredProfiles(bool forceOverwrite = false)
     {
         if (!OperatingSystem.IsLinux()) return;
 
@@ -359,6 +386,33 @@ public static class SteamShortcutService
         if (string.IsNullOrWhiteSpace(home))
         {
             home = Environment.GetEnvironmentVariable("HOME") ?? "/tmp";
+        }
+
+        string steamIconPath = Path.Combine(home, ".local", "share", "icons", "hicolor", "512x512", "apps", "golem-steam.png");
+        byte[]? steamIconBytes = LoadSteamArtworkBytes(appDir, "icon.png");
+        if (steamIconBytes is { Length: > 0 })
+        {
+            try
+            {
+                bool shouldWriteIcon = !File.Exists(steamIconPath);
+                if (!shouldWriteIcon)
+                {
+                    byte[] existingIcon = File.ReadAllBytes(steamIconPath);
+                    shouldWriteIcon = !existingIcon.AsSpan().SequenceEqual(steamIconBytes);
+                }
+                if (shouldWriteIcon)
+                {
+                    string? steamIconDir = Path.GetDirectoryName(steamIconPath);
+                    if (!string.IsNullOrWhiteSpace(steamIconDir))
+                    {
+                        Directory.CreateDirectory(steamIconDir);
+                    }
+                    File.WriteAllBytes(steamIconPath, steamIconBytes);
+                }
+            }
+            catch
+            {
+            }
         }
 
         string legacyIconPath = Path.Combine(home, ".local", "share", "icons", "hicolor", "256x256", "apps", "golem.png");
@@ -399,7 +453,7 @@ public static class SteamShortcutService
 
                 if (appId != 0)
                 {
-                    TryPopulateGridArtwork(configDir, appId, appDir, legacyIconPath, forceOverwrite: false);
+                    TryPopulateGridArtwork(configDir, appId, appDir, legacyIconPath, forceOverwrite: forceOverwrite);
                 }
             }
             catch
@@ -495,6 +549,10 @@ public static class SteamShortcutService
                 try { fallbackIconBytes = File.ReadAllBytes(iconPath); } catch { }
             }
 
+            string artManifestPath = Path.Combine(gridDir, $"{idText}_golem_art.json");
+            Dictionary<string, string> tracked = LoadArtworkManifest(artManifestPath);
+            bool manifestDirty = false;
+
             void WriteSlot(string destPath, string steamFileName, bool allowLegacyUpgrade, bool allowFallbackIcon)
             {
                 byte[]? data = LoadSteamArtworkBytes(cleanStart, steamFileName);
@@ -504,14 +562,42 @@ public static class SteamShortcutService
                 }
                 if (data is null || data.Length == 0) return;
 
-                if (File.Exists(destPath) && !forceOverwrite)
+                string slotName = Path.GetFileName(destPath);
+                string newHash = ComputeSha256Hex(data);
+
+                if (File.Exists(destPath))
                 {
-                    if (!allowLegacyUpgrade || !IsLegacyIconPlaceholder(destPath, legacyCandidates))
+                    string existingHash = ComputeFileSha256Hex(destPath);
+                    if (string.Equals(existingHash, newHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!tracked.TryGetValue(slotName, out string? recorded)
+                            || !string.Equals(recorded, newHash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            tracked[slotName] = newHash;
+                            manifestDirty = true;
+                        }
+                        return;
+                    }
+
+                    bool isTrackedManaged = tracked.TryGetValue(slotName, out string? prevManagedHash)
+                        && string.Equals(existingHash, prevManagedHash, StringComparison.OrdinalIgnoreCase);
+                    bool isKnownLegacy = !string.IsNullOrEmpty(existingHash)
+                        && KnownLegacySteamArtworkSha256.Contains(existingHash);
+                    bool isLegacyIcon = allowLegacyUpgrade && IsLegacyIconPlaceholder(destPath, legacyCandidates);
+
+                    if (!forceOverwrite && !isTrackedManaged && !isKnownLegacy && !isLegacyIcon)
                     {
                         return;
                     }
                 }
+
                 File.WriteAllBytes(destPath, data);
+                if (!tracked.TryGetValue(slotName, out string? prevHash)
+                    || !string.Equals(prevHash, newHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    tracked[slotName] = newHash;
+                    manifestDirty = true;
+                }
             }
 
             WriteSlot(Path.Combine(gridDir, $"{idText}p.png"), "grid_portrait.png", allowLegacyUpgrade: true, allowFallbackIcon: true);
@@ -520,12 +606,72 @@ public static class SteamShortcutService
             WriteSlot(Path.Combine(gridDir, $"{idText}_logo.png"), "logo.png", allowLegacyUpgrade: false, allowFallbackIcon: false);
             WriteSlot(Path.Combine(gridDir, $"{idText}_icon.png"), "icon.png", allowLegacyUpgrade: true, allowFallbackIcon: true);
 
+            if (manifestDirty || !File.Exists(artManifestPath))
+            {
+                SaveArtworkManifest(artManifestPath, tracked);
+            }
+
             string logoMetaPath = Path.Combine(gridDir, $"{idText}_logo.json");
             if (forceOverwrite || !File.Exists(logoMetaPath))
             {
                 const string logoPositionJson = "{\"logoPosition\":{\"pinnedPosition\":\"BottomLeft\",\"widthPct\":32,\"heightPct\":40}}\n";
                 File.WriteAllText(logoMetaPath, logoPositionJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
+        }
+        catch
+        {
+        }
+    }
+
+    private static string ComputeSha256Hex(byte[] data)
+    {
+        return Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+    }
+
+    private static string ComputeFileSha256Hex(string path)
+    {
+        try
+        {
+            return ComputeSha256Hex(File.ReadAllBytes(path));
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private static Dictionary<string, string> LoadArtworkManifest(string path)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(path)) return result;
+        try
+        {
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json);
+            if (parsed is not null)
+            {
+                foreach (var kv in parsed)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                    {
+                        result[kv.Key] = kv.Value.Trim().ToLowerInvariant();
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+        return result;
+    }
+
+    private static void SaveArtworkManifest(string path, Dictionary<string, string> tracked)
+    {
+        try
+        {
+            var ordered = new SortedDictionary<string, string>(tracked, StringComparer.OrdinalIgnoreCase);
+            string json = JsonSerializer.Serialize(ordered, ArtManifestJsonOptions) + "\n";
+            File.WriteAllText(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch
         {
