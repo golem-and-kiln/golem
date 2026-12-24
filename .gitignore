@@ -10,4 +10,7 @@ userdata/
 **/__pycache__/
 *.pyc
 /Golem.exe
+/Golem
+/*.dll
+/*.pdb
 /golem.ico

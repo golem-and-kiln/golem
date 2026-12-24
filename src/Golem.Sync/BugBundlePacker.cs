@@ -145,6 +145,7 @@ public static class BugBundlePacker
         string settingsPath = storage.GetGameSettingsFile(game.GameId);
         string logTail = File.Exists(logPath) ? ReadTail(logPath, 512 * 1024) : "";
         string[] meaningfulLogTail = ExtractMeaningfulTailLines(logTail, 30);
+        string[] crashExcerpt = ExtractCrashExcerptLines(logTail, 35);
 
         using var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create);
 
@@ -152,6 +153,7 @@ public static class BugBundlePacker
         if (extraLogPaths is not null)
         {
             var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenFileContents = new HashSet<string>(StringComparer.Ordinal);
             foreach (string extraPath in extraLogPaths)
             {
                 ct.ThrowIfCancellationRequested();
@@ -159,6 +161,8 @@ public static class BugBundlePacker
                 string tail = ReadTail(extraPath, 512 * 1024);
                 if (string.IsNullOrEmpty(tail)) continue;
                 string baseName = Path.GetFileName(extraPath);
+                string contentKey = $"{baseName.ToLowerInvariant()}\0{tail}";
+                if (!seenFileContents.Add(contentKey)) continue;
                 string entryName = baseName;
                 int suffix = 2;
                 while (!usedNames.Add(entryName))
@@ -195,6 +199,12 @@ public static class BugBundlePacker
                 noteSb.AppendLine("--- Launch Diagnostics Summary ---");
                 foreach (string dl in diagLines) noteSb.AppendLine(dl);
             }
+        }
+        if (crashExcerpt.Length > 0)
+        {
+            noteSb.AppendLine();
+            noteSb.AppendLine("--- Crash Excerpt ---");
+            foreach (string cl in crashExcerpt) noteSb.AppendLine(cl);
         }
         if (meaningfulLogTail.Length > 0)
         {
@@ -237,6 +247,7 @@ public static class BugBundlePacker
             failure_summary = summaryText,
             has_launch_diagnostics = !string.IsNullOrWhiteSpace(launchDiagnostics),
             extra_log_files = writtenExtraLogs,
+            crash_excerpt = crashExcerpt,
             port_log_tail = meaningfulLogTail,
             timestamp_utc = DateTime.UtcNow.ToString("O")
         };
@@ -271,6 +282,83 @@ public static class BugBundlePacker
                      && !l.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase))
             .TakeLast(maxLines)
             .ToArray();
+    }
+
+    internal static string[] ExtractCrashExcerptLines(string? rawLog, int maxLines = 35)
+    {
+        if (string.IsNullOrWhiteSpace(rawLog) || maxLines <= 0) return [];
+        string sessionSlice = ExtractSessionLogSlice(rawLog);
+        if (string.IsNullOrWhiteSpace(sessionSlice)) return [];
+
+        string[] triggerMarkers =
+        [
+            "wine: Unhandled",
+            "Unhandled exception:",
+            "Backtrace:",
+            "[VEH/Crash]",
+            "[FATAL]",
+            "Segmentation fault",
+            "Access violation",
+            "0xC0000005",
+            "0xC00000FD",
+            "Assertion failed",
+            "SIGSEGV",
+            "SIGABRT",
+            "SIGBUS",
+            "SIGILL",
+            "SIGFPE"
+        ];
+
+        string[] lines = sessionSlice.Replace("\r\n", "\n").Split('\n');
+        int startIdx = -1;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            if (line.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("fixme:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            foreach (string marker in triggerMarkers)
+            {
+                if (line.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                {
+                    startIdx = i;
+                    break;
+                }
+            }
+            if (startIdx >= 0) break;
+        }
+
+        if (startIdx < 0) return [];
+
+        var excerpt = new List<string>(maxLines);
+        for (int i = startIdx; i < lines.Length && excerpt.Count < maxLines; i++)
+        {
+            string trimmed = lines[i].TrimEnd();
+            if (string.IsNullOrWhiteSpace(trimmed)) continue;
+            if (trimmed.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase)
+                || trimmed.Contains("fixme:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            string probe = trimmed.StartsWith("[stderr] ", StringComparison.Ordinal)
+                ? trimmed["[stderr] ".Length..].TrimStart()
+                : trimmed.TrimStart();
+            if (probe.StartsWith("Modules:", StringComparison.Ordinal)
+                || probe.StartsWith("Threads:", StringComparison.Ordinal))
+            {
+                break;
+            }
+
+            excerpt.Add(trimmed);
+        }
+
+        return excerpt.ToArray();
     }
 
     private static void AppendHostDiagnostics(StringBuilder sysSb, HandheldStorageManager storage, InstalledGameState game)

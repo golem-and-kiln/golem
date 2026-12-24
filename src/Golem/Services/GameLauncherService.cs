@@ -892,6 +892,56 @@ public sealed class GameLauncherService
 
                 using var proc = new Process { StartInfo = attemptPsi, EnableRaisingEvents = true };
                 var logGate = new object();
+                var crashSnippet = new List<string>(32);
+                bool capturingCrash = false;
+                bool crashCaptureDone = false;
+                string[] crashTriggers =
+                [
+                    "wine: Unhandled",
+                    "Unhandled exception:",
+                    "Backtrace:",
+                    "[VEH/Crash]",
+                    "[FATAL]",
+                    "Assertion failed",
+                    "Segmentation fault"
+                ];
+                void RecordCrashLine(string line)
+                {
+                    if (crashCaptureDone || string.IsNullOrWhiteSpace(line)) return;
+                    if (line.Contains("gameoverlayrenderer.so", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase)
+                        || line.Contains("fixme:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return;
+                    }
+                    if (!capturingCrash)
+                    {
+                        foreach (string trigger in crashTriggers)
+                        {
+                            if (line.Contains(trigger, StringComparison.OrdinalIgnoreCase))
+                            {
+                                capturingCrash = true;
+                                break;
+                            }
+                        }
+                        if (!capturingCrash) return;
+                    }
+                    string probe = line.TrimStart();
+                    if (probe.StartsWith("Modules:", StringComparison.Ordinal)
+                        || probe.StartsWith("Threads:", StringComparison.Ordinal))
+                    {
+                        crashCaptureDone = true;
+                        return;
+                    }
+                    if (crashSnippet.Count < 30)
+                    {
+                        crashSnippet.Add(line.TrimEnd());
+                    }
+                    else
+                    {
+                        crashCaptureDone = true;
+                    }
+                }
                 proc.OutputDataReceived += (_, e) =>
                 {
                     if (string.IsNullOrEmpty(e.Data)) return;
@@ -902,6 +952,7 @@ public sealed class GameLauncherService
                         {
                             if (outputTail.Count >= 12) outputTail.RemoveAt(0);
                             outputTail.Add(e.Data);
+                            RecordCrashLine(e.Data);
                         }
                     }
                 };
@@ -915,6 +966,7 @@ public sealed class GameLauncherService
                         {
                             if (outputTail.Count >= 12) outputTail.RemoveAt(0);
                             outputTail.Add(e.Data);
+                            RecordCrashLine(e.Data);
                         }
                     }
                 };
@@ -1050,6 +1102,7 @@ public sealed class GameLauncherService
                 }
                 diagSb.AppendLine($"Result: ExitCode={code} | Elapsed={elapsed.TotalSeconds:F2}s");
                 string[] meaningfulAttemptLines;
+                string[] crashExcerptLines;
                 lock (outputTail)
                 {
                     meaningfulAttemptLines = outputTail
@@ -1058,6 +1111,15 @@ public sealed class GameLauncherService
                                  && !l.Contains("ld.so: object", StringComparison.OrdinalIgnoreCase))
                         .TakeLast(15)
                         .ToArray();
+                    crashExcerptLines = crashSnippet.ToArray();
+                }
+                if (crashExcerptLines.Length > 0)
+                {
+                    diagSb.AppendLine("CapturedCrashExcerpt:");
+                    foreach (string cl in crashExcerptLines)
+                    {
+                        diagSb.AppendLine($"  {cl}");
+                    }
                 }
                 if (meaningfulAttemptLines.Length > 0)
                 {
@@ -1992,7 +2054,8 @@ public sealed class GameLauncherService
                 string full = Path.GetFullPath(path);
                 if (!File.Exists(full)) return;
                 if (!alwaysIfExists && File.GetLastWriteTimeUtc(full) < cutoffUtc) return;
-                if (seen.Add(full)) results.Add(full);
+                string resolved = new FileInfo(full).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? full;
+                if (seen.Add(resolved)) results.Add(full);
             }
             catch
             {

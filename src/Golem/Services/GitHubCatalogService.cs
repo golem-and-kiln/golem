@@ -58,7 +58,6 @@ public sealed class GitHubCatalogService : IDisposable
             ["PS2-kings-field-iv"] = ("ps2-kings-field-iv", "King's Field: The Ancient City", "ps2"),
             ["PS2-michigan-report-from-hell"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
             ["PS2-shadow-tower-abyss"] = ("ps2-shadow-tower-abyss", "Shadow Tower Abyss", "ps2"),
-            ["PS1-silent-hill"] = ("ps1-silent-hill", "Silent Hill", "ps1"),
             ["PC-kabus-22"] = ("pc-kabus-22", "Kabus 22", "pc"),
             ["PC-midgard"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
             ["armorines64"] = ("n64-armorines-project-s-w-a-r-m-u", "Armorines: Project S.W.A.R.M.", "n64"),
@@ -71,7 +70,6 @@ public sealed class GitHubCatalogService : IDisposable
             ["kf4ps2"] = ("ps2-kings-field-iv", "King's Field: The Ancient City", "ps2"),
             ["midgard98"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
             ["mrfhps2"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
-            ["sh1ps1"] = ("ps1-silent-hill", "Silent Hill", "ps1"),
             ["twine64"] = ("n64-007-the-world-is-not-enough", "007: The World Is Not Enough", "n64"),
             ["evergraceps2-golem"] = ("ps2-evergrace", "Evergrace", "ps2"),
             ["evergrace-golem"] = ("ps2-evergrace", "Evergrace", "ps2"),
@@ -85,7 +83,6 @@ public sealed class GitHubCatalogService : IDisposable
             ["mrfhps2-golem"] = ("ps2-michigan-report-from-hell-europe-en-fr-es-it", "Michigan: Report from Hell", "ps2"),
             ["midgard98-golem"] = ("pc-midgard-english-v1-0", "Midgard", "pc"),
             ["kf4ps2-golem"] = ("ps2-kings-field-iv", "King's Field: The Ancient City", "ps2"),
-            ["sh1ps1-golem"] = ("ps1-silent-hill", "Silent Hill", "ps1"),
         };
 
     private readonly HttpClient _apiHttp;
